@@ -1,0 +1,41 @@
+# windtunnel
+
+Framework for repeatable testing and comparison of trading strategies, including
+parameter sweeps and optimisation.
+
+## Setup
+- Activate the venv: `source .venv/bin/activate` (Python 3.14, project minimum 3.12)
+- Dev tools and the package (editable): `pip install -r requirements-dev.txt`
+- Once: `pre-commit install` — **pre-commit with ruff is active** (ruff-check `--fix`, ruff-format)
+
+## Commands (from the project root)
+- Lint: `ruff check .`
+- Format: `ruff format .`
+- Typecheck: `mypy .`
+- Tests: `python -m pytest -q` (single file: `python -m pytest -q tests/<file>.py`)
+
+## Structure
+- `src/windtunnel/`: the package (no application code yet)
+- `tests/`: pytest tests
+- `docs/glossary.md`: domain terms; `docs/adr/`: architecture decision records (template and rules in `docs/adr/README.md`)
+
+## Glossary
+@docs/glossary.md
+
+## Conventions
+- Exceptions only via `# noqa: <code>  # reason` or `# type: ignore[<code>]  # reason`; no blanket ignores in the configuration.
+- ruff does not format `*.md` (`extend-exclude`), since docs contain code quotes.
+
+## Workflow
+@CONTRIBUTING.md
+
+## Claude-specific rules
+- Before working on an issue: read `gh issue view <n> --comments`. GitHub state wins over docs.
+- Findings outside the task: `gh issue create` with label `triage` and a priority suggestion (`p1`–`p3`, milestone if applicable); do not fix them.
+- Record such decisions made with me immediately via `gh issue comment` (see CONTRIBUTING.md).
+- Create PRs with `gh pr create`; run `gh pr merge` only after my explicit approval.
+- Use terms as defined in `docs/glossary.md`. If a term is missing, ambiguous or conflicts with the glossary, stop and ask; propose a definition, do not add it yourself.
+- Never change an existing glossary definition or ADR without my explicit approval.
+- If a decision with me affects more than one module or the overall architecture, propose an ADR draft in `docs/adr/` using the template. Issue-specific decisions stay issue comments.
+- Glossary and ADR changes go in their own commit and are listed in the PR description.
+- ../statarb_sim is read-only. Never modify it from this project, except via a PR there that I explicitly request.
