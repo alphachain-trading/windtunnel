@@ -39,3 +39,17 @@ parameter sweeps and optimisation.
 - If a decision with me affects more than one module or the overall architecture, propose an ADR draft in `docs/adr/` using the template. Issue-specific decisions stay issue comments.
 - Glossary and ADR changes go in their own commit and are listed in the PR description.
 - ../statarb_sim is read-only. Never modify it from this project, except via a PR there that I explicitly request.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues of this repo, accessed via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Canonical label strings (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`), plus `wayfinder:*` for `/wayfinder`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/`. See `docs/agents/domain.md`.
