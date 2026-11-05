@@ -17,10 +17,10 @@ parameter sweeps and optimisation.
 ## Structure
 - `src/windtunnel/`: the package (no application code yet)
 - `tests/`: pytest tests
-- `docs/glossary.md`: domain terms; `docs/adr/`: architecture decision records (template and rules in `docs/adr/README.md`)
+- `GLOSSARY.md`: domain terms; `docs/adr/`: architecture decision records (template and rules in `docs/adr/README.md`)
 
 ## Glossary
-@docs/glossary.md
+@GLOSSARY.md
 
 ## Conventions
 - Exceptions only via `# noqa: <code>  # reason` or `# type: ignore[<code>]  # reason`; no blanket ignores in the configuration.
@@ -34,7 +34,7 @@ parameter sweeps and optimisation.
 - Findings outside the task: `gh issue create` with label `needs-triage`, the origin in the issue body ("Found while working on #n") and a priority suggestion (`p1`–`p3`, milestone if applicable); do not fix them.
 - Record such decisions made with me immediately via `gh issue comment` (see CONTRIBUTING.md).
 - Create PRs with `gh pr create`; run `gh pr merge` only after my explicit approval.
-- Use terms as defined in `docs/glossary.md`. If a term is missing, ambiguous or conflicts with the glossary, stop and ask; propose a definition, do not add it yourself.
+- Use terms as defined in `GLOSSARY.md`. If a term is missing, ambiguous or conflicts with the glossary, stop and ask; propose a definition, do not add it yourself.
 - Never change an existing glossary definition or ADR without my explicit approval.
 - If a decision with me affects more than one module or the overall architecture, propose an ADR draft in `docs/adr/` using the template. Issue-specific decisions stay issue comments.
 - Glossary and ADR changes go in their own commit and are listed in the PR description.

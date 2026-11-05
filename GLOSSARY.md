@@ -4,7 +4,7 @@
 
 Core domain terms of the pipeline (candidates → residuals → simulator), defined as the
 code implements them. Process terms (epic, milestone, …) live in
-[CONTRIBUTING.md](../CONTRIBUTING.md). Changes to an existing definition need explicit
+[CONTRIBUTING.md](CONTRIBUTING.md). Changes to an existing definition need explicit
 approval.
 
 **As-of date** (`asof_date`) — The outer refit date at which a candidate's weights were
