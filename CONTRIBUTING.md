@@ -29,8 +29,17 @@ issue → branch → commits → PR → merge.
   Trivial docs/chore changes may go without an issue (branch `<type>/<slug>`).
 - Commits reference issues with `refs #n`, or `Fixes #n` when they resolve one.
   Formatting changes are never mixed with logic changes.
-- Labels: `needs-triage` (not yet prioritised, whatever its origin), `p1`–`p3`
-  (priority), `epic`. Discarded issues are closed as "not planned".
+- Labels (this list is the single source for their meanings):
+  - `needs-triage`: not yet prioritised, whatever its origin.
+  - `needs-info`: waiting on the reporter for more information.
+  - `ready-for-agent`: fully specified, ready for an AFK agent.
+  - `ready-for-human`: requires human implementation.
+  - `wontfix`: will not be actioned.
+  - `p1`–`p3`: priority.
+  - `epic`: tracking issue for a group of related issues (task list).
+  - `wayfinder:map`, `wayfinder:research`, `wayfinder:prototype`,
+    `wayfinder:grilling`, `wayfinder:task`: used by `/wayfinder`, see the skill.
+- Discarded issues are closed as "not planned".
 - Findings outside the task are not fixed: open an issue with label `needs-triage` and
   a priority suggestion, and state the origin in the issue body ("Found while working
   on #n").

@@ -35,7 +35,7 @@ parameter sweeps and optimisation.
 - Record such decisions made with me immediately via `gh issue comment` (see CONTRIBUTING.md).
 - Create PRs with `gh pr create`; run `gh pr merge` only after my explicit approval.
 - Use terms as defined in `GLOSSARY.md`. If a term is missing, ambiguous or conflicts with the glossary, stop and ask; propose a definition, do not add it yourself.
-- Never change an existing glossary definition or ADR without my explicit approval.
+- Never change an existing glossary definition or ADR without my explicit approval. My approval given in the current conversation counts (e.g. during a /grill-with-docs or /wayfinder session); record the change in its own commit as usual.
 - If a decision with me affects more than one module or the overall architecture, propose an ADR draft in `docs/adr/` using the template. Issue-specific decisions stay issue comments.
 - Glossary and ADR changes go in their own commit and are listed in the PR description.
 - ../statarb_sim is read-only. Never modify it from this project, except via a PR there that I explicitly request.
