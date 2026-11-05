@@ -31,7 +31,7 @@ parameter sweeps and optimisation.
 
 ## Claude-specific rules
 - Before working on an issue: read `gh issue view <n> --comments`. GitHub state wins over docs.
-- Findings outside the task: `gh issue create` with label `triage` and a priority suggestion (`p1`–`p3`, milestone if applicable); do not fix them.
+- Findings outside the task: `gh issue create` with label `needs-triage`, the origin in the issue body ("Found while working on #n") and a priority suggestion (`p1`–`p3`, milestone if applicable); do not fix them.
 - Record such decisions made with me immediately via `gh issue comment` (see CONTRIBUTING.md).
 - Create PRs with `gh pr create`; run `gh pr merge` only after my explicit approval.
 - Use terms as defined in `docs/glossary.md`. If a term is missing, ambiguous or conflicts with the glossary, stop and ask; propose a definition, do not add it yourself.
