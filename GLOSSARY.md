@@ -1,5 +1,7 @@
 # Glossary
 
+draft, contains legacy terms derived from statarb_sim, not binding!
+
 > Imported from legacy; definitions describe legacy behaviour until revised.
 
 Core domain terms of the pipeline (candidates → residuals → simulator), defined as the
