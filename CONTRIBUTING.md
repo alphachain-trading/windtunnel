@@ -48,7 +48,8 @@ issue → branch → commits → PR → merge.
   reasoning in 1–3 sentences. Pure bookkeeping (labels, milestones, task lists) gets
   no comment; the GitHub timeline already records it.
 - Everything in the repo (code, comments, docs, commits, issues) is in English.
-- The legacy repo statarb_sim (tag legacy-freeze) is a read-only reference.
+- The legacy repo statarb_sim (tag legacy-freeze) is a read-only quarry: code and ideas
+  may be taken selectively, its output is not a target.
 
 ## Quality
 
