@@ -20,7 +20,17 @@ parameter sweeps and optimisation.
 - `GLOSSARY.md`: domain terms; `docs/adr/`: architecture decision records (template and rules in `docs/adr/README.md`)
 
 ## Glossary
-@GLOSSARY.md
+
+- GLOSSARY.md is a **draft**. Entries imported from ../statarb_sim are
+  lookup material, not binding. Rename or drop them when the new design
+  needs it.
+- Use glossary terms consistently in code, docs and issues. If a needed
+  term is missing, ambiguous or badly named, propose an entry or a change
+  instead of inventing a local name.
+- Never take a term from ../statarb_sim into code or docs without an
+  explicit decision.
+- Glossary changes need my approval; approval given in the current
+  conversation counts. Propose, then wait.
 
 ## Conventions
 - Exceptions only via `# noqa: <code>  # reason` or `# type: ignore[<code>]  # reason`; no blanket ignores in the configuration.
