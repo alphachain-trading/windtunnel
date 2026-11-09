@@ -2,6 +2,49 @@
 
 draft, contains legacy terms derived from statarb_sim, not binding!
 
+## Architecture
+
+Terms of the framework's layers. Composite holdings (spreads, baskets, multi-leg
+structures) are strategy-level concepts; the framework knows only Instrument,
+Position and Fill and has no type for them.
+
+**Engine**:
+The windtunnel layer that runs one strategy over one snapshot: it owns the clock and
+both time loops, takes orders, simulates fills and enforces causality. It keeps no
+accounts and computes no costs.
+_Avoid_: simulator, backtester; "engine" for an external library
+
+**Backend**:
+An implementation of the Engine, connected through an adapter, such as the lean own
+backend or NautilusTrader. No backend types cross the Engine interface.
+_Avoid_: engine (for the implementation), framework
+
+**Instrument**:
+One tradable security, such as a stock.
+_Avoid_: asset
+
+**Fill**:
+One execution of an order for one instrument, with quantity, price and time. The
+atomic event that changes a Position.
+
+**Position**:
+The signed quantity of one instrument in portfolio accounting: positive is long,
+negative is short. Atomic; it knows nothing about strategies, spreads or candidates.
+_Avoid_: meta instrument, meta position
+
+**Portfolio accounting**:
+The record of a run's positions per instrument, cash, costs and PnL, booked from
+fills and daily marks. It is the single source of truth for the strategy's portfolio
+view and for the run result.
+_Avoid_: account, ledger, broker
+
+**Cost model**:
+The formulas that turn fills and held positions into cost lines: commission per fill
+and borrow per day. Slippage is not a cost line; it is part of the fill price.
+_Avoid_: fees, execution costs
+
+## Legacy terms from statarb_sim
+
 > Imported from legacy; definitions describe legacy behaviour until revised.
 
 Core domain terms of the pipeline (candidates → residuals → simulator), defined as the
@@ -69,14 +112,6 @@ left leg (weight 1). The only candidate type the pipeline produces. Defined in:
 `src/candidates/pair_candidate_panel_creator.py` `PairSpreadConfig`;
 `src/residuals/spreads.py` `generate_spread_ids`.
 
-**Position** — An open holding in one candidate (`LiveCandidatePosition`), keyed by
-`candidate_id`. It carries a direction (+1 long spread, −1 short spread), a
-`pair_notional` (gross dollar notional set at entry by `SizingEngine`) and integer
-units per ticker: direction × `pair_notional` × wᵢ / Σ|w| / priceᵢ, with the
-candidate's weights frozen at entry. Defined in: `src/simulator/types.py`
-`LiveCandidatePosition`; `src/simulator/position_translator.py` `translate_open`;
-`src/simulator/sizing_engine.py` `SizingEngine`.
-
 **Residual** (residual return) — A member ticker's return minus a weighted
 least-squares fit on a constant, the benchmark return and the proxy's own residual
 (the proxy regressed on constant + benchmark). Optionally on excess returns
@@ -100,7 +135,15 @@ the member tickers sorted and joined by `|`; the spread id names the members, no
 weights. Defined in: `src/residuals/spreads.py` `spread_id`;
 `src/analytics/spread_primitives.py` `compute_spread_level`.
 
-**Trade** — One position from entry to exit, identified by `trade_id` =
+**Spread position** — An open holding in one candidate (`LiveCandidatePosition`), keyed by
+`candidate_id`. It carries a direction (+1 long spread, −1 short spread), a
+`pair_notional` (gross dollar notional set at entry by `SizingEngine`) and integer
+units per ticker: direction × `pair_notional` × wᵢ / Σ|w| / priceᵢ, with the
+candidate's weights frozen at entry. Defined in: `src/simulator/types.py`
+`LiveCandidatePosition`; `src/simulator/position_translator.py` `translate_open`;
+`src/simulator/sizing_engine.py` `SizingEngine`.
+
+**Trade** — One spread position from entry to exit, identified by `trade_id` =
 `<entry date>:<first 8 characters of candidate_id>` and recorded at exit as
 `ClosedCandidateTrade` with gross and net realised PnL, transaction and borrow costs.
 Defined in: `src/simulator/types.py` `ClosedCandidateTrade`;
