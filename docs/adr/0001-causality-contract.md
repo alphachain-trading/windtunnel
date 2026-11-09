@@ -1,0 +1,120 @@
+# 0001. Causality contract
+
+## Status
+
+Proposed
+
+Date: 2026-11-09
+
+## Context
+
+windtunnel must compare strategies without look-ahead bias, and results must not depend
+on which backend runs the Engine. The legacy statarb_sim decides and fills on the same
+close with no explicit model of it
+([#14](https://github.com/alphachain-trading/windtunnel/issues/14), finding 7).
+
+[#4](https://github.com/alphachain-trading/windtunnel/issues/4) put Portfolio accounting
+and the Cost model outside the Engine. It made the Engine own the call order: fills to
+accounting, then the daily mark (with borrow), then the strategy with an immutable
+portfolio view. The exact order and the mark price were left to
+[#5](https://github.com/alphachain-trading/windtunnel/issues/5), with a check that an
+event-driven backend could meet the result
+([NautilusTrader v2 facts](../research/nautilustrader-v2.md)).
+
+The contract touches the Engine and every backend, Portfolio accounting, the Strategy
+interface ([#9](https://github.com/alphachain-trading/windtunnel/issues/9)), the run
+definition ([#8](https://github.com/alphachain-trading/windtunnel/issues/8)) and the
+snapshot ([#6](https://github.com/alphachain-trading/windtunnel/issues/6)).
+
+Terms are used as defined in [GLOSSARY.md](../../GLOSSARY.md).
+
+## Decision
+
+**Decision time.** We will call the strategy at the decision time of each session: the
+end of bar t, after its close is known. The strategy sees exactly the data stamped at or
+before decision time, i.e. all of bar t and earlier bars, nothing of t+1. The contract
+is stated in timestamps, not dates. A snapshot timestamp means "available at" (#6).
+
+**Enforcement.** We will enforce the contract by construction: the Engine hands the
+strategy a data view cut off at decision time and an immutable portfolio view; the
+strategy never holds the snapshot. A contract test, run through Run and identical for
+every backend, changes all data after t and asserts that all decisions up to t, and all
+fills up to the fill slot of t, stay unchanged. There are no runtime access checks.
+
+**Fill convention.** The run definition carries a fill convention as a required field
+with no default: a pair (bar offset, price field). Supported now: (0, close), (1, open),
+(1, close). (0, open) is invalid, because it lies before the decision. Further options
+(e.g. VWAP) are added only when needed.
+
+(0, close) is a deliberate relaxation: the information set stays causal, only the
+execution price is optimistic, since a real order cannot trade at the close it has just
+observed. It is the legacy convention, and it is NautilusTrader's default fill behaviour
+for bar data without a latency model.
+
+**Orders.** An order is valid for exactly one fill slot. If the price field is missing
+there (halt, gap, delisting), the order expires unfilled and is not carried forward. The
+strategy learns about fills and expiries through the same channel at its next decision
+time. There are no atomic combo orders; a one-sided spread fill is the strategy's to
+handle ([#19](https://github.com/alphachain-trading/windtunnel/issues/19)).
+
+**Step order.** For each session t the Engine:
+
+1. books to Portfolio accounting the fills whose fill slot lies in session t, each with
+   its session and price field;
+2. runs the daily mark at close t, in which accounting books borrow;
+3. on a refit session, calls the refit, then calls the strategy for the daily decision,
+   with the data view and the portfolio view;
+4. queues the returned orders.
+
+A (0, close) fill happens at close t but is booked in step 1 of the next session, with
+fill time close t. Cash, positions and PnL are identical to booking it immediately,
+because close t is also the next mark's starting price. One loop shape thus serves every
+convention, and the strategy sees the fills of decision t at t+1 under all of them.
+After the last session, a final step books the remaining fills and runs a final mark.
+
+**Mark price and borrow.** The mark price is the close of the session, independent of
+the fill convention. Borrow is charged on the net short position at the end of session t
+(after all fills of t, including a (0, close) fill), valued at close t, for the calendar
+days until the next session, and booked in arrears at the next daily mark. Day-count
+base and rate belong to the Cost model. A missing close is marked with the last
+available close and flagged stale in the run result.
+
+**Two time loops.** The refit schedule is a required rule of the run definition over the
+trading calendar (e.g. last session of each ISO week), so holiday weeks need no special
+case. A refit runs at the decision time of its session, with the same data view as that
+session's daily decision and before it, and without a portfolio view. There is no
+decision time between bars.
+
+**Backends.** Each backend declares which fill conventions it supports. Run fails before
+the first step if the run definition's convention is unsupported.
+
+**Check against an event-driven backend (NautilusTrader v2, from documentation).** The
+contract does not assume batch access to future bars:
+
+- (0, close): native, an order from `on_bar(t)` settles against close t without a
+  latency model. The adapter buffers the fill and books it in the next step.
+- (1, close): native with a latency model.
+- (1, open): only through the unproven synthetic-quote workaround; it stays the first,
+  hard check of the deferred spike
+  ([#15](https://github.com/alphachain-trading/windtunnel/issues/15)).
+- Steps 1 to 4 map onto buffered `on_order_filled` events and `on_bar`; accounting stays
+  outside the backend.
+
+## Consequences
+
+- Every result-affecting timing choice is explicit in the run definition: fill
+  convention, refit schedule and trading calendar (#8).
+- Results are comparable across backends: one loop shape, one mark price and one borrow
+  rule, all outside the backend.
+- (0, close) results are optimistic on price and must be read as such; comparing them
+  with (1, open) or (1, close) shows how much of a result depends on that relaxation.
+- The snapshot must give timestamps availability semantics, keep missing prices missing
+  and choose a price basis: unadjusted prices plus corporate-action events, or
+  total-return-adjusted prices (#6). For StatArb this decides whether short-leg
+  dividends are carried implicitly or booked explicitly.
+- The Strategy interface must report expired orders through the same channel as fills
+  (#9). StatArb needs an unwind policy for one-sided spread fills (#19).
+- Until the spike proves (1, open), a NautilusTrader backend supports only (0, close)
+  and (1, close).
+- Rules out: same-bar decisions on prices not yet known, orders that live across several
+  fill slots, combo orders in the Engine, and implicit defaults for any of the above.

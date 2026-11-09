@@ -43,6 +43,55 @@ The formulas that turn fills and held positions into cost lines: commission per 
 and borrow per day. Slippage is not a cost line; it is part of the fill price.
 _Avoid_: fees, execution costs
 
+**Session**:
+One trading day of an instrument's exchange calendar, the time unit of the daily bar.
+A run uses one trading calendar; its sessions are the run's time steps.
+
+**Decision time**:
+The moment at which the Engine calls the strategy: the end of bar t, after its close
+is known. The strategy sees exactly the data stamped at or before it. A refit and the
+daily decision of the same session share one decision time, refit first.
+_Avoid_: as-of time, signal time
+
+**Fill convention**:
+A required field of the run definition: a pair (bar offset, price field) that fixes
+where an order from decision time t fills. Supported: (0, close), (1, open),
+(1, close). (0, close) is a deliberate relaxation: the information set stays causal,
+only the execution price is optimistic.
+_Avoid_: execution timing, fill mode
+
+**Fill slot**:
+The one session and price field at which an order can fill, as given by the fill
+convention. If the price is missing there, the order expires.
+
+**Order**:
+An instruction to trade one instrument, from one decision. Currently only market
+orders, valid for exactly one fill slot; it either fills or expires.
+
+**Daily mark**:
+The step at which Portfolio accounting values positions at the session's close (the
+mark price) and books borrow in arrears on the previous session's end-of-session net
+short position. A missing close is marked with the last available close and flagged
+stale.
+_Avoid_: valuation, EOD
+
+**Portfolio view**:
+The immutable copy of Portfolio accounting's state that the strategy receives at
+decision time.
+
+**Data view**:
+The snapshot data cut off at decision time that the strategy receives. Strategies
+never hold the snapshot itself.
+
+**Refit**:
+Recomputing a strategy's fitted state (e.g. hedge ratios) from the data view at
+decision time; later decisions use it until the next refit.
+
+**Refit schedule**:
+A required rule of the run definition over the trading calendar that picks the
+sessions on which the strategy refits (e.g. last session of each ISO week). Distinct
+from the legacy *as-of date* and *fit date*.
+
 ## Legacy terms from statarb_sim
 
 > Imported from legacy; definitions describe legacy behaviour until revised.
