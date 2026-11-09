@@ -50,6 +50,10 @@ parameter sweeps and optimisation.
 - Glossary and ADR changes go in their own commit and are listed in the PR description.
 - ../statarb_sim is read-only. Never modify it from this project, except via a PR there that I explicitly request.
 
+## Language
+- Always respond in English, regardless of the language I write in. 
+- Exception: if I explicitly ask for another language, use it until I say otherwise or the session ends.
+
 ## Agent skills
 
 ### Issue tracker
