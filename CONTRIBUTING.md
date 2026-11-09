@@ -67,3 +67,16 @@ Test guards and invariants through the real entry point, not through internal he
 
 - What and why.
 - `Fixes #n`.
+
+## Wayfinder tickets
+
+The PR is the single review artifact.
+
+- The PR description contains the ticket's full decision summary and the exact text of
+  every planned comment on other tickets (constraints, open points).
+- Those comments are posted only after the merge.
+- The PR uses `Fixes #n`; the merge is the approval and closes the ticket. After the
+  merge, the agent posts the comments and adds the ticket's line to the map's
+  "Decisions so far".
+- A ticket without file changes has no PR: the agent posts the decision comment, the
+  owner approves in the conversation, the agent closes the ticket.
