@@ -176,4 +176,6 @@ the blotter and the audit trail are also Stage 1.
   exits; volatility sizing; adjust intents (e.g. re-hedging after a refit); capital
   allocation across several strategies; allocation of partial fills (pro rata is the
   default candidate, relevant only once volume limits exist); attribution of
-  mark-to-market items (borrow, dividends) to intents.
+  mark-to-market items (borrow, dividends) to intents; the float/Decimal boundary:
+  where snapshot prices (float in Parquet) become `Decimal`, and with which precision
+  and rounding.
