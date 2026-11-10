@@ -92,6 +92,48 @@ A required rule of the run definition over the trading calendar that picks the
 sessions on which the strategy refits (e.g. last session of each ISO week). Distinct
 from the legacy *as-of date* and *fit date*.
 
+**Snapshot**:
+A frozen market-data set for a set of instruments over a period on one trading
+calendar, from one source, identified by its snapshot ID. Never modified and never
+filled; every run reads exactly one. Usually a superset shared by many runs.
+_Avoid_: dataset, bundle, catalog
+
+**Snapshot ID**:
+The identifier of a snapshot, derived from its full content including creation
+metadata. Two builds of the same data get different IDs; reuse means referencing an
+existing ID.
+
+**Snapshot store**:
+The local directory holding snapshots by snapshot ID, shared by all runs on a
+machine. Its location is environment configuration, never part of a run definition.
+
+**Snapshot request**:
+The specification a snapshot is built from: source, instruments, period, exchange
+(plus generator parameters and seed for the synthetic source). Recorded in full in
+the manifest.
+
+**Source**:
+A data vendor a snapshot is imported from, such as yfinance. Each source has its own
+importer into the one snapshot format.
+_Avoid_: provider, feed
+
+**Download cache**:
+Raw source responses kept to avoid repeated downloads. Mutable and refreshable; no
+run reads it.
+
+**Availability time** (`available_at`):
+The time from which a value may be seen by a strategy. Every snapshot timestamp means
+this, never the time the value refers to.
+_Avoid_: timestamp (unqualified), as-of time
+
+**Price basis**:
+How a snapshot's prices treat corporate actions: `split_adjusted` (current) or `raw`.
+
+**Corporate action**:
+An event that changes an instrument's shares or pays out value. Currently splits and
+cash dividends, stored in the snapshot as events with their ex-session and
+availability time.
+
 ## Legacy terms from statarb_sim
 
 > Imported from legacy; definitions describe legacy behaviour until revised.
