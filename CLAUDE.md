@@ -27,6 +27,8 @@ parameter sweeps and optimisation.
 - Use glossary terms consistently in code, docs and issues. If a needed
   term is missing, ambiguous or badly named, propose an entry or a change
   instead of inventing a local name.
+- Prefer established industry terms. Check every new glossary entry
+  against them and propose better ones where they exist.
 - Never take a term from ../statarb_sim into code or docs without an
   explicit decision.
 - Glossary changes need my approval; approval given in the current
