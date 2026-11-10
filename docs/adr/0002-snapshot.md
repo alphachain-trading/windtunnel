@@ -1,0 +1,151 @@
+# 0002. Snapshot
+
+## Status
+
+Proposed
+
+Date: 2026-11-10
+
+## Context
+
+Every run is bound to a frozen market-data snapshot, and no live data enters a run or a
+test ([map #3](https://github.com/alphachain-trading/windtunnel/issues/3)).
+[#4](https://github.com/alphachain-trading/windtunnel/issues/4) requires that a snapshot
+is never modified and is safe for concurrent readers, because parallel runs in separate
+processes read the same snapshot. [ADR 0001](0001-causality-contract.md) requires that
+snapshot timestamps mean "available at", that missing prices stay missing, and that the
+snapshot chooses a price basis, which decides how StatArb's short-leg dividends are
+paid.
+
+Neither candidate backend helps: NautilusTrader's Parquet catalog has no snapshot ID,
+content hash or immutability ([NautilusTrader v2 facts](../research/nautilustrader-v2.md)),
+and zipline-reloaded converts data into its own bundle format
+([engine fallback facts](../research/engine-fallbacks.md)).
+
+The legacy statarb_sim snapshot downloads from yfinance with `auto_adjust=True` and
+`actions=False`: total-return-adjusted prices with no corporate-action events, stored
+wide (ticker × field) with a date index that means "refers to". It already uses a temp
+directory, an atomic rename, read-only permissions and per-file SHA-256 hashes.
+
+The snapshot touches the Engine and every backend, Portfolio accounting, the run
+definition ([#8](https://github.com/alphachain-trading/windtunnel/issues/8)), the
+Strategy interface ([#9](https://github.com/alphachain-trading/windtunnel/issues/9)),
+the run result ([#10](https://github.com/alphachain-trading/windtunnel/issues/10)) and
+every importer. Terms are used as defined in [GLOSSARY.md](../../GLOSSARY.md).
+
+## Decision
+
+**Content.** A snapshot holds market data for a set of instruments over a period, from
+one source and one exchange, with that exchange's trading calendar frozen inside. It
+holds no groups, universes or other strategy configuration; those belong to the run
+definition. Snapshots are meant to be supersets (many instruments, long periods) shared
+by many runs and strategies, not one snapshot per run. In Stage 1 an instrument is
+identified by its ticker symbol.
+
+**Format and layout.** We will store each snapshot as one directory of long-format
+Parquet tables plus a manifest:
+
+| File | Content |
+|---|---|
+| `manifest.json` | file hashes, snapshot request, `source`, `price_basis`, `schema_version`, importer and library versions, creation time |
+| `bars` | instrument, session, available_at, open, high, low, close, volume (in the price basis) |
+| `dividends` | instrument, ex_session, available_at, cash_per_share (in the price basis) |
+| `splits` | instrument, ex_session, available_at, ratio |
+| `instruments` | instrument, fetched_at and per-instrument attributes |
+| `calendar` | sessions with open and close times |
+
+The format is source-neutral; each source has its own importer that maps to it.
+
+**Availability time.** Every timestamp in a snapshot is an availability time. A bar's
+`available_at` is the close of its session from the calendar; the data view filters on
+`available_at`, never on `session`. A dividend or split is available at its
+ex-session's open, because the source gives no declaration date. A session's bar is
+never written while that session is still open.
+
+**Missing values.** A session without a bar for an instrument (halt, not yet listed,
+delisted) has no row; a single missing field is null. The snapshot never fills,
+interpolates or derives anything. The stale rule of the daily mark (ADR 0001) is a
+runtime valuation rule in Portfolio accounting and stores nothing; the strategy sees a
+gap as a gap.
+
+**Price basis.** The manifest's `price_basis` is `split_adjusted` now, and the schema
+allows `raw` later. Prices and dividends are split-adjusted, not dividend-adjusted;
+splits are kept as events for auditability and a later raw reconstruction. A
+split-adjusted series changes with every new split, so an importer takes each
+instrument's bars, dividends and splits from one source response and records its fetch
+time as `fetched_at`; the snapshot ends before the earliest `fetched_at`.
+
+**Identity.** The snapshot ID is the SHA-256 of the canonical `manifest.json`, which
+lists the SHA-256 of every data file's bytes. Because the manifest includes creation
+metadata, every build gets a new ID, even for identical data. Reuse means referencing an
+existing snapshot ID, not rebuilding and relying on deduplication. The run definition
+holds the full snapshot ID and no path; the run result records it.
+
+**Immutability, guaranteed rather than promised.** The writer builds a snapshot in a
+temporary directory, then renames it atomically to `<store>/<snapshot-id>/`. It refuses
+to write to an existing ID and makes the tree read-only. Run verifies every file hash
+against the manifest, and the manifest against the ID, before the first step and fails
+on any mismatch. Readers take no locks; parallel runs are safe because nothing writes
+after the rename. Permissions only guard against accidents; the hash check is the
+guarantee.
+
+**Snapshot store.** The snapshot store is a configured local directory outside the code
+repository (e.g. `~/windtunnel-data/snapshots/`), shared by all runs on the machine. It
+is not a git repository. Its location is environment configuration, never part of the
+run definition. The download cache, holding raw source responses, is separate, mutable
+and never read by a run.
+
+**Validation before the first step.** Run fails fast if the run definition's
+instruments or period are not contained in the snapshot, or if the snapshot's price
+basis differs from the one the strategy declares.
+
+**Trading calendar.** A run's trading calendar is the snapshot's calendar, limited by
+the run's period. It is fully determined by the snapshot ID, so it is explicit without
+being a separate field of the run definition.
+
+**Creation.** A snapshot is built from a snapshot request by the source's importer. Its
+creation is reproducible as a procedure, not in its bytes, because sources revise their
+data. Before writing, the writer checks only structure: unique (instrument, session),
+sessions present in the calendar, `available_at` consistent with the calendar, column
+types, and every requested instrument present.
+
+**Synthetic snapshots.** Synthetic data is a source (`synthetic`, with generator
+parameters and seed in the snapshot request) and goes through the same writer. Tests
+build synthetic snapshots into a temporary store and do not depend on their IDs. A
+snapshot a golden run references is committed as frozen files under
+`tests/fixtures/snapshots/<snapshot-id>/`, kept small and regenerated only deliberately,
+because its ID must stay stable and Parquet bytes are not guaranteed to be identical
+across library versions.
+
+**Schema evolution.** A loader rejects an unknown `schema_version`. There is no
+in-place migration; a new schema means building a new snapshot.
+
+**Stage 1 source.** The tracer bullet and all tests run on synthetic snapshots. A real
+snapshot from yfinance through its importer is a separate Stage 1 issue. The legacy
+snapshot is not imported: its prices are total-return-adjusted and it stores no events.
+
+## Consequences
+
+- A run is pinned to its data by one ID, verifiable on every run; corrupted or edited
+  snapshots fail loudly instead of changing results.
+- Short-leg dividends are booked explicitly by Portfolio accounting at the ex-session's
+  daily mark (ADR 0001); split events are not booked under `split_adjusted`.
+- Split-adjusted price levels contain look-ahead: a level at t already reflects later
+  splits. Strategies must not rely on absolute price levels until a `raw` snapshot
+  exists; a source with raw prices and split events can produce both bases.
+- Dividends become visible to the strategy later than in reality (at the ex-session
+  open), which is conservative.
+- Identical data built twice gives two IDs; golden runs need committed snapshot
+  fixtures.
+- The run definition needs no calendar field and no snapshot path (#8); strategies
+  declare a price basis (#9); the run result shows dividends as their own line (#10).
+- Rules out: filled or derived values in a snapshot, editing a snapshot in place,
+  snapshots spanning several sources or exchanges, and using the download cache in a
+  run.
+- Open points, not decided here: data-quality checks (OHLC consistency, outliers);
+  several sources or mixing sources within one snapshot; intraday data; the `raw`
+  price basis with split booking; permanent instrument IDs and survivorship bias;
+  several exchanges or calendars; several currencies (Stage 1 assumes USD); sharing
+  snapshots across machines (rsync, object storage); dividend declaration dates for an
+  earlier availability time; golden-run storage
+  ([map #3](https://github.com/alphachain-trading/windtunnel/issues/3)).
