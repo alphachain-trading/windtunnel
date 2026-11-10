@@ -54,7 +54,7 @@ daily decision of the same session share one decision time, refit first.
 _Avoid_: as-of time, signal time
 
 **Fill convention**:
-A required field of the run definition: a pair (bar offset, price field) that fixes
+A required field of the run config: a pair (bar offset, price field) that fixes
 where an order from decision time t fills. Supported: (0, close), (1, open),
 (1, close). (0, close) is a deliberate relaxation: the information set stays causal,
 only the execution price is optimistic.
@@ -90,7 +90,7 @@ Recomputing a strategy's fitted state (e.g. hedge ratios) from the data view at
 decision time; later decisions use it until the next refit.
 
 **Refit schedule**:
-A required rule of the run definition over the trading calendar that picks the
+A required rule of the run config over the trading calendar that picks the
 sessions on which the strategy refits (e.g. last session of each ISO week). Distinct
 from the legacy *as-of date* and *fit date*.
 
@@ -107,7 +107,7 @@ existing ID.
 
 **Snapshot store**:
 The local directory holding snapshots by snapshot ID, shared by all runs on a
-machine. Its location is environment configuration, never part of a run definition.
+machine. Its location is environment configuration, never part of a run config.
 
 **Snapshot request**:
 The specification a snapshot is built from: source, instruments, period, exchange
