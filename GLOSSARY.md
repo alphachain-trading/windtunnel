@@ -15,9 +15,9 @@ accounts and computes no costs.
 _Avoid_: simulator, backtester; "engine" for an external library
 
 **Backend**:
-An implementation of the Engine, connected through an adapter, such as the lean own
+An implementation of the Engine, connected through an adapter, such as the native
 backend or NautilusTrader. No backend types cross the Engine interface.
-_Avoid_: engine (for the implementation), framework
+_Avoid_: engine (for the implementation), framework; lean backend
 
 **Instrument**:
 One tradable security, such as a stock.
