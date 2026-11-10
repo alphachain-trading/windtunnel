@@ -61,7 +61,8 @@ handle ([#19](https://github.com/alphachain-trading/windtunnel/issues/19)).
 
 1. books to Portfolio accounting the fills whose fill slot lies in session t, each with
    its session and price field;
-2. runs the daily mark at close t, in which accounting books borrow;
+2. runs the daily mark at close t, in which accounting books borrow and the dividends
+   whose ex-session is t;
 3. on a refit session, calls the refit, then calls the strategy for the daily decision,
    with the data view and the portfolio view;
 4. queues the returned orders.
@@ -78,6 +79,12 @@ the fill convention. Borrow is charged on the net short position at the end of s
 days until the next session, and booked in arrears at the next daily mark. Day-count
 base and rate belong to the Cost model. A missing close is marked with the last
 available close and flagged stale in the run result.
+
+**Dividends.** With the snapshot's `split_adjusted` price basis
+([ADR 0002](0002-snapshot.md)), accounting books a cash dividend at the daily mark of
+its ex-session: cash per share times the position at the end of the previous session,
+credited to longs and debited to shorts. Split events are not booked, because
+quantities are already in the split-adjusted basis.
 
 **Two time loops.** The refit schedule is a required rule of the run definition over the
 trading calendar (e.g. last session of each ISO week), so holiday weeks need no special
@@ -103,15 +110,21 @@ contract does not assume batch access to future bars:
 ## Consequences
 
 - Every result-affecting timing choice is explicit in the run definition: fill
-  convention, refit schedule and trading calendar (#8).
+  convention and refit schedule (#8). The trading calendar is the snapshot's calendar,
+  fully determined by the snapshot ID and limited by the run's period
+  ([ADR 0002](0002-snapshot.md)); this supersedes the earlier constraint that it is a
+  separate field of the run definition.
 - Results are comparable across backends: one loop shape, one mark price and one borrow
   rule, all outside the backend.
 - (0, close) results are optimistic on price and must be read as such; comparing them
   with (1, open) or (1, close) shows how much of a result depends on that relaxation.
-- The snapshot must give timestamps availability semantics, keep missing prices missing
-  and choose a price basis: unadjusted prices plus corporate-action events, or
-  total-return-adjusted prices (#6). For StatArb this decides whether short-leg
-  dividends are carried implicitly or booked explicitly.
+- The snapshot gives timestamps availability semantics, keeps missing prices missing
+  and uses split-adjusted prices plus corporate-action events (#6,
+  [ADR 0002](0002-snapshot.md)). Short-leg dividends are therefore booked explicitly.
+- Split-adjusted price levels contain look-ahead: a level at t already reflects splits
+  after t. Ratios and returns are unaffected. Strategies must not rely on absolute
+  price levels (e.g. a minimum-price filter) until a snapshot with the `raw` price
+  basis exists.
 - The Strategy interface must report expired orders through the same channel as fills
   (#9). StatArb needs an unwind policy for one-sided spread fills (#19).
 - Until the spike proves (1, open), a NautilusTrader backend supports only (0, close)
