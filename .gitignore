@@ -1,5 +1,6 @@
 .venv/
-.claude/
+.claude/*
+!.claude/commands/
 .idea/
 __pycache__/
 *.pyc
