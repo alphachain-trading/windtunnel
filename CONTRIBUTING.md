@@ -78,5 +78,9 @@ The PR is the single review artifact.
 - The PR uses `Fixes #n`; the merge is the approval and closes the ticket. After the
   merge, the agent posts the comments and adds the ticket's line to the map's
   "Decisions so far".
+- Follow-ups go under the binding headings "Comments to post after merge", "Issue
+  edits after merge" and "Map updates after merge", in the format of
+  `.github/pull_request_template.md`. Right after the merge, the agent applies them
+  with `/post-merge <PR>`.
 - A ticket without file changes has no PR: the agent posts the decision comment, the
   owner approves in the conversation, the agent closes the ticket.
