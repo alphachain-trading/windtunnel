@@ -65,8 +65,10 @@ The one session and price field at which an order can fill, as given by the fill
 convention. If the price is missing there, the order expires.
 
 **Order**:
-An instruction to trade one instrument, from one decision. Currently only market
-orders, valid for exactly one fill slot; it either fills or expires.
+An instruction to the Engine to trade one instrument, from one decision: the net of
+that decision's market allocations on the instrument, carrying those allocations.
+Currently only market orders, valid for exactly one fill slot; it either fills or
+expires.
 
 **Mark-to-market**:
 The step at which Portfolio accounting values positions at the session's close (the
@@ -133,6 +135,70 @@ How a snapshot's prices treat corporate actions: `split_adjusted` (current) or `
 An event that changes an instrument's shares or pays out value. Currently splits and
 cash dividends, stored in the snapshot as events with their ex-session and
 availability time.
+
+## Decision pipeline
+
+Terms of the path from a strategy's decision to orders: Strategy → Intent →
+Portfolio construction → Proposed order → Risk manager → netting into allocations and
+orders → Engine.
+
+**Strategy**:
+The pluggable component that turns the data view and the portfolio view at decision
+time into intents. Signals and composite holdings stay inside it.
+_Avoid_: trader, alpha model
+
+**Signal**:
+An indicator event inside a strategy, such as a z-score crossing a threshold. The
+framework never sees signals.
+_Avoid_: insight, alpha
+
+**Intent**:
+An entry or exit a strategy wants, handed to Portfolio construction. It carries a
+strategy ID, an intent ID unique per strategy within a run, and an optional strategy
+reference (e.g. a spread position ID) that the framework records but does not
+interpret. An entry names its legs with signed weights; an exit names signed
+quantities.
+_Avoid_: signal, insight, action, proposal
+
+**Portfolio construction**:
+The pluggable step that decides how much: it turns entry intents into proposed orders
+and is the only place where quantities are created. It knows nothing about limits.
+_Avoid_: sizing engine, position sizer
+
+**Proposed order**:
+The signed quantity per leg of one intent after Portfolio construction, before the
+Risk manager and netting. It never reaches the Engine.
+_Avoid_: target position, target
+
+**Risk manager**:
+The pluggable step that decides whether and at most how much: it checks the proposed
+orders of a decision against the whole portfolio and passes, scales down or vetoes
+each intent as a whole, with a recorded reason. It never increases a quantity, flips a
+direction, changes legs or touches an exit.
+_Avoid_: risk engine, risk model
+
+**Allocation**:
+The share of one intent in the trading of one instrument from one decision: strategy
+ID, intent ID and signed quantity, either crossed (an internal cross) or market (part
+of an order).
+_Avoid_: split, sub-order
+
+**Internal cross**:
+The offsetting part of opposite allocations on one instrument from one decision,
+settled against each other at the price the fill convention selects, with no
+commission or slippage, instead of going to the Engine. It changes no position and no
+cash.
+_Avoid_: crossing trade, internalisation
+
+**Blotter**:
+The run's record of all orders with their fills and expiries.
+_Avoid_: trade log, order book
+
+**Audit trail**:
+The run's record of each intent's fate: sized, rejected, scaled or vetoed with its
+reason, and its allocations, internal crosses, orders, fills and expiries, enough to
+reconstruct a spread position's history.
+_Avoid_: trade history, journal
 
 ## Legacy terms from statarb_sim
 
@@ -212,13 +278,6 @@ Configured by `CausalResidualConfig` (modes `eq_rolling`, `eq_expanding`,
 Fitted causally at a fit date, then applied unchanged to any return slice. Defined
 in: `src/residuals/causal_residuals.py` `fit_causal_residual_model`,
 `apply_causal_residual_model`, `CausalResidualConfig.key`.
-
-**Signal** — A candidate's per-day z-score together with `is_signal_ready`, which is
-true only if every z-score lookback yields a finite mean and a positive std. The
-simulator collects these per day into the signal frame (`candidate_states`) that the
-trader reads; there is no separate signal object. Defined in:
-`src/simulator/candidate_signals.py` `CandidateSignalGenerator.build_signal_frame`;
-`src/simulator/types.py` `CandidateMarketSnapshot`.
 
 **Spread** — A weighted sum of member tickers' residual returns, Σ wᵢ rᵢ (spread
 return); its level is the cumulative sum of spread returns. Identified by `spread_id`,
