@@ -177,6 +177,16 @@ each intent as a whole, with a recorded reason. It never increases a quantity, f
 direction, changes legs or touches an exit.
 _Avoid_: risk engine, risk model
 
+**Netting**:
+The fixed step that turns a decision's approved proposed orders into allocations,
+internal crosses and at most one order per instrument.
+_Avoid_: aggregation
+
+**Reference price**:
+The price the fill convention selects for an instrument at a fill slot, before
+slippage.
+_Avoid_: raw price
+
 **Allocation**:
 The share of one intent in the trading of one instrument from one decision: strategy
 ID, intent ID and signed quantity, either crossed (an internal cross) or market (part
