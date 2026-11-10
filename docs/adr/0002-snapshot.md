@@ -64,7 +64,7 @@ never written while that session is still open.
 
 **Missing values.** A session without a bar for an instrument (halt, not yet listed,
 delisted) has no row; a single missing field is null. The snapshot never fills,
-interpolates or derives anything. The stale rule of the daily mark (ADR 0001) is a
+interpolates or derives anything. The stale rule of the mark-to-market (ADR 0001) is a
 runtime valuation rule in Portfolio accounting and stores nothing; the strategy sees a
 gap as a gap.
 
@@ -129,7 +129,7 @@ snapshot is not imported: its prices are total-return-adjusted and it stores no 
 - A run is pinned to its data by one ID, verifiable on every run; corrupted or edited
   snapshots fail loudly instead of changing results.
 - Short-leg dividends are booked explicitly by Portfolio accounting at the ex-session's
-  daily mark (ADR 0001); split events are not booked under `split_adjusted`.
+  mark-to-market (ADR 0001); split events are not booked under `split_adjusted`.
 - Split-adjusted price levels contain look-ahead: a level at t already reflects later
   splits. Strategies must not rely on absolute price levels until a `raw` snapshot
   exists; a source with raw prices and split events can produce both bases.
