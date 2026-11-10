@@ -28,7 +28,7 @@ wide (ticker × field) with a date index that means "refers to". It already uses
 directory, an atomic rename, read-only permissions and per-file SHA-256 hashes.
 
 The snapshot touches the Engine and every backend, Portfolio accounting, the run
-definition ([#8](https://github.com/alphachain-trading/windtunnel/issues/8)), the
+config ([#8](https://github.com/alphachain-trading/windtunnel/issues/8)), the
 Strategy interface ([#9](https://github.com/alphachain-trading/windtunnel/issues/9)),
 the run result ([#10](https://github.com/alphachain-trading/windtunnel/issues/10)) and
 every importer. Terms are used as defined in [GLOSSARY.md](../../GLOSSARY.md).
@@ -38,7 +38,7 @@ every importer. Terms are used as defined in [GLOSSARY.md](../../GLOSSARY.md).
 **Content.** A snapshot holds market data for a set of instruments over a period, from
 one source and one exchange, with that exchange's trading calendar frozen inside. It
 holds no groups, universes or other strategy configuration; those belong to the run
-definition. Snapshots are meant to be supersets (many instruments, long periods) shared
+config. Snapshots are meant to be supersets (many instruments, long periods) shared
 by many runs and strategies, not one snapshot per run. In Stage 1 an instrument is
 identified by its ticker symbol.
 
@@ -78,7 +78,7 @@ time as `fetched_at`; the snapshot ends before the earliest `fetched_at`.
 **Identity.** The snapshot ID is the SHA-256 of the canonical `manifest.json`, which
 lists the SHA-256 of every data file's bytes. Because the manifest includes creation
 metadata, every build gets a new ID, even for identical data. Reuse means referencing an
-existing snapshot ID, not rebuilding and relying on deduplication. The run definition
+existing snapshot ID, not rebuilding and relying on deduplication. The run config
 holds the full snapshot ID and no path; the run result records it.
 
 **Immutability, guaranteed rather than promised.** The writer builds a snapshot in a
@@ -92,16 +92,16 @@ guarantee.
 **Snapshot store.** The snapshot store is a configured local directory outside the code
 repository (e.g. `~/windtunnel-data/snapshots/`), shared by all runs on the machine. It
 is not a git repository. Its location is environment configuration, never part of the
-run definition. The download cache, holding raw source responses, is separate, mutable
+run config. The download cache, holding raw source responses, is separate, mutable
 and never read by a run.
 
-**Validation before the first step.** Run fails fast if the run definition's
+**Validation before the first step.** Run fails fast if the run config's
 instruments or period are not contained in the snapshot, or if the snapshot's price
 basis differs from the one the strategy declares.
 
 **Trading calendar.** A run's trading calendar is the snapshot's calendar, limited by
 the run's period. It is fully determined by the snapshot ID, so it is explicit without
-being a separate field of the run definition.
+being a separate field of the run config.
 
 **Creation.** A snapshot is built from a snapshot request by the source's importer. Its
 creation is reproducible as a procedure, not in its bytes, because sources revise their
@@ -137,7 +137,7 @@ snapshot is not imported: its prices are total-return-adjusted and it stores no 
   open), which is conservative.
 - Identical data built twice gives two IDs; golden runs need committed snapshot
   fixtures.
-- The run definition needs no calendar field and no snapshot path (#8); strategies
+- The run config needs no calendar field and no snapshot path (#8); strategies
   declare a price basis (#9); the run result shows dividends as their own line (#10).
 - Rules out: filled or derived values in a snapshot, editing a snapshot in place,
   snapshots spanning several sources or exchanges, and using the download cache in a

@@ -27,7 +27,7 @@ checks ignore real leg weights
 ([StatArb building blocks](../research/statarb-building-blocks.md), items 41 to 47).
 
 The decision touches the Engine and every backend, the Strategy interface
-([#9](https://github.com/alphachain-trading/windtunnel/issues/9)), the run definition
+([#9](https://github.com/alphachain-trading/windtunnel/issues/9)), the run config
 ([#8](https://github.com/alphachain-trading/windtunnel/issues/8)), the run result
 ([#10](https://github.com/alphachain-trading/windtunnel/issues/10)), Portfolio
 accounting and [ADR 0001](0001-causality-contract.md)'s step order. Terms are used as
@@ -161,7 +161,7 @@ the blotter and the audit trail are also Stage 1.
   crosses.
 - Required test: a synthetic case with opposite intents on the same instrument in the
   same decision, with hand-checked quantities, prices and costs per intent.
-- Constraints: the run definition names the Portfolio construction and Risk manager
+- Constraints: the run config names the Portfolio construction and Risk manager
   implementations with their parameters and no defaults (#8). The Strategy interface
   takes intents as the strategy's output contract from here; #9 specifies only its input
   side and the feedback channel (#9). The run result contains the blotter, the audit
