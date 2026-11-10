@@ -40,8 +40,23 @@ _Avoid_: account, ledger, broker
 
 **Cost model**:
 The formulas that turn fills and held positions into cost lines: commission per fill
-and borrow per day. Slippage is not a cost line; it is part of the fill price.
+of an order and borrow per mark-to-market, as two separate components. Slippage is not
+a cost line; it is part of the fill price.
 _Avoid_: fees, execution costs
+
+**Commission**:
+The charges on a fill of an order: the broker's fee and the regulatory fees passed
+through, each its own cost line. Internal crosses carry none.
+_Avoid_: fees, transaction costs
+
+**Borrow**:
+The charge for holding a net short position in an instrument, accrued over calendar
+days and booked in arrears at the mark-to-market.
+
+**Slippage**:
+The adverse difference between the reference price and the fill price. The backend
+applies it; it is not a cost line.
+_Avoid_: market impact (a model of it, not the difference itself)
 
 **Session**:
 One trading day of an instrument's exchange calendar, the time unit of the daily bar.
@@ -209,6 +224,63 @@ The run's record of each intent's fate: sized, rejected, scaled or vetoed with i
 reason, and its allocations, internal crosses, orders, fills and expiries, enough to
 reconstruct a spread position's history.
 _Avoid_: trade history, journal
+
+## Runs
+
+Terms of what a run is made of, how it is identified and what reproduces it.
+
+**Run config**:
+The immutable specification of exactly one run: snapshot ID, instruments, period,
+history start, fill convention, backend, initial capital, and every component with all
+its parameters and seeds. It contains everything that affects the result and nothing
+that does not; with the code and environment recorded in its provenance it determines
+the result.
+_Avoid_: run definition, settings, config (unqualified)
+
+**Run config ID**:
+The identifier of a run config, derived from its canonical form. Equal run configs have
+equal IDs, however they were written down.
+
+**Provenance**:
+The record of the code and environment a run executed with: code version, whether the
+working tree was clean, the installed distributions, the Python version and the
+platform. Kept with the run result; not part of the run config.
+_Avoid_: metadata, environment info
+
+**Run ID**:
+The identifier of one run, derived from its run config ID and its provenance. Running
+the same run config again with the same provenance gives the same run ID and must give
+the same result.
+
+**Run options**:
+Settings of a run that do not affect its result, such as trace mode, progress output or
+parallelism. Part of neither the run config nor the run ID.
+_Avoid_: execution options, settings
+
+**Component**:
+A pluggable part of a run, named in the run config with all its parameters: Strategy,
+Portfolio construction, Risk manager, commission, borrow and slippage. Each validates
+its own parameters; none has defaults.
+_Avoid_: plugin, module
+
+**Strategy ID**:
+The name the run config gives one strategy: chosen by the user, readable and unique
+within the run. It keys intents and the audit trail and stays the same when the
+strategy's parameters change.
+
+**Period**:
+The sessions from the period start to the period end, both included, on which a run
+makes decisions.
+_Avoid_: window, date range, backtest range
+
+**History start**:
+The first session the data view may contain, at or before the period start.
+_Avoid_: lookback start, warm-up start
+
+**Started at**:
+The wall-clock time a run began. Run metadata only; part of neither the run config, the
+provenance nor the run ID. Distinct from the period start.
+_Avoid_: start, run date
 
 ## Legacy terms from statarb_sim
 
