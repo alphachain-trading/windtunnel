@@ -15,7 +15,7 @@ close with no explicit model of it
 
 [#4](https://github.com/alphachain-trading/windtunnel/issues/4) put Portfolio accounting
 and the Cost model outside the Engine. It made the Engine own the call order: fills to
-accounting, then the daily mark (with borrow), then the strategy with an immutable
+accounting, then the mark-to-market (with borrow), then the strategy with an immutable
 portfolio view. The exact order and the mark price were left to
 [#5](https://github.com/alphachain-trading/windtunnel/issues/5), with a check that an
 event-driven backend could meet the result
@@ -61,7 +61,7 @@ handle ([#19](https://github.com/alphachain-trading/windtunnel/issues/19)).
 
 1. books to Portfolio accounting the fills whose fill slot lies in session t, each with
    its session and price field;
-2. runs the daily mark at close t, in which accounting books borrow and the dividends
+2. runs the mark-to-market at close t, in which accounting books borrow and the dividends
    whose ex-session is t;
 3. on a refit session, calls the refit, then calls the strategy for the daily decision,
    with the data view and the portfolio view;
@@ -71,17 +71,17 @@ A (0, close) fill happens at close t but is booked in step 1 of the next session
 fill time close t. Cash, positions and PnL are identical to booking it immediately,
 because close t is also the next mark's starting price. One loop shape thus serves every
 convention, and the strategy sees the fills of decision t at t+1 under all of them.
-After the last session, a final step books the remaining fills and runs a final mark.
+After the last session, a final step books the remaining fills and runs a final mark-to-market.
 
 **Mark price and borrow.** The mark price is the close of the session, independent of
 the fill convention. Borrow is charged on the net short position at the end of session t
 (after all fills of t, including a (0, close) fill), valued at close t, for the calendar
-days until the next session, and booked in arrears at the next daily mark. Day-count
+days until the next session, and booked in arrears at the next mark-to-market. Day-count
 base and rate belong to the Cost model. A missing close is marked with the last
 available close and flagged stale in the run result.
 
 **Dividends.** With the snapshot's `split_adjusted` price basis
-([ADR 0002](0002-snapshot.md)), accounting books a cash dividend at the daily mark of
+([ADR 0002](0002-snapshot.md)), accounting books a cash dividend at the mark-to-market of
 its ex-session: cash per share times the position at the end of the previous session,
 credited to longs and debited to shorts. Split events are not booked, because
 quantities are already in the split-adjusted basis.

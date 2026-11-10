@@ -34,7 +34,7 @@ _Avoid_: meta instrument, meta position
 
 **Portfolio accounting**:
 The record of a run's positions per instrument, cash, costs and PnL, booked from
-fills and daily marks. It is the single source of truth for the strategy's portfolio
+fills and mark-to-market. It is the single source of truth for the strategy's portfolio
 view and for the run result.
 _Avoid_: account, ledger, broker
 
@@ -68,12 +68,12 @@ convention. If the price is missing there, the order expires.
 An instruction to trade one instrument, from one decision. Currently only market
 orders, valid for exactly one fill slot; it either fills or expires.
 
-**Daily mark**:
+**Mark-to-market**:
 The step at which Portfolio accounting values positions at the session's close (the
 mark price) and books borrow in arrears on the previous session's end-of-session net
 short position. A missing close is marked with the last available close and flagged
 stale.
-_Avoid_: valuation, EOD
+_Avoid_: daily mark, valuation, EOD
 
 **Portfolio view**:
 The immutable copy of Portfolio accounting's state that the strategy receives at
