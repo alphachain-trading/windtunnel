@@ -1,0 +1,303 @@
+# 0004. Run config and provenance
+
+## Status
+
+Proposed
+
+Date: 2026-11-10
+
+## Context
+
+[#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
+run, how it gets a stable identity and what repeating a run must guarantee. Earlier
+tickets fixed parts of the answer:
+
+- [#4](https://github.com/alphachain-trading/windtunnel/issues/4): a run is replayable
+  with identical results and side-effect free: its result depends only on its
+  specification and its snapshot, with no global RNG, system time, environment variables
+  or network. Persistence writes to a location derived from the run's identity. The
+  specification is serializable, so runs can be dispatched to worker processes.
+- [#5](https://github.com/alphachain-trading/windtunnel/issues/5),
+  [ADR 0001](0001-causality-contract.md): no implicit defaults; the fill convention and
+  the refit schedule are required fields.
+- [#6](https://github.com/alphachain-trading/windtunnel/issues/6),
+  [ADR 0002](0002-snapshot.md): the full snapshot ID and no path; instruments and period
+  a subset of the snapshot; an explicit history start; the trading calendar comes from
+  the snapshot.
+- [#7](https://github.com/alphachain-trading/windtunnel/issues/7),
+  [ADR 0003](0003-decision-pipeline.md): Portfolio construction and Risk manager named
+  with all their parameters; monetary amounts as `Decimal`.
+
+The legacy statarb_sim `SimulatorConfig` hashes its whole configuration (blake2b over
+`json.dumps(..., default=str)`) and mixes in what does not affect the result: output
+names and directories (`run.name`, `persistence.output_dir`,
+`performance.report_output_dir`, `data_path`), progress output (`run.progress`), data
+download switches (`force_download`) and report switches. Toggling the progress bar
+changes its hash. It also keeps silent defaults (e.g. `share_rounding="nearest"`,
+`annualization_factor=252`) and mixes the cost model into an `ExecutionConfig`. It
+records no code version or environment.
+
+The run config touches Run, Persistence, the Engine and every backend, every component
+interface ([#9](https://github.com/alphachain-trading/windtunnel/issues/9)) and the run
+result ([#10](https://github.com/alphachain-trading/windtunnel/issues/10)). Terms are
+used as defined in [GLOSSARY.md](../../GLOSSARY.md); the term "run config" replaces
+"run definition" (cf. NautilusTrader's `BacktestRunConfig`).
+
+## Decision
+
+### Run config
+
+**Boundary.** The run config fully determines a run's result, given the code and
+environment recorded in its provenance, and contains nothing that does not affect the
+result. One run config describes exactly one run. Parameter sweeps produce many run
+configs and belong to Experiments; nothing here builds or rules them out.
+
+**Model.** The run config is an immutable, validated model. Every field is required;
+there are no defaults anywhere, including inside components.
+
+**Content.**
+
+| Field | Content |
+|---|---|
+| `schema_version` | version of the run config format; a loader rejects an unknown one |
+| `snapshot_id` | full snapshot ID (ADR 0002) |
+| `instruments` | a set of the snapshot's instruments; duplicates are rejected |
+| `history_start`, `period_start`, `period_end` | sessions, see Period |
+| `fill_convention` | (bar offset, price field) (ADR 0001) |
+| `backend` | the backend that runs the Engine; Stage 1: `native` |
+| `initial_capital` | amount (`Decimal`) and currency; Stage 1 accepts only `USD` |
+| `strategies` | list of strategy entries; exactly one in Stage 1 |
+| `portfolio_construction`, `risk_manager` | components (ADR 0003) |
+| `commission`, `borrow`, `slippage` | components, see Costs |
+
+A component is named by its import path (`module:Class`) plus its parameters. Each
+implementation validates and normalizes its own parameters, with no defaults. A strategy
+entry also has `id` and `refit_schedule`.
+
+**Strategy ID.** The user chooses each strategy's ID: readable (e.g. `statarb_fast`,
+`statarb_slow`) and unique within the run, with no hash suffix. It keys intents and the
+audit trail (ADR 0003) and stays the same when parameters change, so runs of a sweep can
+be aligned. A fingerprint of a component's parameters, if ever needed, is derived from
+the run config, not embedded in the ID.
+
+**Refit schedule.** Each strategy entry has a required `refit_schedule`. It is not a
+strategy parameter, because the Engine owns both time loops (ADR 0001). Stage 1 rules
+over the trading calendar: `every_session`, `last_session_of_iso_week`,
+`last_session_of_month` and `never`, which a strategy without fitted state states
+explicitly.
+
+**Period.** `history_start`, `period_start` and `period_end` are sessions of the
+snapshot's calendar; Run fails on any other date, so two spellings of one period cannot
+give two IDs. `history_start ≤ period_start ≤ period_end`; both ends of the period are
+included. The strategy decides on every session of the period; the data view starts at
+`history_start`. An order whose fill slot lies after `period_end` (e.g. under (1, open)
+from the decision on `period_end`) expires with the reason "after end of period". There
+is no forced liquidation: the final mark-to-market at close `period_end` values the open
+positions. Run fails before the first step if `[history_start, period_end]` is not
+inside the snapshot's sessions or an instrument is not in the snapshot. Missing bars
+inside the period are gaps, not errors (ADR 0002).
+
+**Seeds.** A component that uses randomness has `seed` as an ordinary required
+parameter, validated by the component and part of the ID; it builds its own generator
+from it. A component without randomness has no seed. Framework steps (pipeline, netting)
+are deterministic and have none. A backend that uses randomness gets a seed parameter
+the same way. There is no global seeding. A single root seed for Monte Carlo sweeps is
+left to Experiments.
+
+### Costs
+
+Commission and borrow are two separate components, so variants combine without N×M
+classes ([#4](https://github.com/alphachain-trading/windtunnel/issues/4): the Cost
+model is pure formulas). Slippage is a third component, applied by the backend to the
+reference price (ADR 0003). All parameters are required `Decimal` values written as
+strings; 0 is allowed (e.g. fee holidays).
+
+**Commission, Stage 1: `IbkrFixed`** (US stocks, IBKR Pro Fixed), per fill of a net
+order (after netting, ADR 0003), with quantity q and trade value v = |q| · fill price
+after slippage:
+
+- Brokerage, with `per_share`, `min_per_order`, `max_pct_of_trade_value`:
+  `min(max(per_share · |q|, min_per_order), max_pct_of_trade_value · v)`. When the cap
+  is below the minimum, the cap wins. This is the legacy rule (statarb_sim
+  `ExecutionEngine._compute_commission`, "IBKR rule for penny stocks"); IBKR's
+  published page does not state it.
+- Regulatory fees, passed through under Fixed as well ("transaction fees are passed
+  through on all stock sales"):
+  - SEC fee: `sec_fee_rate_on_sale_value` · v, on sells only;
+  - FINRA TAF: `min(taf_rate_per_share_sold · |q|, taf_max_per_trade)`, on sells only;
+  - CAT fee: `cat_rate_per_share` · |q|, on buys and sells.
+- Each fee line is rounded to the cent with `ROUND_HALF_EVEN`. This is an assumption;
+  IBKR does not publish its rounding.
+- Each fee line of a net order is split pro rata onto its market allocations by the rule
+  of ADR 0003. Internal crosses carry no fees.
+
+**Borrow, Stage 1: `FlatBorrow`**, with `borrow_rate_annual` (a fraction, e.g. `0.003`)
+and `day_count` (`ACT/360` or `ACT/365`). Per instrument with a net short position:
+
+borrow = |short market value at the previous mark-to-market| · `borrow_rate_annual` ·
+calendar days since the previous mark-to-market / day-count denominator,
+
+booked in arrears at the mark-to-market (ADR 0001), rounded to the cent with
+`ROUND_HALF_EVEN`. Weekends and holidays count through the calendar days.
+
+**Slippage, Stage 1: `FixedBpsSlippage`**, with `bps`. It always works against the
+trade: a buy fills at reference price · (1 + bps / 10⁴), a sell at reference price ·
+(1 − bps / 10⁴). Fill prices are not rounded; their precision is the open float/Decimal
+boundary of ADR 0003.
+
+### Format and identity
+
+**File format.** A run config is written in TOML (comments; no null, which fits "no
+defaults"; read by the standard library's `tomllib`). Python code as a run config is
+excluded, because it cannot be serialized canonically. Example:
+
+```toml
+schema_version = 1
+snapshot_id = "<64 hex characters>"
+instruments = ["AAA", "BBB"]
+history_start = 2020-01-02
+period_start = 2021-01-04
+period_end = 2023-12-29
+fill_convention = { bar_offset = 1, price_field = "open" }
+backend = "native"
+initial_capital = { amount = "1000000", currency = "USD" }
+
+[[strategies]]
+id = "statarb_fast"
+component = "<package>.strategies.pairs:PairMeanReversion"
+refit_schedule = "last_session_of_iso_week"
+params = { entry_z = 1.75, exit_z = 0.0 }
+
+[portfolio_construction]
+component = "<package>.portfolio_construction:EqualSize"
+params = { gross_notional = "100000" }
+
+[risk_manager]
+component = "<package>.risk:PassThrough"
+params = {}
+
+[commission]
+component = "<package>.costs:IbkrFixed"
+params = { per_share = "0.005", min_per_order = "1.00", max_pct_of_trade_value = "0.01", sec_fee_rate_on_sale_value = "0", taf_rate_per_share_sold = "0", taf_max_per_trade = "0", cat_rate_per_share = "0" }
+
+[borrow]
+component = "<package>.costs:FlatBorrow"
+params = { borrow_rate_annual = "0.003", day_count = "ACT/360" }
+
+[slippage]
+component = "<package>.costs:FixedBpsSlippage"
+params = { bps = "2" }
+```
+
+**Canonical form.** The run config ID is computed from the validated, normalized model,
+not from the file's bytes: JSON with sorted keys, no whitespace, UTF-8; `Decimal` as a
+normalized string (`"1E+6"` and `"1000000"` give the same ID); dates in ISO format;
+floats in their shortest round-trip form; instruments sorted; `schema_version`
+included. Each component's parameters are normalized by its own validation before
+hashing. The run result stores this canonical JSON.
+
+**Run config ID.** SHA-256 of the canonical form, analogous to the snapshot ID. The same
+run config always gives the same ID.
+
+### Provenance and run ID
+
+**Provenance.** At run start, Run records, separately from the run config and not part
+of its ID:
+
+- the git commit SHA of the checkout and whether the working tree is clean;
+- the installed distributions from `importlib.metadata`: name and version of each,
+  sorted by normalized name, with their install source (below); the windtunnel package
+  itself is excluded, because the git SHA covers it;
+- the full Python version and build;
+- the platform: OS, libc version, CPU architecture and CPU model.
+
+Provenance is stored in the run result. The full distribution list is stored, not only a
+hash; the list describes the environment truthfully and is enough to recreate it. There
+is no lockfile in the Run contract and no lockfile comparison at run start.
+
+**Run ID.** SHA-256 of the canonical pair (run config ID, provenance). Persistence
+derives the run's location from it. The same run config on another commit gives a new
+run ID. A repeat run with an existing run ID is a reproducibility check: Persistence
+compares the results and fails on any difference; it never overwrites. Wall-clock times
+(e.g. started at) are run metadata (#10), not provenance, so they do not change the run
+ID.
+
+**Strict mode.** By default Run refuses to start when:
+
+- the working tree is dirty: tracked changes, or untracked files not ignored by git,
+  since an untracked module can be imported;
+- a distribution has an install source other than: a package index; a VCS install with
+  a commit (provenance records URL and commit); an archive install with a hash
+  (provenance records URL and hash). Editable installs other than windtunnel and local
+  directory installs (`file://` without commit or hash, with or without `-e`) are
+  rejected. The install source is read from the distribution's `direct_url.json`
+  (PEP 610);
+- a component's module resolves outside the repo checkout and is not part of a
+  distribution accepted above.
+
+**Unreproducible runs.** The run option `allow_unreproducible` (for tests and
+development) lets such a run start. Provenance then records `dirty: true`, the SHA-256
+of `git diff HEAD`, the list of untracked files and the rejected distributions with
+their sources, and the run result is flagged unreproducible. Its run ID additionally
+includes its started-at time, so it never collides with another run and is never used
+for the reproducibility check or as a golden run.
+
+**Component location.** For now component implementations live in this repository (in a
+package next to the framework, ADR 0003), so the one git SHA covers them.
+
+### Run options
+
+Run options do not affect the result and are part of neither the run config nor the
+run ID: trace mode, progress output, parallelism and `allow_unreproducible`. The output
+location is not an option: Persistence derives it from the run ID under a base
+directory that, like the snapshot store's location, is environment configuration.
+
+### Reproducibility claim
+
+The run config, its provenance and the snapshot in the store reproduce a run
+bit-identically on a platform that matches the provenance (OS, libc, CPU architecture
+and model, Python build, distributions). Across platforms, results agree only within
+tolerance: CPython's `math` uses the system libm, and BLAS libraries pick kernels by CPU
+model and sum in thread-dependent order.
+
+No result may depend on the iteration order of sets (string hashing varies with
+`PYTHONHASHSEED`). A test runs one golden run in two subprocesses with different
+`PYTHONHASHSEED` values and compares the results.
+
+## Consequences
+
+- A run is identified by what determines it and nothing else; a progress bar or an
+  output directory cannot change an ID, and a repeat run checks itself.
+- Every result-affecting choice is visible in one file, including costs and seeds;
+  verbose run configs are the price, and templates at the Experiments level are the
+  expected answer.
+- Same config on a new commit is a new run; results of different commits never
+  overwrite each other.
+- Tests and development need `allow_unreproducible`; their results are flagged and never
+  serve as golden runs.
+- Golden runs compare bit-identically only on a matching platform; elsewhere they need a
+  tolerance. This feeds the open golden-run policy
+  ([map #3](https://github.com/alphachain-trading/windtunnel/issues/3)).
+- Constraints: every component interface takes a parameter model that validates and
+  normalizes its parameters with no defaults; a strategy receives its strategy ID from
+  the run config (#9). The run result stores the canonical run config, its ID,
+  provenance, the run ID, started at, the unreproducible flag and each fee line
+  separately (#10). The native backend applies slippage and seeds any randomness from
+  its parameters (#16).
+- `IbkrFixed` is checked against IBKR's published Fixed examples (interactivebrokers.com,
+  Commissions, Stocks, United States, retrieved 2026-11-10), brokerage only with
+  regulatory fees set to 0: 100 shares at 25.00 → 1.00; 1,000 shares at 25.00 → 5.00;
+  1,000 shares at 0.25 → 2.50. The fixtures leave room for cases from real IBKR
+  statements.
+- A lockfile for the development environment is good practice but not part of Run; its
+  tooling is a separate chore.
+- Rules out: defaults in the run config or in components, paths or result-neutral
+  settings in the run config, Python code as a run config, global seeding, and strict
+  runs from a dirty tree or from unrecorded local installs.
+- Open points, not decided here: whether the IBKR cap really wins over the minimum
+  (verify against a real IBKR statement); IBKR Tiered (volume tiers, pass-through
+  exchange and clearing fees, 0.5% cap); versioned fee schedules with validity dates for
+  backtests that span rate changes; borrow rates per instrument or from a borrow-rate
+  source; a percentage-of-value commission model; component code in other repositories
+  (one SHA per repository); a single root seed for Monte Carlo sweeps; several
+  currencies.
