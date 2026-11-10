@@ -23,7 +23,7 @@ event-driven backend could meet the result
 
 The contract touches the Engine and every backend, Portfolio accounting, the Strategy
 interface ([#9](https://github.com/alphachain-trading/windtunnel/issues/9)), the run
-definition ([#8](https://github.com/alphachain-trading/windtunnel/issues/8)) and the
+config ([#8](https://github.com/alphachain-trading/windtunnel/issues/8)) and the
 snapshot ([#6](https://github.com/alphachain-trading/windtunnel/issues/6)).
 
 Terms are used as defined in [GLOSSARY.md](../../GLOSSARY.md).
@@ -41,7 +41,7 @@ strategy never holds the snapshot. A contract test, run through Run and identica
 every backend, changes all data after t and asserts that all decisions up to t, and all
 fills up to the fill slot of t, stay unchanged. There are no runtime access checks.
 
-**Fill convention.** The run definition carries a fill convention as a required field
+**Fill convention.** The run config carries a fill convention as a required field
 with no default: a pair (bar offset, price field). Supported now: (0, close), (1, open),
 (1, close). (0, open) is invalid, because it lies before the decision. Further options
 (e.g. VWAP) are added only when needed.
@@ -87,14 +87,14 @@ its ex-session: cash per share times the position at the end of the previous ses
 credited to longs and debited to shorts. Split events are not booked, because
 quantities are already in the split-adjusted basis.
 
-**Two time loops.** The refit schedule is a required rule of the run definition over the
+**Two time loops.** The refit schedule is a required rule of the run config over the
 trading calendar (e.g. last session of each ISO week), so holiday weeks need no special
 case. A refit runs at the decision time of its session, with the same data view as that
 session's daily decision and before it, and without a portfolio view. There is no
 decision time between bars.
 
 **Backends.** Each backend declares which fill conventions it supports. Run fails before
-the first step if the run definition's convention is unsupported.
+the first step if the run config's convention is unsupported.
 
 **Check against an event-driven backend (NautilusTrader v2, from documentation).** The
 contract does not assume batch access to future bars:
@@ -110,11 +110,11 @@ contract does not assume batch access to future bars:
 
 ## Consequences
 
-- Every result-affecting timing choice is explicit in the run definition: fill
+- Every result-affecting timing choice is explicit in the run config: fill
   convention and refit schedule (#8). The trading calendar is the snapshot's calendar,
   fully determined by the snapshot ID and limited by the run's period
   ([ADR 0002](0002-snapshot.md)); this supersedes the earlier constraint that it is a
-  separate field of the run definition.
+  separate field of the run config.
 - Results are comparable across backends: one loop shape, one mark price and one borrow
   rule, all outside the backend.
 - (0, close) results are optimistic on price and must be read as such; comparing them
