@@ -71,7 +71,8 @@ A (0, close) fill happens at close t but is booked in step 1 of the next session
 fill time close t. Cash, positions and PnL are identical to booking it immediately,
 because close t is also the next mark's starting price. One loop shape thus serves every
 convention, and the strategy sees the fills of decision t at t+1 under all of them.
-After the last session, a final step books the remaining fills and runs a final mark-to-market.
+After the last session, a final step books the remaining fills and runs a final
+mark-to-market.
 
 **Mark price and borrow.** The mark price is the close of the session, independent of
 the fill convention. Borrow is charged on the net short position at the end of session t
