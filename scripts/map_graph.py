@@ -1,8 +1,9 @@
 """Generate the Mermaid dependency graph in the wayfinder map issue.
 
-Reads only native GitHub data through GraphQL: the sub-issues of the map (the one
-issue labelled `wayfinder:map`), their state, labels and blocked-by relations.
-Nothing is parsed from issue text. Renders a deterministic `flowchart TD` with
+Reads only native GitHub data through GraphQL: the sub-issues of the given map
+issue, their state, labels and blocked-by relations. Nothing is parsed from issue
+text. The map must be open and labelled `wayfinder:map`; otherwise the script stops
+without writing, so a closed map is never rewritten. Renders a deterministic `flowchart TD` with
 edges blocker --> blocked between sub-issues of the map, and one status class per
 node:
 
@@ -18,7 +19,7 @@ missing) and nothing is written when the block is unchanged.
 
 Used by /map-graph and as the last step of /post-merge.
 
-Usage: python scripts/map_graph.py {check,apply}
+Usage: python scripts/map_graph.py {check,apply} <map issue>
 """
 
 from __future__ import annotations
@@ -45,20 +46,20 @@ MAX_LABELS = 50
 MAX_BLOCKERS = 50
 
 QUERY = f"""
-query($owner: String!, $name: String!) {{
+query($owner: String!, $name: String!, $number: Int!) {{
   repository(owner: $owner, name: $name) {{
-    issues(labels: ["{MAP_LABEL}"], states: [OPEN, CLOSED], first: 2) {{
-      nodes {{
-        number
-        subIssues(first: {MAX_SUB_ISSUES}) {{
-          totalCount
-          nodes {{
-            number
-            title
-            state
-            labels(first: {MAX_LABELS}) {{ totalCount nodes {{ name }} }}
-            blockedBy(first: {MAX_BLOCKERS}) {{ totalCount nodes {{ number state }} }}
-          }}
+    issue(number: $number) {{
+      number
+      state
+      labels(first: {MAX_LABELS}) {{ totalCount nodes {{ name }} }}
+      subIssues(first: {MAX_SUB_ISSUES}) {{
+        totalCount
+        nodes {{
+          number
+          title
+          state
+          labels(first: {MAX_LABELS}) {{ totalCount nodes {{ name }} }}
+          blockedBy(first: {MAX_BLOCKERS}) {{ totalCount nodes {{ number state }} }}
         }}
       }}
     }}
@@ -116,12 +117,19 @@ def _checked_nodes(conn: dict[str, Any], limit: int, what: str) -> list[dict[str
     return nodes
 
 
+def is_open_map(issue: dict[str, Any]) -> bool:
+    """Whether a GraphQL issue node is open and carries the map label."""
+    labels = _checked_nodes(issue["labels"], MAX_LABELS, f"labels of #{issue['number']}")
+    return issue["state"] == "OPEN" and MAP_LABEL in {label["name"] for label in labels}
+
+
 def parse_response(data: dict[str, Any]) -> tuple[int, list[Ticket]]:
-    """The map number and its sub-issues from a GraphQL response."""
-    maps = data["data"]["repository"]["issues"]["nodes"]
-    if len(maps) != 1:
-        raise GraphError(f"expected exactly one {MAP_LABEL} issue, found {len(maps)}")
-    (issue,) = maps
+    """The map number and its sub-issues from a GraphQL response; only an open map."""
+    issue = data["data"]["repository"]["issue"]
+    if issue is None:
+        raise GraphError("the map issue does not exist")
+    if not is_open_map(issue):
+        raise GraphError(f"#{issue['number']} is not an open {MAP_LABEL} issue")
     tickets = []
     for node in _checked_nodes(issue["subIssues"], MAX_SUB_ISSUES, "sub-issues"):
         n = int(node["number"])
@@ -210,13 +218,19 @@ def gh(*args: str, stdin: str | None = None) -> str:
     return result.stdout
 
 
-def fetch_raw() -> dict[str, Any]:
-    """The raw GraphQL response for the current repository."""
-    out = gh("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", f"query={QUERY}")
+def graphql(query: str, number: int) -> dict[str, Any]:
+    """A GraphQL query on issue `number` of the current repository."""
+    fields = ["-F", "owner={owner}", "-F", "name={repo}", "-F", f"number={number}"]
+    out = gh("api", "graphql", *fields, "-f", f"query={query}")
     data: dict[str, Any] = json.loads(out)
     if data.get("errors"):
         raise GraphError(f"GraphQL errors: {data['errors']}")
     return data
+
+
+def fetch_raw(map_number: int) -> dict[str, Any]:
+    """The raw GraphQL response for map `map_number`."""
+    return graphql(QUERY, map_number)
 
 
 def read_body(n: int) -> str:
@@ -234,9 +248,9 @@ class Result:
     written: bool
 
 
-def run(mode: Literal["check", "apply"]) -> Result:
-    """Build the graph and, in apply mode, write it to the map if it changed."""
-    map_number, tickets = parse_response(fetch_raw())
+def run(mode: Literal["check", "apply"], map_number: int) -> Result:
+    """Build the graph of an open map and, in apply mode, write it if it changed."""
+    map_number, tickets = parse_response(fetch_raw(map_number))
     block = render_block(tickets)
     body = read_body(map_number)  # re-read right before writing
     changed = current_block(body) != block
@@ -260,9 +274,10 @@ def describe(result: Result) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("mode", choices=["check", "apply"])
+    parser.add_argument("map", type=int, help="number of the open wayfinder:map issue")
     args = parser.parse_args(argv)
     try:
-        result = run(args.mode)
+        result = run(args.mode, args.map)
     except (GraphError, subprocess.CalledProcessError) as exc:
         detail = exc.stderr if isinstance(exc, subprocess.CalledProcessError) else exc
         print(f"map graph failed: {detail}".rstrip(), file=sys.stderr)

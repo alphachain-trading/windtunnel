@@ -80,7 +80,7 @@ def test_deferred_label_wins_over_blockers_but_not_over_closed() -> None:
 def test_output_is_byte_identical_for_shuffled_input() -> None:
     data = _response()
     shuffled = copy.deepcopy(data)
-    (issue,) = shuffled["data"]["repository"]["issues"]["nodes"]
+    issue = shuffled["data"]["repository"]["issue"]
     random.Random(7).shuffle(issue["subIssues"]["nodes"])
     for node in issue["subIssues"]["nodes"]:
         random.Random(node["number"]).shuffle(node["blockedBy"]["nodes"])
@@ -89,7 +89,7 @@ def test_output_is_byte_identical_for_shuffled_input() -> None:
 
 def test_edges_only_between_sub_issues_but_outside_blockers_count() -> None:
     data = _response()
-    (issue,) = data["data"]["repository"]["issues"]["nodes"]
+    issue = data["data"]["repository"]["issue"]
     node9 = next(n for n in issue["subIssues"]["nodes"] if n["number"] == 9)
     node9["blockedBy"]["nodes"].append({"number": 999, "state": "OPEN"})
     node9["blockedBy"]["totalCount"] += 1
@@ -119,13 +119,13 @@ def test_label_escaping_and_short_title() -> None:
 
 def test_truncated_page_is_an_error() -> None:
     data = _response()
-    data["data"]["repository"]["issues"]["nodes"][0]["subIssues"]["totalCount"] = 101
+    data["data"]["repository"]["issue"]["subIssues"]["totalCount"] = 101
     with pytest.raises(mg.GraphError, match="page size"):
         mg.parse_response(data)
 
 
 def test_check_writes_nothing(fake: FakeGitHub, capsys: pytest.CaptureFixture[str]) -> None:
-    assert mg.main(["check"]) == 0
+    assert mg.main(["check", "3"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("```mermaid\nflowchart TD\n")
     assert out.rstrip().endswith("map #3: graph would change")
@@ -135,7 +135,7 @@ def test_check_writes_nothing(fake: FakeGitHub, capsys: pytest.CaptureFixture[st
 def test_apply_inserts_once_then_changes_nothing(
     fake: FakeGitHub, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert mg.main(["apply"]) == 0
+    assert mg.main(["apply", "3"]) == 0
     assert fake.calls == ["graphql", "read body", "write body"]
     (body,) = fake.writes
     assert body.index("## Dependency graph") < body.index("## Decisions so far")
@@ -145,7 +145,7 @@ def test_apply_inserts_once_then_changes_nothing(
     ) == MAP_BODY.rstrip("\n")
     assert "map #3: graph updated" in capsys.readouterr().out
 
-    assert mg.main(["apply"]) == 0
+    assert mg.main(["apply", "3"]) == 0
     assert len(fake.writes) == 1
     assert "map #3: graph unchanged" in capsys.readouterr().out
 
@@ -153,7 +153,7 @@ def test_apply_inserts_once_then_changes_nothing(
 def test_apply_replaces_only_the_block_and_rereads_the_body(fake: FakeGitHub) -> None:
     stale = f"{mg.GRAPH_START}\nold graph\n{mg.GRAPH_END}"
     fake.body = f"intro\n\n{stale}\n\nedited by someone else\n"
-    assert mg.main(["apply"]) == 0
+    assert mg.main(["apply", "3"]) == 0
     (body,) = fake.writes
     assert body == f"intro\n\n{mg.render_block(_tickets())}\n\nedited by someone else"
 
@@ -162,7 +162,7 @@ def test_malformed_markers_fail_without_writing(
     fake: FakeGitHub, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fake.body = f"{mg.GRAPH_START}\nx\n{mg.GRAPH_START}\n{mg.GRAPH_END}"
-    assert mg.main(["apply"]) == 1
+    assert mg.main(["apply", "3"]) == 1
     assert fake.writes == []
     assert "malformed graph markers" in capsys.readouterr().err
 
@@ -170,3 +170,24 @@ def test_malformed_markers_fail_without_writing(
 def test_insert_at_end_without_decisions_heading() -> None:
     body = mg.replace_block("## Notes\n\nx\n", "BLOCK")
     assert body == "## Notes\n\nx\n\n## Dependency graph\n\nBLOCK\n"
+
+
+@pytest.mark.parametrize(
+    ("state", "labels"),
+    [("OPEN", ["wayfinder:task"]), ("CLOSED", ["wayfinder:map"])],
+    ids=["non-map issue", "closed map"],
+)
+def test_argument_must_be_an_open_map(
+    fake: FakeGitHub, capsys: pytest.CaptureFixture[str], state: str, labels: list[str]
+) -> None:
+    issue = fake.data["data"]["repository"]["issue"]
+    issue["state"] = state
+    issue["labels"] = {"totalCount": len(labels), "nodes": [{"name": n} for n in labels]}
+    assert mg.main(["apply", "3"]) == 1
+    assert fake.writes == []
+    assert "#3 is not an open wayfinder:map issue" in capsys.readouterr().err
+
+
+def test_map_number_is_required() -> None:
+    with pytest.raises(SystemExit):
+        mg.main(["apply"])
