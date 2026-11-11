@@ -1,446 +1,451 @@
 {
   "data": {
     "repository": {
-      "issues": {
-        "nodes": [
-          {
-            "number": 3,
-            "subIssues": {
-              "nodes": [
-                {
-                  "blockedBy": {
-                    "nodes": [],
-                    "totalCount": 0
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:grilling"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 4,
-                  "state": "CLOSED",
-                  "title": "Layers and module boundaries"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [],
-                    "totalCount": 0
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:grilling"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 5,
-                  "state": "CLOSED",
-                  "title": "Causality contract: decision time and fill convention"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [],
-                    "totalCount": 0
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:grilling"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 6,
-                  "state": "CLOSED",
-                  "title": "Snapshot: identity, immutability, format and Stage 1 source"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [
-                      {
-                        "number": 4,
-                        "state": "CLOSED"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:grilling"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 7,
-                  "state": "CLOSED",
-                  "title": "Risk management placement between signal and order"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [
-                      {
-                        "number": 6,
-                        "state": "CLOSED"
-                      },
-                      {
-                        "number": 4,
-                        "state": "CLOSED"
-                      }
-                    ],
-                    "totalCount": 2
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:grilling"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 8,
-                  "state": "CLOSED",
-                  "title": "Run definition"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [
-                      {
-                        "number": 7,
-                        "state": "CLOSED"
-                      },
-                      {
-                        "number": 5,
-                        "state": "CLOSED"
-                      }
-                    ],
-                    "totalCount": 2
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:grilling"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 9,
-                  "state": "OPEN",
-                  "title": "Strategy interface"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [
-                      {
-                        "number": 8,
-                        "state": "CLOSED"
-                      },
-                      {
-                        "number": 4,
-                        "state": "CLOSED"
-                      }
-                    ],
-                    "totalCount": 2
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:grilling"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 10,
-                  "state": "OPEN",
-                  "title": "Run-result contract"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [
-                      {
-                        "number": 10,
-                        "state": "OPEN"
-                      },
-                      {
-                        "number": 5,
-                        "state": "CLOSED"
-                      }
-                    ],
-                    "totalCount": 2
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:grilling"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 11,
-                  "state": "OPEN",
-                  "title": "Stage 1 validation approach"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [],
-                    "totalCount": 0
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:research"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 12,
-                  "state": "CLOSED",
-                  "title": "NautilusTrader v2 facts"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [],
-                    "totalCount": 0
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:research"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 13,
-                  "state": "CLOSED",
-                  "title": "Engine fallback facts: zipline-reloaded and a lean own engine"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [],
-                    "totalCount": 0
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:research"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 14,
-                  "state": "CLOSED",
-                  "title": "StatArb building blocks in statarb_sim"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [
-                      {
-                        "number": 12,
-                        "state": "CLOSED"
-                      },
-                      {
-                        "number": 9,
-                        "state": "OPEN"
-                      },
-                      {
-                        "number": 6,
-                        "state": "CLOSED"
-                      }
-                    ],
-                    "totalCount": 3
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:task"
-                      },
-                      {
-                        "name": "deferred"
-                      }
-                    ],
-                    "totalCount": 2
-                  },
-                  "number": 15,
-                  "state": "OPEN",
-                  "title": "Spike: NautilusTrader behind the draft Strategy interface"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [
-                      {
-                        "number": 9,
-                        "state": "OPEN"
-                      },
-                      {
-                        "number": 8,
-                        "state": "CLOSED"
-                      },
-                      {
-                        "number": 7,
-                        "state": "CLOSED"
-                      },
-                      {
-                        "number": 5,
-                        "state": "CLOSED"
-                      },
-                      {
-                        "number": 10,
-                        "state": "OPEN"
-                      },
-                      {
-                        "number": 13,
-                        "state": "CLOSED"
-                      }
-                    ],
-                    "totalCount": 6
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:grilling"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 16,
-                  "state": "OPEN",
-                  "title": "Backend choice and architecture ADR"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [
-                      {
-                        "number": 16,
-                        "state": "OPEN"
-                      },
-                      {
-                        "number": 11,
-                        "state": "OPEN"
-                      }
-                    ],
-                    "totalCount": 2
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:grilling"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 17,
-                  "state": "OPEN",
-                  "title": "Stage 1 epic and tracer-bullet issues"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [
-                      {
-                        "number": 16,
-                        "state": "OPEN"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:grilling"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 18,
-                  "state": "OPEN",
-                  "title": "Stage 2 epic: scope and validation approach"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [
-                      {
-                        "number": 14,
-                        "state": "CLOSED"
-                      },
-                      {
-                        "number": 16,
-                        "state": "OPEN"
-                      }
-                    ],
-                    "totalCount": 2
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:grilling"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 19,
-                  "state": "OPEN",
-                  "title": "Stage 3 module cut and order"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [
-                      {
-                        "number": 19,
-                        "state": "OPEN"
-                      },
-                      {
-                        "number": 18,
-                        "state": "OPEN"
-                      },
-                      {
-                        "number": 17,
-                        "state": "OPEN"
-                      }
-                    ],
-                    "totalCount": 3
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:grilling"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 20,
-                  "state": "OPEN",
-                  "title": "Glossary review and switch to binding"
-                },
-                {
-                  "blockedBy": {
-                    "nodes": [
-                      {
-                        "number": 20,
-                        "state": "OPEN"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "labels": {
-                    "nodes": [
-                      {
-                        "name": "wayfinder:task"
-                      }
-                    ],
-                    "totalCount": 1
-                  },
-                  "number": 21,
-                  "state": "OPEN",
-                  "title": "Update the glossary rule in CLAUDE.md to binding"
-                }
-              ],
-              "totalCount": 18
+      "issue": {
+        "labels": {
+          "nodes": [
+            {
+              "name": "wayfinder:map"
             }
-          }
-        ]
+          ],
+          "totalCount": 1
+        },
+        "number": 3,
+        "state": "OPEN",
+        "subIssues": {
+          "nodes": [
+            {
+              "blockedBy": {
+                "nodes": [],
+                "totalCount": 0
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:grilling"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 4,
+              "state": "CLOSED",
+              "title": "Layers and module boundaries"
+            },
+            {
+              "blockedBy": {
+                "nodes": [],
+                "totalCount": 0
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:grilling"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 5,
+              "state": "CLOSED",
+              "title": "Causality contract: decision time and fill convention"
+            },
+            {
+              "blockedBy": {
+                "nodes": [],
+                "totalCount": 0
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:grilling"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 6,
+              "state": "CLOSED",
+              "title": "Snapshot: identity, immutability, format and Stage 1 source"
+            },
+            {
+              "blockedBy": {
+                "nodes": [
+                  {
+                    "number": 4,
+                    "state": "CLOSED"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:grilling"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 7,
+              "state": "CLOSED",
+              "title": "Risk management placement between signal and order"
+            },
+            {
+              "blockedBy": {
+                "nodes": [
+                  {
+                    "number": 6,
+                    "state": "CLOSED"
+                  },
+                  {
+                    "number": 4,
+                    "state": "CLOSED"
+                  }
+                ],
+                "totalCount": 2
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:grilling"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 8,
+              "state": "CLOSED",
+              "title": "Run definition"
+            },
+            {
+              "blockedBy": {
+                "nodes": [
+                  {
+                    "number": 7,
+                    "state": "CLOSED"
+                  },
+                  {
+                    "number": 5,
+                    "state": "CLOSED"
+                  }
+                ],
+                "totalCount": 2
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:grilling"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 9,
+              "state": "OPEN",
+              "title": "Strategy interface"
+            },
+            {
+              "blockedBy": {
+                "nodes": [
+                  {
+                    "number": 8,
+                    "state": "CLOSED"
+                  },
+                  {
+                    "number": 4,
+                    "state": "CLOSED"
+                  }
+                ],
+                "totalCount": 2
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:grilling"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 10,
+              "state": "OPEN",
+              "title": "Run-result contract"
+            },
+            {
+              "blockedBy": {
+                "nodes": [
+                  {
+                    "number": 10,
+                    "state": "OPEN"
+                  },
+                  {
+                    "number": 5,
+                    "state": "CLOSED"
+                  }
+                ],
+                "totalCount": 2
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:grilling"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 11,
+              "state": "OPEN",
+              "title": "Stage 1 validation approach"
+            },
+            {
+              "blockedBy": {
+                "nodes": [],
+                "totalCount": 0
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:research"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 12,
+              "state": "CLOSED",
+              "title": "NautilusTrader v2 facts"
+            },
+            {
+              "blockedBy": {
+                "nodes": [],
+                "totalCount": 0
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:research"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 13,
+              "state": "CLOSED",
+              "title": "Engine fallback facts: zipline-reloaded and a lean own engine"
+            },
+            {
+              "blockedBy": {
+                "nodes": [],
+                "totalCount": 0
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:research"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 14,
+              "state": "CLOSED",
+              "title": "StatArb building blocks in statarb_sim"
+            },
+            {
+              "blockedBy": {
+                "nodes": [
+                  {
+                    "number": 12,
+                    "state": "CLOSED"
+                  },
+                  {
+                    "number": 9,
+                    "state": "OPEN"
+                  },
+                  {
+                    "number": 6,
+                    "state": "CLOSED"
+                  }
+                ],
+                "totalCount": 3
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:task"
+                  },
+                  {
+                    "name": "deferred"
+                  }
+                ],
+                "totalCount": 2
+              },
+              "number": 15,
+              "state": "OPEN",
+              "title": "Spike: NautilusTrader behind the draft Strategy interface"
+            },
+            {
+              "blockedBy": {
+                "nodes": [
+                  {
+                    "number": 9,
+                    "state": "OPEN"
+                  },
+                  {
+                    "number": 8,
+                    "state": "CLOSED"
+                  },
+                  {
+                    "number": 7,
+                    "state": "CLOSED"
+                  },
+                  {
+                    "number": 5,
+                    "state": "CLOSED"
+                  },
+                  {
+                    "number": 10,
+                    "state": "OPEN"
+                  },
+                  {
+                    "number": 13,
+                    "state": "CLOSED"
+                  }
+                ],
+                "totalCount": 6
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:grilling"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 16,
+              "state": "OPEN",
+              "title": "Backend choice and architecture ADR"
+            },
+            {
+              "blockedBy": {
+                "nodes": [
+                  {
+                    "number": 16,
+                    "state": "OPEN"
+                  },
+                  {
+                    "number": 11,
+                    "state": "OPEN"
+                  }
+                ],
+                "totalCount": 2
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:grilling"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 17,
+              "state": "OPEN",
+              "title": "Stage 1 epic and tracer-bullet issues"
+            },
+            {
+              "blockedBy": {
+                "nodes": [
+                  {
+                    "number": 16,
+                    "state": "OPEN"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:grilling"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 18,
+              "state": "OPEN",
+              "title": "Stage 2 epic: scope and validation approach"
+            },
+            {
+              "blockedBy": {
+                "nodes": [
+                  {
+                    "number": 14,
+                    "state": "CLOSED"
+                  },
+                  {
+                    "number": 16,
+                    "state": "OPEN"
+                  }
+                ],
+                "totalCount": 2
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:grilling"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 19,
+              "state": "OPEN",
+              "title": "Stage 3 module cut and order"
+            },
+            {
+              "blockedBy": {
+                "nodes": [
+                  {
+                    "number": 19,
+                    "state": "OPEN"
+                  },
+                  {
+                    "number": 18,
+                    "state": "OPEN"
+                  },
+                  {
+                    "number": 17,
+                    "state": "OPEN"
+                  }
+                ],
+                "totalCount": 3
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:grilling"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 20,
+              "state": "OPEN",
+              "title": "Glossary review and switch to binding"
+            },
+            {
+              "blockedBy": {
+                "nodes": [
+                  {
+                    "number": 20,
+                    "state": "OPEN"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "wayfinder:task"
+                  }
+                ],
+                "totalCount": 1
+              },
+              "number": 21,
+              "state": "OPEN",
+              "title": "Update the glossary rule in CLAUDE.md to binding"
+            }
+          ],
+          "totalCount": 18
+        }
       }
     }
   }

@@ -378,10 +378,10 @@ def render(pr: int, mode: str, preconditions: list[str], rows: list[tuple[Item, 
     return "\n".join(out) + "\n"
 
 
-def refresh_graph(mode: Literal["check", "apply"]) -> str:
+def refresh_graph(mode: Literal["check", "apply"], hub: GitHub) -> str:
     """Run the map graph step; any failure becomes the returned text, never an error."""
     try:
-        return map_graph.describe(map_graph.run(mode))
+        return map_graph.describe(map_graph.run(mode, hub.map_issue()))
     except Exception as exc:  # the graph must never affect the follow-ups
         detail = exc.stderr if isinstance(exc, subprocess.CalledProcessError) else exc
         return f"failed: {' '.join(str(detail).split()) or type(exc).__name__}"
@@ -437,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
         ]
 
     report = render(args.pr, args.mode, notes, rows)
-    report += f"\n## Map graph\n\n- {refresh_graph(args.mode)}\n"
+    report += f"\n## Map graph\n\n- {refresh_graph(args.mode, hub)}\n"
     print(report)
     if args.mode == "apply":
         repo = gh("repo", "view", "--json", "name", "-q", ".name").strip()

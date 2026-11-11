@@ -190,6 +190,8 @@ class FakePostMergeGitHub:
             return ""
         if args[:2] == ("repo", "view"):
             return "windtunnel\n"
+        if args[:2] == ("issue", "list"):
+            return json.dumps([{"number": 3}])
         raise AssertionError(f"unexpected gh call: {args}")
 
 
