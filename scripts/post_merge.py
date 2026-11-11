@@ -4,7 +4,9 @@ Used by the /post-merge command. Reads the sections "Comments to post after merg
 "Issue edits after merge" and "Map updates after merge" from the PR body (format in
 .github/pull_request_template.md), checks every item against GitHub by content and,
 in apply mode, applies only missing or open items with the exact wording from the
-body. It never writes its own wording, never touches items whose state differs, and
+body. The map is the open `wayfinder:map` parent of the ticket the PR closes
+(map_graph.open_map); without one, map updates are skipped and listed for the
+owner's decision. It never writes its own wording, never touches items whose state differs, and
 a second run changes nothing.
 
 As its last step it refreshes the generated dependency graph (scripts/map_graph.py;
@@ -33,14 +35,14 @@ import map_graph
 COMMENTS = "Comments to post after merge"
 EDITS = "Issue edits after merge"
 MAP = "Map updates after merge"
-MAP_LABEL = "wayfinder:map"
 
 Kind = Literal["comment", "edit", "map_add", "map_append", "map_check", "note"]
 
 # States that apply mode acts on; every other state is left alone.
 ACTIONABLE = frozenset({"missing", "open"})
 # States that need the owner's decision.
-FOR_DECISION = frozenset({"differs", "manual"})
+SKIPPED = "skipped (no open map)"
+FOR_DECISION = frozenset({"differs", "manual", SKIPPED})
 
 _FOOTER = re.compile(r"^(?:Fixes|Closes|Resolves|Refs) #\d*\s*$|^🤖")
 _HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -278,11 +280,13 @@ def gh(*args: str, stdin: str | None = None) -> str:
 class GitHub:
     """Cached issue bodies and comments, with writes recorded for the report."""
 
-    def __init__(self) -> None:
+    def __init__(self, tickets: list[int]) -> None:
+        self.tickets = tickets
         self.bodies: dict[int, str] = {}
         self.comments: dict[int, list[str]] = {}
         self.dirty: set[int] = set()
         self._map: int | None = None
+        self._map_known = False
 
     def body(self, n: int) -> str:
         if n not in self.bodies:
@@ -299,14 +303,11 @@ class GitHub:
             self.comments[n] = [c["body"] for c in data["comments"]]
         return self.comments[n]
 
-    def map_issue(self) -> int:
-        if self._map is None:
-            data = json.loads(
-                gh("issue", "list", "--label", MAP_LABEL, "--state", "all", "--json", "number")
-            )
-            if len(data) != 1:
-                raise SystemExit(f"expected exactly one {MAP_LABEL} issue, found {len(data)}")
-            self._map = int(data[0]["number"])
+    def map_issue(self) -> int | None:
+        """The open parent map of the closed tickets, None without one (looked up once)."""
+        if not self._map_known:
+            self._map = map_graph.open_map(self.tickets)
+            self._map_known = True
         return self._map
 
     def post_comment(self, n: int, text: str) -> None:
@@ -329,7 +330,10 @@ def state_of(item: Item, hub: GitHub) -> str:
     if item.kind == "note":
         return "note"
     assert item.section is not None
-    body = hub.body(hub.map_issue())
+    n = hub.map_issue()
+    if n is None:
+        return SKIPPED
+    body = hub.body(n)
     if item.kind == "map_add":
         return map_add_state(item.section, item.text, body)
     if item.kind == "map_append":
@@ -349,6 +353,7 @@ def apply_item(item: Item, hub: GitHub) -> str:
         return "edited"
     assert item.section is not None
     n = hub.map_issue()
+    assert n is not None
     if item.kind == "map_add":
         hub.set_body(n, apply_map_add(item.section, item.text, hub.body(n)))
     else:
@@ -380,16 +385,16 @@ def render(pr: int, mode: str, preconditions: list[str], rows: list[tuple[Item, 
     return "\n".join(out) + "\n"
 
 
-def refresh_graph(mode: Literal["check", "apply"], tickets: list[int]) -> str:
-    """Refresh the graph of each open parent map of `tickets`.
+def refresh_graph(mode: Literal["check", "apply"], hub: GitHub) -> str:
+    """Refresh the graph of the open parent map of the closed tickets.
 
     Any failure becomes the returned text, never an error.
     """
     try:
-        maps = sorted({m for t in tickets if (m := map_graph.open_parent_map(t)) is not None})
-        if not maps:
-            return "graph: skipped (no open map)"
-        return "; ".join(map_graph.describe(map_graph.run(mode, m)) for m in maps)
+        n = hub.map_issue()
+        if n is None:
+            return f"graph: {SKIPPED}"
+        return map_graph.describe(map_graph.run(mode, n))
     except Exception as exc:  # the graph must never affect the follow-ups
         detail = exc.stderr if isinstance(exc, subprocess.CalledProcessError) else exc
         return f"failed: {' '.join(str(detail).split()) or type(exc).__name__}"
@@ -425,9 +430,17 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(["Stopped: PR not merged or linked issue not closed.", *notes]))
         return 2
 
-    hub = GitHub()
+    hub = GitHub(closes)
+    items = parse_followups(body)
+    if any(i.kind.startswith("map_") for i in items):
+        try:  # resolve the map before anything is written
+            hub.map_issue()
+        except (map_graph.GraphError, subprocess.CalledProcessError) as exc:
+            detail = exc.stderr if isinstance(exc, subprocess.CalledProcessError) else exc
+            print(f"Stopped before writing anything: map lookup failed: {detail}".rstrip())
+            return 1
     rows: list[tuple[Item, str, str]] = []
-    for item in parse_followups(body):
+    for item in items:
         state = state_of(item, hub)
         action = "—"
         if args.mode == "apply" and state in ACTIONABLE:
@@ -438,14 +451,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.mode == "apply":
         hub.flush()
-        verify = GitHub()
+        verify = GitHub(closes)
         rows = [
             (i, s, a if a == "—" or state_of(i, verify) not in ACTIONABLE else "verify failed")
             for i, s, a in rows
         ]
 
     report = render(args.pr, args.mode, notes, rows)
-    report += f"\n## Map graph\n\n- {refresh_graph(args.mode, closes)}\n"
+    report += f"\n## Map graph\n\n- {refresh_graph(args.mode, hub)}\n"
     print(report)
     if args.mode == "apply":
         repo = gh("repo", "view", "--json", "name", "-q", ".name").strip()

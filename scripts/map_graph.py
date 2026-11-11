@@ -253,6 +253,17 @@ def open_parent_map(ticket: int) -> int | None:
     return int(parent["number"]) if parent and is_open_map(parent) else None
 
 
+def open_map(tickets: list[int]) -> int | None:
+    """The one open map that is the parent of `tickets`, None if there is none.
+
+    The shared map lookup of /post-merge (map follow-ups and graph step).
+    """
+    maps = sorted({m for t in tickets if (m := open_parent_map(t)) is not None})
+    if len(maps) > 1:
+        raise GraphError(f"the tickets have several open parent maps: {maps}")
+    return maps[0] if maps else None
+
+
 def read_body(n: int) -> str:
     body = gh("issue", "view", str(n), "--json", "body", "-q", ".body")
     return body.replace("\r\n", "\n").strip()

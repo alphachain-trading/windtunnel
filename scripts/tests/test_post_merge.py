@@ -173,17 +173,26 @@ PR_BODY = "## Comments to post after merge\n\n**On #9:**\n\n> Hello\n\nFixes #34
 class FakePostMergeGitHub:
     """Stands in for gh in post_merge: a merged PR with one comment follow-up."""
 
-    def __init__(self) -> None:
+    def __init__(self, pr_body: str = PR_BODY) -> None:
+        self.pr_body = pr_body
         self.comments: list[str] = []
+        self.map_body = MAP_BODY.strip()
 
     def __call__(self, *args: str, stdin: str | None = None) -> str:
         if args[:2] == ("pr", "view"):
             refs = [{"number": 34}]
-            return json.dumps({"state": "MERGED", "body": PR_BODY, "closingIssuesReferences": refs})
+            body = self.pr_body
+            return json.dumps({"state": "MERGED", "body": body, "closingIssuesReferences": refs})
         if args[:2] == ("issue", "view") and "state" in args:
             return "CLOSED\n"
         if args[:2] == ("issue", "view") and "comments" in args:
             return json.dumps({"comments": [{"body": c} for c in self.comments]})
+        if args[:3] == ("issue", "view", "3") and "body" in args:
+            return self.map_body + "\n"
+        if args[:3] == ("issue", "edit", "3"):
+            assert stdin is not None
+            self.map_body = stdin
+            return ""
         if args[:2] == ("issue", "comment"):
             assert stdin is not None
             self.comments.append(stdin)
@@ -286,3 +295,65 @@ def test_graph_is_skipped_without_an_open_parent_map(
     assert graph.calls == ["parent"]
     assert graph.writes == []
     assert _report(home).endswith("## Map graph\n\n- graph: skipped (no open map)\n")
+
+
+MAP_PR_BODY = PR_BODY.replace(
+    "Fixes #34",
+    '## Map updates after merge\n\n"Decisions so far" line:\n\n> - [Two](2): two\n\nFixes #34',
+)
+
+
+def test_map_followup_goes_to_the_open_parent_map(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    hub = FakePostMergeGitHub(MAP_PR_BODY)
+    monkeypatch.setattr(pm, "gh", hub)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    graph = FakeGitHub(MAP_BODY)
+    monkeypatch.setattr(mg, "gh", graph)
+    assert pm.main(["apply", "35"]) == 0
+    assert hub.comments == ["Hello"]
+    assert "- [One](1): one\n- [Two](2): two" in hub.map_body
+    report = _report(tmp_path)
+    assert '| map "Decisions so far": add line | - [Two](2): two | missing | edited |' in report
+    # One lookup shared by the follow-ups and the graph step, one by the verify pass.
+    assert graph.calls.count("parent") == 2
+
+
+@pytest.mark.parametrize(
+    "parent",
+    [
+        None,
+        {"number": 2, "state": "OPEN", "labels": {"totalCount": 1, "nodes": [{"name": "epic"}]}},
+    ],
+    ids=["no parent", "parent without map label"],
+)
+def test_map_followup_without_open_map_is_skipped_and_listed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, parent: dict[str, object] | None
+) -> None:
+    hub = FakePostMergeGitHub(MAP_PR_BODY)
+    monkeypatch.setattr(pm, "gh", hub)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    graph = FakeGitHub(MAP_BODY)
+    graph.parent = parent
+    monkeypatch.setattr(mg, "gh", graph)
+    assert pm.main(["apply", "35"]) == 0
+    assert hub.comments == ["Hello"]
+    assert hub.map_body == MAP_BODY.strip()
+    report = _report(tmp_path)
+    row = '| map "Decisions so far": add line | - [Two](2): two | skipped (no open map) |'
+    assert f"{row} listed for decision |" in report
+    assert "## For the owner's decision" in report
+    assert "(skipped (no open map)):" in report
+    assert report.endswith("- graph: skipped (no open map)\n")
+
+
+def test_map_lookup_failure_stops_before_writing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hub = FakePostMergeGitHub(MAP_PR_BODY)
+    monkeypatch.setattr(pm, "gh", hub)
+    monkeypatch.setattr(mg, "gh", _failing_graph_gh)
+    assert pm.main(["apply", "35"]) == 1
+    assert hub.comments == []
+    assert "map lookup failed: HTTP 502" in capsys.readouterr().out
