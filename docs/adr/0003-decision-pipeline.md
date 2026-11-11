@@ -6,6 +6,10 @@ Proposed
 
 Date: 2026-11-10
 
+Amended: 2026-11-11 ([#9](https://github.com/alphachain-trading/windtunnel/issues/9),
+[ADR 0005](0005-strategy-interface.md)): intents as target states with an open, update
+and close lifecycle; the Risk manager scales the target; allocation expiry defined.
+
 ## Context
 
 [#7](https://github.com/alphachain-trading/windtunnel/issues/7) asks where sizing,
@@ -44,18 +48,23 @@ allocations and orders (at most one order per instrument) → Engine.
 Signals stay inside the strategy; the framework never sees them. A strategy emits
 intents only, never orders or proposed orders.
 
-**Intents.** An intent is an entry or an exit. An entry names its legs as instruments
-with signed weights and no quantity; an exit names signed quantities per leg, which the
-strategy knows from its allocation outcomes. Each intent carries a strategy ID, an
-intent ID and an optional strategy reference (e.g. a spread position ID) that the
-framework records but does not interpret. The pair (strategy ID, intent ID) is unique
-within a run, because strategies cannot coordinate IDs; Run fails on a repeat. Only
-entries and exits exist.
+**Intents.** An intent is the target state of a bundle of legs (a combo): legs as
+instruments with signed relative weights and no quantity, plus a strength. The strategy
+emits it with a lifecycle: `open` starts an intent, `update` restates its full target
+(legs, weights and strength; legs may be added or dropped), and `close` ends it. A
+`close` carries no legs or quantities; the framework derives them from the intent's
+filled quantities. Each intent carries a strategy ID, an intent ID and an optional
+strategy reference (e.g. a candidate ID) that the framework records but does not
+interpret. The pair (strategy ID, intent ID) identifies the intent for its whole life.
+Strategies cannot coordinate IDs, so there is no globally unique intent ID. Run fails on
+an `open` whose pair was already used in the run, on an `update` or `close` of an intent
+that is not active, and on more than one record for one intent in one decision. Details
+are in [ADR 0005](0005-strategy-interface.md).
 
 **Placement.** Portfolio construction and the Risk manager are pluggable like the
 Strategy: each is an interface in the framework, and implementations live outside it,
 in a package next to the strategies. Both are pure and depend only on the Strategy
-interface types (intents), the portfolio view and the data view; never on the Engine,
+interface types (intents and their intent book), the portfolio view and the data view; never on the Engine,
 a backend or a concrete strategy. Run puts strategy, Portfolio construction, Risk
 manager and netting together into the decision pipeline and hands it to the Engine.
 The Engine calls it at decision time and receives orders; it knows no intents, only
@@ -63,19 +72,39 @@ orders with order IDs. A backend adapter wraps the pipeline, not the bare strate
 #4 seam ("orders in") is unchanged.
 
 **Responsibilities.** Portfolio construction decides how much. It is the only place
-where quantities are created and knows nothing about limits. Exits pass through it
-unsized. It rejects an entry it cannot size (e.g. no price for a leg) with a recorded
-reason. The Risk manager decides whether and at most how much. It sees all proposed
-orders of the decision at once, grouped by intent, plus the portfolio view and the data
-view at decision time; ADR 0001 guarantees there are no open orders then. It processes
-exits first, then entries in the order the strategies emitted them. It returns one
-decision per intent: pass, scale with a factor in (0, 1) and a reason, or veto with a
-reason. It never increases a quantity, flips a direction or changes legs, and never
-scales or vetoes an exit; its output is always at most its input. A scale or veto
+where quantities are created and knows nothing about limits. For an `open` or `update`
+it sizes the target; the proposed order per leg is the target quantity minus the
+intent's filled quantity (zero before an `open`). A `close` passes through it unsized;
+its proposed order per leg is minus the filled quantity. It rejects an `open` or
+`update` it cannot size (e.g. no price for a leg) with a recorded reason; a rejected
+`update` leaves the intent's holdings unchanged.
+
+An `update` is reducing if every leg's change shrinks the absolute filled quantity
+without flipping its sign. The Risk manager decides whether and at most how much. It
+sees all proposed orders of the decision at once, grouped by intent, plus the portfolio
+view and the data view at decision time; ADR 0001 guarantees there are no open orders
+then. It processes closes and reducing updates first, then opens and the other updates
+in the order the strategies emitted them. It returns one decision per `open` or
+non-reducing `update`: a scale factor f in (0, 1], where f = 1 is pass and f < 1 carries
+a reason, or a veto with a reason. It never increases the target, flips a direction or
+changes legs or weights, and never scales or vetoes a `close` or a reducing `update`;
+the end state it allows is always at most the strategy's target. A scale or veto
 applies to all legs of an intent together.
 
-**Scaling and rounding.** The pipeline applies a scale factor to the proposed
-quantities and rounds each leg toward zero to whole shares. If any leg becomes zero,
+**Scaling and rounding.** The scale factor applies to the target, not to the change:
+the end state per leg is f · target quantity, rounded toward zero to whole shares, and
+netting receives per leg the end state minus the intent's filled quantity. The proposed
+order stays target minus filled; there is no separate term for the quantity after the
+Risk manager. Scaling
+the change instead would mix old and new leg ratios (filled (2 A, −3 B), target
+(4 A, −4 B), f = 0.5 on the change gives (3 A, −3.5 B), matching neither); scaling the
+target keeps the intent's leg weights. For an `open` both are the same. An end state
+below the filled quantity is allowed: the Risk manager answers the strategy's record
+with a smaller end state, which is still at most the target. f = 0 is not allowed,
+because it would be a liquidation. A veto is not a scaling: it leaves the intent's
+holdings unchanged, so a vetoed mixed `update` (some legs reducing, some increasing)
+blocks its reducing legs too. This is accepted, because risk does not rise above the
+current state. If a leg with a nonzero target gets an end state that rounds to zero,
 the intent is vetoed with a recorded reason. Rounding happens in this one place, and
 nothing flows back into Portfolio construction.
 
@@ -91,8 +120,8 @@ quantity). The offsetting part of opposite allocations is an internal cross; onl
 net remainder becomes an order, carrying its market allocations. An intent's leg on one
 instrument has at most one crossed and one market allocation. On the larger side the
 crossed quantity is shared pro rata by quantity in whole shares, with the remainder
-handed out one share at a time in the processing order (exits first, then emission
-order). An instrument whose allocations cancel out completely sends no order.
+handed out one share at a time in the processing order (closes and reducing updates
+first, then emission order). An instrument whose allocations cancel out completely sends no order.
 
 Example: X sells 100 A; Y and Z each buy 60 A. X has 100 crossed; Y and Z each have 50
 crossed and 10 market; one order buys 20 A.
@@ -117,42 +146,56 @@ commission is shared pro rata by quantity, rounded to the cent, with the last
 allocation taking the difference so the shares add up exactly. An expired order
 expires all its market allocations.
 
+**Expiry.** An allocation expires when it is not filled at its fill slot: a market
+allocation when its net order expires, a crossed allocation when the reference price is
+missing. It is not carried forward (ADR 0001). Stage 1 causes: no price at the fill slot
+(e.g. a halt or delisting) or a fill slot after the period end.
+
 **Money.** Monetary amounts (price times quantity, commission, cash, commission shares)
 are `Decimal`, not float, so the remainder rules add up exactly.
 
 **Bookkeeping.** In normal mode, not only in trace mode, a bookkeeping module outside
 the Engine, like Portfolio accounting, keeps the blotter (all orders with their fills
-and expiries) and the audit trail (each intent's fate). The pipeline feeds it intent
-fates, proposed orders, allocations and crosses; the Engine feeds it orders, fills and
-expiries by order ID only. The mapping order → allocation → intent lives there. The
-audit chain is intent → proposed order → allocation (crossed or market) → order → fill
-or expiry. Run puts the blotter and the audit trail into the run result.
+and expiries) and the audit trail. The audit trail records explicitly, per strategy
+record (`open`, `update` or `close`) and leg: the record itself (lifecycle, legs,
+weights, strength), the target (Portfolio construction), the proposed order, the fate
+(factor f and reason), the end state, the allocations (crossed or market), the order,
+and the fill or expiry. Reconstructing an intent's history never depends on recomputing
+targets or end states. The pipeline feeds it records, targets, proposed orders, fates,
+end states, allocations and crosses; the Engine feeds it orders, fills and expiries by
+order ID only. The mapping order → allocation → intent lives there. The audit chain is
+strategy record → target → proposed order → fate → end state → allocation (crossed or
+market) → order → fill or expiry. Run puts the blotter and the audit trail into the run result.
 
 **Feedback to the strategy.** At its next decision time, through the same channel as
-fills and expiries (ADR 0001), the strategy receives per intent its fate (passed,
-scaled with factor and reason, vetoed with reason, or rejected as unsizable) and per
-allocation its outcome: filled (quantity, price, commission share, crossed or market)
-or expired. This attributes trading PnL (fills, crosses, commission) per spread
-position. Mark-to-market items (borrow, dividends) arise on the net position per
+fills and expiries (ADR 0001), the strategy receives per `open`, `update` or `close` of
+its previous decision the fate (passed, scaled with factor and reason, vetoed with
+reason, or rejected as unsizable) and per allocation its outcome: filled (quantity,
+price, commission share, crossed or market) or expired with a reason. This attributes
+trading PnL (fills, crosses, commission) per intent. The shape of the feedback and the
+intent book is in ADR 0005. Mark-to-market items (borrow, dividends) arise on the net position per
 instrument and are not attributed to intents.
 
-**Stops.** Stops per spread position (stop-loss, time stop) belong to the strategy,
-which emits an exit intent. Portfolio-level stops belong to the Risk manager later.
+**Stops.** Stops per intent (stop-loss, trailing stop, time stop) belong to the
+strategy, which emits a `close` or a reducing `update`. Portfolio-level stops belong to the Risk manager later.
 
 **Step order.** The pipeline runs inside step 3 of ADR 0001, right after the daily
 decision; its orders are what step 4 queues. A refit produces no intents.
 
 **Stage 1.** Stage 1 ships exactly one implementation of each interface: EqualSize and
-PassThrough. EqualSize gives every entry intent the same gross notional N, its only
-parameter: leg quantity = N · wᵢ / Σ|w| / close of the leg at decision time, rounded
-toward zero to whole shares; a leg without that close makes the entry unsizable.
+PassThrough. EqualSize sizes the target of every `open` and `update` to the same gross
+notional N, its only parameter: leg quantity = N · wᵢ / Σ|w| / close of the leg at
+decision time, rounded toward zero to whole shares; a leg without that close makes the
+`open` or `update` unsizable. EqualSize ignores strength. An `update` with unchanged
+weights re-sizes to N at the current close and so creates turnover and costs;
+strategies should send updates only when they intend a change.
 PassThrough passes every intent and records it. Netting, allocations, internal crosses,
 the blotter and the audit trail are also Stage 1.
 
 ## Consequences
 
-- Each order traces back to the intents behind it, and a spread position's history can
-  be rebuilt from the audit trail, while the Engine and backends stay free of intents.
+- Each order traces back to the intents behind it, and an intent's history (e.g. a
+  spread position) can be rebuilt from the audit trail, while the Engine and backends stay free of intents.
 - Sizing and limits are swappable per run and comparable like strategies; a run's
   result says which models produced it.
 - Netting saves orders and costs from the start; per-intent risk decisions are
@@ -161,21 +204,27 @@ the blotter and the audit trail are also Stage 1.
   crosses.
 - Required test: a synthetic case with opposite intents on the same instrument in the
   same decision, with hand-checked quantities, prices and costs per intent.
+- Required test: an `update` that changes leg ratios and is scaled by the Risk manager,
+  with hand-checked targets, proposed orders, end states and the quantities netting
+  receives.
 - Constraints: the run config names the Portfolio construction and Risk manager
   implementations with their parameters and no defaults (#8). The Strategy interface
-  takes intents as the strategy's output contract from here; #9 specifies only its input
-  side and the feedback channel (#9). The run result contains the blotter, the audit
+  takes intents as the strategy's output contract from here; [ADR 0005](0005-strategy-interface.md)
+  (#9) defines the full interface, including the intent lifecycle and the feedback
+  channel. The run result contains the blotter, the audit
   trail and the models used with their parameters, with monetary amounts as `Decimal`
   (#10). Portfolio accounting keeps monetary amounts as `Decimal`.
-- Rules out: strategies sending orders or quantities for entries, a Risk manager that
+- Rules out: strategies sending orders or quantities, a Risk manager that
   enlarges or reshapes an intent, partial vetoes of an intent's legs, and the Engine
   knowing intents.
 - Open points, not decided here: gross and net exposure caps; per-instrument limits
   with real leg weights; position count caps; group or sector exposure; correlation and
   dependency checks; a drawdown kill switch, which needs a Risk manager that creates
-  exits; volatility sizing; adjust intents (e.g. re-hedging after a refit); capital
+  exits ([#38](https://github.com/alphachain-trading/windtunnel/issues/38)); volatility
+  sizing; capital
   allocation across several strategies; allocation of partial fills (pro rata is the
-  default candidate, relevant only once volume limits exist); attribution of
+  default candidate, relevant only once volume limits exist,
+  [#42](https://github.com/alphachain-trading/windtunnel/issues/42)); attribution of
   mark-to-market items (borrow, dividends) to intents; the float/Decimal boundary:
   where snapshot prices (float in Parquet) become `Decimal`, and with which precision
   and rounding.
