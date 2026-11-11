@@ -1,9 +1,13 @@
 """Tests for scripts/post_merge.py on the bodies of PR #28 and PR #29."""
 
+import json
+import subprocess
 from pathlib import Path
 
+import map_graph as mg
 import post_merge as pm
 import pytest
+from test_map_graph import MAP_BODY, FakeGitHub
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -159,3 +163,97 @@ def test_heading_may_carry_a_suffix() -> None:
 def test_pr_template_has_no_items() -> None:
     template = Path(__file__).parents[2] / ".github" / "pull_request_template.md"
     assert pm.parse_followups(template.read_text(encoding="utf-8")) == []
+
+
+# --- map graph step, through the real entry point ------------------------------
+
+PR_BODY = "## Comments to post after merge\n\n**On #9:**\n\n> Hello\n\nFixes #34\n"
+
+
+class FakePostMergeGitHub:
+    """Stands in for gh in post_merge: a merged PR with one comment follow-up."""
+
+    def __init__(self) -> None:
+        self.comments: list[str] = []
+
+    def __call__(self, *args: str, stdin: str | None = None) -> str:
+        if args[:2] == ("pr", "view"):
+            refs = [{"number": 34}]
+            return json.dumps({"state": "MERGED", "body": PR_BODY, "closingIssuesReferences": refs})
+        if args[:2] == ("issue", "view") and "state" in args:
+            return "CLOSED\n"
+        if args[:2] == ("issue", "view") and "comments" in args:
+            return json.dumps({"comments": [{"body": c} for c in self.comments]})
+        if args[:2] == ("issue", "comment"):
+            assert stdin is not None
+            self.comments.append(stdin)
+            return ""
+        if args[:2] == ("repo", "view"):
+            return "windtunnel\n"
+        raise AssertionError(f"unexpected gh call: {args}")
+
+
+def _failing_graph_gh(*args: str, stdin: str | None = None) -> str:
+    raise subprocess.CalledProcessError(1, ["gh", *args], stderr="HTTP 502: Bad Gateway\n")
+
+
+@pytest.fixture
+def post_merge_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> tuple[FakePostMergeGitHub, Path]:
+    hub = FakePostMergeGitHub()
+    monkeypatch.setattr(pm, "gh", hub)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    return hub, tmp_path
+
+
+def _report(home: Path) -> str:
+    (path,) = (home / "claude-reports" / "windtunnel").iterdir()
+    text = path.read_text(encoding="utf-8")
+    path.unlink()
+    return text
+
+
+def test_graph_failure_leaves_followups_and_exit_status_alone(
+    post_merge_env: tuple[FakePostMergeGitHub, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub, home = post_merge_env
+    monkeypatch.setattr(mg, "gh", _failing_graph_gh)
+    assert pm.main(["apply", "35"]) == 0
+    assert hub.comments == ["Hello"]
+    report = _report(home)
+    assert "| comment on #9 | Hello | missing | posted |" in report
+    assert report.endswith("## Map graph\n\n- failed: HTTP 502: Bad Gateway\n")
+
+
+def test_graph_runs_last_and_second_run_changes_nothing(
+    post_merge_env: tuple[FakePostMergeGitHub, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub, home = post_merge_env
+    graph = FakeGitHub(MAP_BODY)
+    order: list[str] = []
+
+    def graph_gh(*args: str, stdin: str | None = None) -> str:
+        order.append("graph")
+        return graph(*args, stdin=stdin)
+
+    def flush(self: pm.GitHub) -> None:
+        order.append("followups")
+        real_flush(self)
+
+    real_flush = pm.GitHub.flush
+    monkeypatch.setattr(mg, "gh", graph_gh)
+    monkeypatch.setattr(pm.GitHub, "flush", flush)
+
+    assert pm.main(["apply", "35"]) == 0
+    assert order[0] == "followups"
+    assert set(order[1:]) == {"graph"}
+    assert _report(home).endswith("- map #3: graph updated\n")
+    assert len(graph.writes) == 1
+
+    assert pm.main(["apply", "35"]) == 0
+    assert hub.comments == ["Hello"]
+    assert len(graph.writes) == 1
+    second = _report(home)
+    assert "| comment on #9 | Hello | present | — |" in second
+    assert second.endswith("- map #3: graph unchanged\n")
