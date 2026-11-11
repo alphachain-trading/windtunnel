@@ -14,18 +14,23 @@ Rules:
   items. Never retype, shorten or rephrase a follow-up, and never post or edit
   anything yourself.
 - Never merge, never edit repository files, never touch an item whose state is
-  `differs` or `manual`.
+  `differs`, `manual` or `skipped (no open map)`.
+- The map is the open `wayfinder:map` parent of the ticket the PR closes (native
+  relation). Without one, map updates are skipped and listed for decision; comments
+  and issue edits still proceed.
 
 Steps:
 
 1. Run `python scripts/post_merge.py apply $ARGUMENTS`.
    - Exit code 2: the PR is not merged or its linked issue is not closed. Stop and
      report the printed preconditions.
+   - Exit code 1: the map lookup failed before anything was written. Stop and report
+     the printed error.
    - Any other error: stop and report it; do not retry by hand.
 2. Show the printed table (item | expected | state before | action) and the path
    of the saved report (`~/claude-reports/<repo>/<timestamp>-post-merge-<PR>.md`).
-3. List every `differs` or `manual` item and every `verify failed` action for the
-   owner's decision, with the full texts from the report. Notes are not applied.
+3. List every `differs`, `manual` or `skipped (no open map)` item and every
+   `verify failed` action for the owner's decision, with the full texts from the report. Notes are not applied.
 4. Report the "Map graph" section separately: the script refreshes the generated
    dependency graph as its last step, after all follow-ups, in the open
    `wayfinder:map` issue that is the native parent of the ticket the PR closes.
