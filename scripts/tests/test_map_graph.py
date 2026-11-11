@@ -30,10 +30,18 @@ class FakeGitHub:
     def __init__(self, body: str, data: dict[str, Any] | None = None) -> None:
         self.body = body
         self.data = data or _response()
+        self.parent: dict[str, Any] | None = {
+            "number": 3,
+            "state": "OPEN",
+            "labels": {"totalCount": 1, "nodes": [{"name": "wayfinder:map"}]},
+        }
         self.calls: list[str] = []
         self.writes: list[str] = []
 
     def __call__(self, *args: str, stdin: str | None = None) -> str:
+        if args[:2] == ("api", "graphql") and "parent {" in args[-1]:
+            self.calls.append("parent")
+            return json.dumps({"data": {"repository": {"issue": {"parent": self.parent}}}})
         if args[:2] == ("api", "graphql"):
             self.calls.append("graphql")
             return json.dumps(self.data)
