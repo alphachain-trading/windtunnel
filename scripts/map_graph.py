@@ -67,6 +67,20 @@ query($owner: String!, $name: String!, $number: Int!) {{
 }}
 """
 
+PARENT_QUERY = f"""
+query($owner: String!, $name: String!, $number: Int!) {{
+  repository(owner: $owner, name: $name) {{
+    issue(number: $number) {{
+      parent {{
+        number
+        state
+        labels(first: {MAX_LABELS}) {{ totalCount nodes {{ name }} }}
+      }}
+    }}
+  }}
+}}
+"""
+
 Status = Literal["done", "ready", "blocked", "deferred"]
 
 # Class order in the output; light fills with dark text read in both themes.
@@ -231,6 +245,12 @@ def graphql(query: str, number: int) -> dict[str, Any]:
 def fetch_raw(map_number: int) -> dict[str, Any]:
     """The raw GraphQL response for map `map_number`."""
     return graphql(QUERY, map_number)
+
+
+def open_parent_map(ticket: int) -> int | None:
+    """The parent of `ticket` if it is an open map, else None (native relation only)."""
+    parent = graphql(PARENT_QUERY, ticket)["data"]["repository"]["issue"]["parent"]
+    return int(parent["number"]) if parent and is_open_map(parent) else None
 
 
 def read_body(n: int) -> str:

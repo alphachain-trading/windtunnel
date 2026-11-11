@@ -190,8 +190,6 @@ class FakePostMergeGitHub:
             return ""
         if args[:2] == ("repo", "view"):
             return "windtunnel\n"
-        if args[:2] == ("issue", "list"):
-            return json.dumps([{"number": 3}])
         raise AssertionError(f"unexpected gh call: {args}")
 
 
@@ -259,3 +257,32 @@ def test_graph_runs_last_and_second_run_changes_nothing(
     second = _report(home)
     assert "| comment on #9 | Hello | present | — |" in second
     assert second.endswith("- map #3: graph unchanged\n")
+
+
+@pytest.mark.parametrize(
+    "parent",
+    [
+        None,
+        {"number": 2, "state": "OPEN", "labels": {"totalCount": 1, "nodes": [{"name": "epic"}]}},
+        {
+            "number": 3,
+            "state": "CLOSED",
+            "labels": {"totalCount": 1, "nodes": [{"name": "wayfinder:map"}]},
+        },
+    ],
+    ids=["no parent", "parent without map label", "closed map"],
+)
+def test_graph_is_skipped_without_an_open_parent_map(
+    post_merge_env: tuple[FakePostMergeGitHub, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    parent: dict[str, object] | None,
+) -> None:
+    hub, home = post_merge_env
+    graph = FakeGitHub(MAP_BODY)
+    graph.parent = parent
+    monkeypatch.setattr(mg, "gh", graph)
+    assert pm.main(["apply", "35"]) == 0
+    assert hub.comments == ["Hello"]
+    assert graph.calls == ["parent"]
+    assert graph.writes == []
+    assert _report(home).endswith("## Map graph\n\n- graph: skipped (no open map)\n")

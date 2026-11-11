@@ -7,9 +7,11 @@ in apply mode, applies only missing or open items with the exact wording from th
 body. It never writes its own wording, never touches items whose state differs, and
 a second run changes nothing.
 
-As its last step it refreshes the generated dependency graph in the map
-(scripts/map_graph.py; read-only in check mode). A graph failure is reported in its
-own section and never affects the follow-ups or the exit status.
+As its last step it refreshes the generated dependency graph (scripts/map_graph.py;
+read-only in check mode) in the map that is the native parent of the ticket the PR
+closes. Without an open parent map the step is skipped; closed maps are never
+rewritten. A graph failure is reported in its own section and never affects the
+follow-ups or the exit status.
 
 Usage: python scripts/post_merge.py {check,apply} <PR>
 """
@@ -378,10 +380,16 @@ def render(pr: int, mode: str, preconditions: list[str], rows: list[tuple[Item, 
     return "\n".join(out) + "\n"
 
 
-def refresh_graph(mode: Literal["check", "apply"], hub: GitHub) -> str:
-    """Run the map graph step; any failure becomes the returned text, never an error."""
+def refresh_graph(mode: Literal["check", "apply"], tickets: list[int]) -> str:
+    """Refresh the graph of each open parent map of `tickets`.
+
+    Any failure becomes the returned text, never an error.
+    """
     try:
-        return map_graph.describe(map_graph.run(mode, hub.map_issue()))
+        maps = sorted({m for t in tickets if (m := map_graph.open_parent_map(t)) is not None})
+        if not maps:
+            return "graph: skipped (no open map)"
+        return "; ".join(map_graph.describe(map_graph.run(mode, m)) for m in maps)
     except Exception as exc:  # the graph must never affect the follow-ups
         detail = exc.stderr if isinstance(exc, subprocess.CalledProcessError) else exc
         return f"failed: {' '.join(str(detail).split()) or type(exc).__name__}"
@@ -390,8 +398,8 @@ def refresh_graph(mode: Literal["check", "apply"], hub: GitHub) -> str:
 # --- entry point -------------------------------------------------------------
 
 
-def preconditions(pr: int) -> tuple[bool, list[str], str]:
-    """Whether the PR is merged and its linked issues closed; notes; the PR body."""
+def preconditions(pr: int) -> tuple[bool, list[str], str, list[int]]:
+    """Whether the PR is merged and its linked issues closed; notes; body; linked issues."""
     info = json.loads(gh("pr", "view", str(pr), "--json", "state,body,closingIssuesReferences"))
     notes = [f"PR #{pr} state: {info['state']}"]
     ok = info["state"] == "MERGED"
@@ -403,7 +411,7 @@ def preconditions(pr: int) -> tuple[bool, list[str], str]:
         state = gh("issue", "view", str(n), "--json", "state", "-q", ".state").strip()
         notes.append(f"linked issue #{n}: {state}")
         ok = ok and state == "CLOSED"
-    return ok, notes, str(info["body"])
+    return ok, notes, str(info["body"]), refs
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -412,7 +420,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("pr", type=int)
     args = parser.parse_args(argv)
 
-    ok, notes, body = preconditions(args.pr)
+    ok, notes, body, closes = preconditions(args.pr)
     if args.mode == "apply" and not ok:
         print("\n".join(["Stopped: PR not merged or linked issue not closed.", *notes]))
         return 2
@@ -437,7 +445,7 @@ def main(argv: list[str] | None = None) -> int:
         ]
 
     report = render(args.pr, args.mode, notes, rows)
-    report += f"\n## Map graph\n\n- {refresh_graph(args.mode, hub)}\n"
+    report += f"\n## Map graph\n\n- {refresh_graph(args.mode, closes)}\n"
     print(report)
     if args.mode == "apply":
         repo = gh("repo", "view", "--json", "name", "-q", ".name").strip()
