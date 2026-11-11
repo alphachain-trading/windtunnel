@@ -6,6 +6,10 @@ Proposed
 
 Date: 2026-11-09
 
+Amended: 2026-11-11 ([#9](https://github.com/alphachain-trading/windtunnel/issues/9),
+[ADR 0005](0005-strategy-interface.md)): the strategy receives its intent book and
+feedback instead of the portfolio view.
+
 ## Context
 
 windtunnel must compare strategies without look-ahead bias, and results must not depend
@@ -36,8 +40,10 @@ before decision time, i.e. all of bar t and earlier bars, nothing of t+1. The co
 is stated in timestamps, not dates. A snapshot timestamp means "available at" (#6).
 
 **Enforcement.** We will enforce the contract by construction: the Engine hands the
-strategy a data view cut off at decision time and an immutable portfolio view; the
-strategy never holds the snapshot. A contract test, run through Run and identical for
+decision pipeline a data view cut off at decision time and an immutable portfolio view.
+The strategy receives the data view and a read-only view of its own intents, its intent
+book ([ADR 0005](0005-strategy-interface.md)), not the portfolio view. The strategy never
+holds the snapshot. A contract test, run through Run and identical for
 every backend, changes all data after t and asserts that all decisions up to t, and all
 fills up to the fill slot of t, stay unchanged. There are no runtime access checks.
 
@@ -53,8 +59,8 @@ for bar data without a latency model.
 
 **Orders.** An order is valid for exactly one fill slot. If the price field is missing
 there (halt, gap, delisting), the order expires unfilled and is not carried forward. The
-strategy learns about fills and expiries through the same channel at its next decision
-time. There are no atomic combo orders; a one-sided spread fill is the strategy's to
+strategy learns about fills and expiries through the same channel, its feedback, at its
+next decision time (ADR 0005). There are no atomic combo orders; a one-sided spread fill is the strategy's to
 handle ([#19](https://github.com/alphachain-trading/windtunnel/issues/19)).
 
 **Step order.** For each session t the Engine:
@@ -63,8 +69,10 @@ handle ([#19](https://github.com/alphachain-trading/windtunnel/issues/19)).
    its session and price field;
 2. runs the mark-to-market at close t, in which accounting books borrow and the dividends
    whose ex-session is t;
-3. on a refit session, calls the refit, then calls the strategy for the daily decision,
-   with the data view and the portfolio view;
+3. on a refit session, calls the refit, then runs the decision pipeline for the daily
+   decision: the strategy with the data view, its intent book and its feedback;
+   Portfolio construction and the Risk manager with the data view, the portfolio view
+   and the intent book ([ADR 0003](0003-decision-pipeline.md), ADR 0005);
 4. queues the returned orders.
 
 A (0, close) fill happens at close t but is booked in step 1 of the next session, with
@@ -90,7 +98,8 @@ quantities are already in the split-adjusted basis.
 **Two time loops.** The refit schedule is a required rule of the run config over the
 trading calendar (e.g. last session of each ISO week), so holiday weeks need no special
 case. A refit runs at the decision time of its session, with the same data view as that
-session's daily decision and before it, and without a portfolio view. There is no
+session's daily decision and before it, and without a portfolio view, intent book or
+feedback. There is no
 decision time between bars.
 
 **Backends.** Each backend declares which fill conventions it supports. Run fails before
@@ -126,8 +135,8 @@ contract does not assume batch access to future bars:
   after t. Ratios and returns are unaffected. Strategies must not rely on absolute
   price levels (e.g. a minimum-price filter) until a snapshot with the `raw` price
   basis exists.
-- The Strategy interface must report expired orders through the same channel as fills
-  (#9). StatArb needs an unwind policy for one-sided spread fills (#19).
+- The Strategy interface reports expired allocations through the same channel as fills,
+  its feedback ([ADR 0005](0005-strategy-interface.md)). StatArb needs an unwind policy for one-sided spread fills (#19).
 - Until the spike proves (1, open), a NautilusTrader backend supports only (0, close)
   and (1, close).
 - Rules out: same-bar decisions on prices not yet known, orders that live across several
