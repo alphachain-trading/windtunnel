@@ -5,8 +5,9 @@ draft, contains legacy terms derived from statarb_sim, not binding!
 ## Architecture
 
 Terms of the framework's layers. Composite holdings (spreads, baskets, multi-leg
-structures) are strategy-level concepts; the framework knows only Instrument,
-Position and Fill and has no type for them.
+structures) are strategy-level concepts. Portfolio accounting knows only Instrument,
+Position and Fill; the framework sees a composite holding only as an intent with its
+legs, never what it means.
 
 **Engine**:
 The windtunnel layer that runs one strategy over one snapshot: it owns the clock and
@@ -93,12 +94,23 @@ stale.
 _Avoid_: daily mark, valuation, EOD
 
 **Portfolio view**:
-The immutable copy of Portfolio accounting's state that the strategy receives at
-decision time.
+The immutable copy of Portfolio accounting's state that Portfolio construction and the
+Risk manager receive at decision time. The strategy does not receive it; it gets its
+intent book instead.
 
 **Data view**:
 The snapshot data cut off at decision time that the strategy receives. Strategies
 never hold the snapshot itself.
+
+**Minimum history**:
+The number of sessions of data a strategy needs before its first decision, computed
+from its parameters. Run fails before the first step if history start leaves fewer
+sessions before the period start. See also Lookback.
+_Avoid_: warm-up
+
+**Lookback**:
+The window length in sessions a computation uses, e.g. a filter, a refit or the
+lookback argument of the data view's bars(). Distinct from Minimum history.
 
 **Refit**:
 Recomputing a strategy's fitted state (e.g. hedge ratios) from the data view at
@@ -158,8 +170,9 @@ Portfolio construction → Proposed order → Risk manager → netting into allo
 orders → Engine.
 
 **Strategy**:
-The pluggable component that turns the data view and the portfolio view at decision
-time into intents. Signals and composite holdings stay inside it.
+The pluggable component that turns the data view, its intent book and its feedback at
+decision time into intents. Signals and the meaning of composite holdings stay inside
+it.
 _Avoid_: trader, alpha model
 
 **Signal**:
@@ -168,32 +181,72 @@ framework never sees signals.
 _Avoid_: insight, alpha
 
 **Intent**:
-An entry or exit a strategy wants, handed to Portfolio construction. It carries a
-strategy ID, an intent ID unique per strategy within a run, and an optional strategy
-reference (e.g. a spread position ID) that the framework records but does not
-interpret. An entry names its legs with signed weights; an exit names signed
-quantities.
-_Avoid_: signal, insight, action, proposal
+The target state of a bundle of legs a strategy wants, handed to Portfolio
+construction: legs with signed relative weights and a strength, emitted with a
+lifecycle of `open`, `update` (restates the full target) or `close` (no legs). Keyed
+for its whole life by (strategy ID, intent ID), with an optional strategy reference
+that the framework records but does not interpret. Status: active, vetoed, rejected,
+expired or closed. Industry synonym: combo.
+_Avoid_: signal, insight, action, proposal, order
+
+**Leg**:
+One instrument of an intent with its signed relative weight. A single-instrument
+intent has one leg.
+
+**Strength**:
+A required positive scalar of an intent, with no upper bound, interpreted only by
+Portfolio construction. Direction lives in the leg weights, never in the strength.
+_Avoid_: conviction, confidence, magnitude
+
+**Intent book**:
+The read-only view of a strategy's own intents that the framework maintains from
+allocation outcomes: per intent its status and target, per leg the filled quantity,
+average entry price, realized PnL and commission, and the intent's PnL. No net
+positions, cash or other strategies.
+_Avoid_: portfolio, position book
+
+**Feedback**:
+The events a strategy receives at its next decision time: the fate of each `open`,
+`update` and `close` of its previous decision and the outcome of each of their
+allocations, filled or expired.
+_Avoid_: execution report, events, callbacks
+
+**Trace record**:
+A strategy's diagnostic record at decision time (strategy ID, session, optional intent
+ID, scalars), written only in trace mode. It never influences decisions and is separate
+from the audit trail.
+_Avoid_: log, debug output
 
 **Portfolio construction**:
-The pluggable step that decides how much: it turns entry intents into proposed orders
-and is the only place where quantities are created. It knows nothing about limits.
+The pluggable step that decides how much: it sizes the targets of `open` and `update`
+intents into proposed orders and is the only place where quantities are created. It
+knows nothing about limits.
 _Avoid_: sizing engine, position sizer
+
+**Target**:
+The per-leg quantities Portfolio construction sizes from an intent's legs, weights and
+strength.
+
+**End state**:
+The target after the Risk manager's scale factor f, rounded toward zero per leg.
+Netting receives the end state minus the intent's filled quantity.
 
 **Proposed order**:
 The signed quantity per leg of one intent after Portfolio construction, before the
-Risk manager and netting. It never reaches the Engine.
-_Avoid_: target position, target
+Risk manager and netting: the target minus the intent's filled quantity, or for a
+`close` minus the filled quantity. It never reaches the Engine.
+_Avoid_: target position
 
 **Risk manager**:
 The pluggable step that decides whether and at most how much: it checks the proposed
-orders of a decision against the whole portfolio and passes, scales down or vetoes
-each intent as a whole, with a recorded reason. It never increases a quantity, flips a
-direction, changes legs or touches an exit.
+orders of a decision against the whole portfolio and passes, scales down the target or
+vetoes each intent as a whole, with a recorded reason. It never increases a target,
+flips a direction, changes legs or touches a `close` or a reducing `update`.
 _Avoid_: risk engine, risk model
 
 **Netting**:
-The fixed step that turns a decision's approved proposed orders into allocations,
+The fixed step that turns, per approved intent and leg, the end state minus the
+intent's filled quantity (for a `close`, minus the filled quantity) into allocations,
 internal crosses and at most one order per instrument.
 _Avoid_: aggregation
 
@@ -205,7 +258,10 @@ _Avoid_: raw price
 **Allocation**:
 The share of one intent in the trading of one instrument from one decision: strategy
 ID, intent ID and signed quantity, either crossed (an internal cross) or market (part
-of an order).
+of an order). An allocation expires when it is not filled at its fill slot: a market
+allocation when its net order expires, a crossed allocation when the reference price is
+missing. It is not carried forward. Stage 1 causes: no price at the fill slot (e.g. a
+halt or delisting) or a fill slot after the period end.
 _Avoid_: split, sub-order
 
 **Internal cross**:
@@ -220,9 +276,11 @@ The run's record of all orders with their fills and expiries.
 _Avoid_: trade log, order book
 
 **Audit trail**:
-The run's record of each intent's fate: sized, rejected, scaled or vetoed with its
-reason, and its allocations, internal crosses, orders, fills and expiries, enough to
-reconstruct a spread position's history.
+The run's record, per decision, of each `open`, `update` and `close`: its target and
+proposed order, its fate (passed, scaled, vetoed or rejected as unsizable with its
+reason), its end state, and its allocations,
+internal crosses, orders, fills and expiries, enough to reconstruct an intent's history
+(e.g. a spread position).
 _Avoid_: trade history, journal
 
 ## Runs
