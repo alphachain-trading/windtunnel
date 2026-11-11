@@ -27,9 +27,11 @@ Steps:
 3. List every `differs` or `manual` item and every `verify failed` action for the
    owner's decision, with the full texts from the report. Notes are not applied.
 4. Report the "Map graph" section separately: the script refreshes the generated
-   dependency graph in the map as its last step, after all follow-ups. A `failed:`
+   dependency graph as its last step, after all follow-ups, in the open
+   `wayfinder:map` issue that is the native parent of the ticket the PR closes.
+   Without one it reports `graph: skipped (no open map)`. A `failed:`
    line there does not affect the follow-ups or the exit code; report it and suggest
-   `/map-graph` once the cause is fixed.
+   `/map-graph <map issue>` once the cause is fixed.
 
 Running the command a second time must change nothing: every item then shows
 `present` or `done`, and the map graph shows `graph unchanged`.
