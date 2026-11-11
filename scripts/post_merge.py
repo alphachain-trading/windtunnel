@@ -7,6 +7,10 @@ in apply mode, applies only missing or open items with the exact wording from th
 body. It never writes its own wording, never touches items whose state differs, and
 a second run changes nothing.
 
+As its last step it refreshes the generated dependency graph in the map
+(scripts/map_graph.py; read-only in check mode). A graph failure is reported in its
+own section and never affects the follow-ups or the exit status.
+
 Usage: python scripts/post_merge.py {check,apply} <PR>
 """
 
@@ -21,6 +25,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+
+import map_graph
 
 COMMENTS = "Comments to post after merge"
 EDITS = "Issue edits after merge"
@@ -372,6 +378,15 @@ def render(pr: int, mode: str, preconditions: list[str], rows: list[tuple[Item, 
     return "\n".join(out) + "\n"
 
 
+def refresh_graph(mode: Literal["check", "apply"]) -> str:
+    """Run the map graph step; any failure becomes the returned text, never an error."""
+    try:
+        return map_graph.describe(map_graph.run(mode))
+    except Exception as exc:  # the graph must never affect the follow-ups
+        detail = exc.stderr if isinstance(exc, subprocess.CalledProcessError) else exc
+        return f"failed: {' '.join(str(detail).split()) or type(exc).__name__}"
+
+
 # --- entry point -------------------------------------------------------------
 
 
@@ -422,6 +437,7 @@ def main(argv: list[str] | None = None) -> int:
         ]
 
     report = render(args.pr, args.mode, notes, rows)
+    report += f"\n## Map graph\n\n- {refresh_graph(args.mode)}\n"
     print(report)
     if args.mode == "apply":
         repo = gh("repo", "view", "--json", "name", "-q", ".name").strip()
