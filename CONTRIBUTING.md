@@ -37,6 +37,7 @@ issue → branch → commits → PR → merge.
   - `wontfix`: will not be actioned.
   - `p1`–`p3`: priority.
   - `epic`: tracking issue for a group of related issues (task list).
+  - `deferred`: postponed until a stated trigger; the issue stays open.
   - `wayfinder:map`, `wayfinder:research`, `wayfinder:prototype`,
     `wayfinder:grilling`, `wayfinder:task`: used by `/wayfinder`, see the skill.
 - Discarded issues are closed as "not planned".
@@ -82,5 +83,9 @@ The PR is the single review artifact.
   edits after merge" and "Map updates after merge", in the format of
   `.github/pull_request_template.md`. Right after the merge, the agent applies them
   with `/post-merge <PR>`.
+- The map's dependency graph (between `<!-- graph:start -->` and `<!-- graph:end -->`)
+  is generated from native GitHub data by `scripts/map_graph.py`, refreshed by
+  `/post-merge` and `/map-graph`, and never edited by hand; it is derived content, not
+  wording.
 - A ticket without file changes has no PR: the agent posts the decision comment, the
   owner approves in the conversation, the agent closes the ticket.
