@@ -10,8 +10,8 @@ code is the way it is; status still lives on GitHub (see
 Files are named `NNNN-short-slug.md`, numbered sequentially from `0001`. Numbers are
 never reused. Copy [`0000-template.md`](0000-template.md) to start a new one.
 
-An accepted ADR is not edited in substance. To change a decision, write a new ADR and
-set the old one's status to "Superseded by NNNN".
+Proposed ADRs are amended in place; Accepted ADRs are superseded. To change an
+accepted decision, write a new ADR and set the old one's status to "Superseded by NNNN".
 
 ## ADR or issue comment?
 
