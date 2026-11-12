@@ -45,6 +45,8 @@ parameter sweeps and optimisation.
 - Before working on an issue: read `gh issue view <n> --comments`. GitHub state wins over docs.
 - Findings outside the task: `gh issue create` with label `needs-triage`, the origin in the issue body ("Found while working on #n") and a priority suggestion (`p1`–`p3`, milestone if applicable); do not fix them.
 - Record such decisions made with me immediately via `gh issue comment` (see CONTRIBUTING.md).
+- When creating an issue that belongs to a map, set its parent relation to that map at creation (native GitHub sub-issue).
+- After every GitHub write, read back and verify the result. Never report a blocked or failed command as done.
 - Create PRs with `gh pr create`; run `gh pr merge` only after my explicit approval.
 - Use terms as defined in `GLOSSARY.md`. If a term is missing, ambiguous or conflicts with the glossary, stop and ask; propose a definition, do not add it yourself.
 - Never change an existing glossary definition or ADR without my explicit approval. My approval given in the current conversation counts (e.g. during a /grill-with-docs or /wayfinder session); record the change in its own commit as usual.
