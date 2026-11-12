@@ -88,5 +88,8 @@ The PR is the single review artifact.
   `/post-merge` (in the open map that is the parent of the closed ticket) and by
   `/map-graph <map issue>`, and never edited by hand; it is derived content, not
   wording. Closed maps are never rewritten.
+- Follow-up issues are created during the ticket session, before the PR is opened, each
+  with its parent relation to the ticket's map; the PR lists them by number. If the PR
+  is closed without merge, its follow-ups are closed as not planned.
 - A ticket without file changes has no PR: the agent posts the decision comment, the
   owner approves in the conversation, the agent closes the ticket.
