@@ -6,6 +6,10 @@ Proposed
 
 Date: 2026-11-10
 
+Amended: 2026-11-13 ([#10](https://github.com/alphachain-trading/windtunnel/issues/10),
+[ADR 0006](0006-run-result-contract.md)): a repeat run compares fingerprints, not whole
+results; the run config's `schema_version` becomes `config_schema_version`.
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -59,7 +63,7 @@ there are no defaults anywhere, including inside components.
 
 | Field | Content |
 |---|---|
-| `schema_version` | version of the run config format; a loader rejects an unknown one |
+| `config_schema_version` | version of the config schema (the run config format); a loader rejects an unknown one |
 | `snapshot_id` | full snapshot ID (ADR 0002) |
 | `instruments` | a set of the snapshot's instruments; duplicates are rejected |
 | `history_start`, `period_start`, `period_end` | sessions, see Period |
@@ -152,7 +156,7 @@ defaults"; read by the standard library's `tomllib`). Python code as a run confi
 excluded, because it cannot be serialized canonically. Example:
 
 ```toml
-schema_version = 1
+config_schema_version = 1
 snapshot_id = "<64 hex characters>"
 instruments = ["AAA", "BBB"]
 history_start = 2020-01-02
@@ -192,7 +196,7 @@ params = { bps = "2" }
 **Canonical form.** The run config ID is computed from the validated, normalized model,
 not from the file's bytes: JSON with sorted keys, no whitespace, UTF-8; `Decimal` as a
 normalized string (`"1E+6"` and `"1000000"` give the same ID); dates in ISO format;
-floats in their shortest round-trip form; instruments sorted; `schema_version`
+floats in their shortest round-trip form; instruments sorted; `config_schema_version`
 included. Each component's parameters are normalized by its own validation before
 hashing. The run result stores this canonical JSON.
 
@@ -218,7 +222,9 @@ is no lockfile in the Run contract and no lockfile comparison at run start.
 **Run ID.** SHA-256 of the canonical pair (run config ID, provenance). Persistence
 derives the run's location from it. The same run config on another commit gives a new
 run ID. A repeat run with an existing run ID is a reproducibility check: Persistence
-compares the results and fails on any difference; it never overwrites. Wall-clock times
+compares the fingerprints of the two run results ([ADR 0006](0006-run-result-contract.md))
+and fails on any difference; it never overwrites. The new result of a failed check is
+quarantined, not discarded. Wall-clock times
 (e.g. started at) are run metadata (#10), not provenance, so they do not change the run
 ID.
 
@@ -262,7 +268,7 @@ model and sum in thread-dependent order.
 
 No result may depend on the iteration order of sets (string hashing varies with
 `PYTHONHASHSEED`). A test runs one golden run in two subprocesses with different
-`PYTHONHASHSEED` values and compares the results.
+`PYTHONHASHSEED` values and compares the fingerprints of the results.
 
 ## Consequences
 
@@ -282,7 +288,7 @@ No result may depend on the iteration order of sets (string hashing varies with
   normalizes its parameters with no defaults; a strategy receives its strategy ID from
   the run config (#9). The run result stores the canonical run config, its ID,
   provenance, the run ID, started at, the unreproducible flag and each fee line
-  separately (#10). The native backend applies slippage and seeds any randomness from
+  separately; its layout is ADR 0006 (#10). The native backend applies slippage and seeds any randomness from
   its parameters (#16).
 - `IbkrFixed` is checked against IBKR's published Fixed examples (interactivebrokers.com,
   Commissions, Stocks, United States, retrieved 2026-11-10), brokerage only with
