@@ -37,7 +37,7 @@ _Avoid_: meta instrument, meta position
 The record of a run's positions per instrument, cash, costs and PnL, booked from
 fills and mark-to-market. It is the single source of truth for the strategy's portfolio
 view and for the run result.
-_Avoid_: account, ledger, broker
+_Avoid_: account, broker; "ledger" as the name of this module (see Ledger)
 
 **Cost model**:
 The formulas that turn fills and held positions into cost lines: commission per fill
@@ -131,6 +131,12 @@ _Avoid_: dataset, bundle, catalog
 The identifier of a snapshot, derived from its full content including creation
 metadata. Two builds of the same data get different IDs; reuse means referencing an
 existing ID.
+
+**Snapshot schema**:
+The layout of a snapshot: its tables, columns and types and the manifest format.
+Versioned by one integer, the snapshot schema version (`snapshot_schema_version` in the
+manifest); a loader rejects an unknown one.
+_Avoid_: schema (unqualified)
 
 **Snapshot store**:
 The local directory holding snapshots by snapshot ID, shared by all runs on a
@@ -299,11 +305,17 @@ _Avoid_: run definition, settings, config (unqualified)
 The identifier of a run config, derived from its canonical form. Equal run configs have
 equal IDs, however they were written down.
 
+**Config schema**:
+The layout of a run config: its fields and the canonical form its ID is computed from.
+Versioned by one integer, the config schema version (`config_schema_version` in the run
+config); a loader rejects an unknown one.
+_Avoid_: schema (unqualified)
+
 **Provenance**:
 The record of the code and environment a run executed with: code version, whether the
 working tree was clean, the installed distributions, the Python version and the
 platform. Kept with the run result; not part of the run config.
-_Avoid_: metadata, environment info
+_Avoid_: metadata (unqualified; see Run metadata), environment info
 
 **Run ID**:
 The identifier of one run, derived from its run config ID and its provenance. Running
@@ -339,6 +351,70 @@ _Avoid_: lookback start, warm-up start
 The wall-clock time a run began. Run metadata only; part of neither the run config, the
 provenance nor the run ID. Distinct from the period start.
 _Avoid_: start, run date
+
+## Run results
+
+Terms of what a run stores and what Analysis derives from it. Primary data is what the
+run itself produces and what cannot be recomputed; everything recomputable from it and
+the snapshot is derived data.
+
+**Run result**:
+What a run itself produces and what cannot be recomputed, stored in one directory per
+run ID: the deterministic part (identity: run config, run config ID, run ID, snapshot ID,
+provenance; and the result tables) and the run metadata. Never overwritten and never
+partial: a failed run leaves none. Everything recomputable from a run result and its
+snapshot is an artifact, not part of it.
+_Avoid_: output, results (plural, unqualified), report
+
+**Run metadata**:
+The documentary part of a run result: started at, duration, hostname. Part of no ID
+and not of the fingerprint.
+_Avoid_: metadata (unqualified)
+
+**Result tables**:
+The tables of a run result's deterministic part: the ledger, cost lines, dividend lines,
+the blotter (orders and fills) and the audit trail (audit records, audit legs,
+allocations). The fingerprint covers exactly these.
+
+**Ledger**:
+The part of a run result holding the per-session series of end-of-session cash,
+positions and marks. A record in the run result, not the name of Portfolio accounting.
+The open positions at the final mark are the positions of its last session.
+
+**Cost line**:
+One booking of a fee or of borrow: commission lines (brokerage, SEC fee, FINRA TAF, CAT
+fee) per fill, borrow per instrument and mark-to-market.
+
+**Dividend line**:
+One booking of a cash dividend on a position at its ex-session, negative for a short
+position. Not a cost line.
+
+**Result schema**:
+The layout of a run result: its tables, their columns, types, decimal scales and keys,
+the manifest format and the fingerprint's canonical encoding. Versioned by one integer,
+the result schema version (`result_schema_version` in the manifest).
+_Avoid_: schema (unqualified)
+
+**Fingerprint**:
+SHA-256 over the canonical encoding of a run result's result tables and its result
+schema version. Equal fingerprints mean equal results, independent of the run's
+identity. Used for repeat-run checks and golden runs.
+_Avoid_: checksum, result hash
+
+**Artifact**:
+Derived data: anything recomputable from a run result and its snapshot, such as per-intent
+PnL, performance metrics, reports and plots. Produced by Analysis, stored apart from the
+run result under `artifacts/<kind>/v<n>/`, versioned per kind by an integer, regenerable
+and never part of the fingerprint. Stale when its version is not the kind's current one
+or when it was derived from a different fingerprint. Not the primary output of a run, as
+in some experiment trackers.
+_Avoid_: output, result
+
+**Performance metrics**:
+The risk and return statistics of one run (e.g. total net PnL, maximum drawdown, Sharpe
+ratio), computed by Analysis from the stored run result as an artifact. The list is not
+fixed.
+_Avoid_: KPIs, statistics
 
 ## Legacy terms from statarb_sim
 
