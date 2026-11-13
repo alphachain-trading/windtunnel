@@ -6,6 +6,10 @@ Proposed
 
 Date: 2026-11-10
 
+Amended: 2026-11-13 ([#10](https://github.com/alphachain-trading/windtunnel/issues/10),
+[ADR 0006](0006-run-result-contract.md)): the manifest's `schema_version` becomes
+`snapshot_schema_version`.
+
 ## Context
 
 Every run is bound to a frozen market-data snapshot, and no live data enters a run or a
@@ -47,7 +51,7 @@ Parquet tables plus a manifest:
 
 | File | Content |
 |---|---|
-| `manifest.json` | file hashes, snapshot request, `source`, `price_basis`, `schema_version`, importer and library versions, creation time |
+| `manifest.json` | file hashes, snapshot request, `source`, `price_basis`, `snapshot_schema_version`, importer and library versions, creation time |
 | `bars` | instrument, session, available_at, open, high, low, close, volume (in the price basis) |
 | `dividends` | instrument, ex_session, available_at, cash_per_share (in the price basis) |
 | `splits` | instrument, ex_session, available_at, ratio |
@@ -68,7 +72,7 @@ interpolates or derives anything. The stale rule of the mark-to-market (ADR 0001
 runtime valuation rule in Portfolio accounting and stores nothing; the strategy sees a
 gap as a gap.
 
-**Price basis.** The manifest's `price_basis` is `split_adjusted` now, and the schema
+**Price basis.** The manifest's `price_basis` is `split_adjusted` now, and the snapshot schema
 allows `raw` later. Prices and dividends are split-adjusted, not dividend-adjusted;
 splits are kept as events for auditability and a later raw reconstruction. A
 split-adjusted series changes with every new split, so an importer takes each
@@ -117,8 +121,8 @@ snapshot a golden run references is committed as frozen files under
 because its ID must stay stable and Parquet bytes are not guaranteed to be identical
 across library versions.
 
-**Schema evolution.** A loader rejects an unknown `schema_version`. There is no
-in-place migration; a new schema means building a new snapshot.
+**Schema evolution.** A loader rejects an unknown `snapshot_schema_version`. There is no
+in-place migration; a new snapshot schema means building a new snapshot.
 
 **Stage 1 source.** The tracer bullet and all tests run on synthetic snapshots. A real
 snapshot from yfinance through its importer is a separate Stage 1 issue. The legacy
