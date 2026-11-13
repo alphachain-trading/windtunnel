@@ -1,0 +1,290 @@
+# 0006. Run-result contract
+
+## Status
+
+Proposed
+
+Date: 2026-11-13
+
+## Context
+
+[#10](https://github.com/alphachain-trading/windtunnel/issues/10) asks what a run result
+contains. It is the boundary between execution, persistence, artifacts and analysis.
+Earlier tickets left constraints on it:
+
+- [#4](https://github.com/alphachain-trading/windtunnel/issues/4): commission and borrow
+  arrive as separate cost lines; run metadata belongs to the run result and is written by
+  Run; the run result has the same content whichever backend produced it and holds no
+  backend types; Analysis reads stored run results only; Persistence writes to a location
+  derived from the run's identity. Per-candidate PnL is not part of Portfolio accounting.
+- [#6](https://github.com/alphachain-trading/windtunnel/issues/6),
+  [ADR 0002](0002-snapshot.md): dividend bookings are their own line.
+- [#7](https://github.com/alphachain-trading/windtunnel/issues/7),
+  [ADR 0003](0003-decision-pipeline.md): the run result holds the blotter and the audit
+  trail in normal mode, names the Portfolio construction and Risk manager that ran with
+  their parameters, and keeps monetary amounts as `Decimal`.
+- [#8](https://github.com/alphachain-trading/windtunnel/issues/8),
+  [ADR 0004](0004-run-config-and-provenance.md): the run result stores the canonical run
+  config, its ID, the provenance, the run ID and started-at; Persistence never overwrites;
+  runs started with `allow_unreproducible` are flagged; fee lines and borrow are separate
+  cost lines; open positions are reported at the final mark because nothing is
+  liquidated.
+- [#9](https://github.com/alphachain-trading/windtunnel/issues/9),
+  [ADR 0005](0005-strategy-interface.md): the audit trail is keyed by (strategy ID, intent
+  ID) plus session; trace records are separate and stored by
+  [#41](https://github.com/alphachain-trading/windtunnel/issues/41), not in Stage 1.
+
+The contract spans Run (writes), Persistence (stores) and Analysis (reads). The golden
+runs of [#11](https://github.com/alphachain-trading/windtunnel/issues/11) need more than
+one number. Terms are used as defined in [GLOSSARY.md](../../GLOSSARY.md).
+
+## Decision
+
+### Primary and derived data
+
+**Run result.** The run result holds only what the run itself produces and what cannot
+be recomputed. Everything recomputable from a run result plus its snapshot (per-intent
+PnL, open-trade trajectories, performance metrics, later reports and plots) is derived
+data. Analysis produces it as **artifacts**, stores it apart from the run result, and it
+is regenerable and never part of the fingerprint.
+
+**Deterministic part and run metadata.** A run result has:
+
+- a deterministic part: identity (run config, run config ID, run ID, snapshot ID,
+  provenance), and the **result tables**: ledger, cost lines, dividend lines, blotter
+  and audit trail;
+- run metadata: started at, duration, hostname. It is documentary and not part of any
+  ID or of the fingerprint.
+
+Stage 1 delivers the whole deterministic part and the run metadata. Only the trace
+section ([#41](https://github.com/alphachain-trading/windtunnel/issues/41)) is left out.
+
+### Result tables
+
+Sessions are `date32`: within one snapshot, i.e. one calendar, a date identifies the
+session. Sessions that span midnight, and several calendars, would need a
+`result_schema_version` bump; both are out of scope
+([map #3](https://github.com/alphachain-trading/windtunnel/issues/3)).
+
+| Table | Key | Columns |
+|---|---|---|
+| `ledger_cash` | `session` | `cash` |
+| `ledger_positions` | `session`, `instrument` | `quantity`, `mark_price`, `mark_stale` |
+| `cost_lines` | (`session`, `instrument`, `kind`, `fill_id`) | `amount` |
+| `dividend_lines` | `session`, `instrument` | `quantity`, `cash_per_share`, `amount` |
+| `orders` | `order_id` | `decision_session`, `instrument`, `quantity`, `fill_session`, `price_field`, `status`, `expiry_reason` |
+| `fills` | `fill_id` | `order_id`, `session`, `instrument`, `quantity`, `reference_price`, `fill_price` |
+| `audit_records` | `strategy_id`, `intent_id`, `session` | `lifecycle`, `strength`, `strategy_reference`, `fate`, `factor`, `reason` |
+| `audit_legs` | `strategy_id`, `intent_id`, `session`, `instrument` | `weight`, `target`, `proposed_order`, `end_state` |
+| `allocations` | `strategy_id`, `intent_id`, `session`, `instrument`, `kind` | `quantity`, `order_id`, `fill_session`, `outcome`, `expiry_reason`, `price`, `commission_share` |
+
+**Ledger.** `ledger_cash` has one row per session from period start to period end;
+`ledger_positions` holds the state at the end of the session, after the mark-to-market.
+It has rows only for nonzero positions; `mark_stale` flags a stale mark (ADR 0001).
+Market value and equity are not stored: they are `quantity × mark_price` and a sum, so
+they are derived. **Open positions at the final mark** are the rows of the last session;
+there is no separate section, because nothing is liquidated.
+
+**Cost lines and dividend lines.** `cost_lines` has one row per fee line or borrow
+booking: `kind` is `brokerage`, `sec_fee`, `finra_taf`, `cat_fee` or `borrow`; `fill_id`
+is null for borrow; `amount` is a positive cost. Borrow stores no basis, because the
+short value and the calendar days are derivable from the ledger and the calendar.
+`dividend_lines` is keyed by the ex-session; `quantity` is the position the dividend was
+booked on, so the line is hand-checkable; `amount` is negative for a short position,
+which pays.
+
+**Blotter.** `orders` and `fills` together form the blotter. Fills are their own table
+although Stage 1 has one fill per order, so partial fills
+([#42](https://github.com/alphachain-trading/windtunnel/issues/42)) need no result schema change.
+`fills` carries the reference price and the fill price after slippage.
+
+**Audit trail.** `audit_records` has one row per strategy record (`open`, `update`,
+`close`) with its fate; `audit_legs` one row per leg with the target, proposed order and
+end state; `allocations` one row per crossed or market allocation with its outcome.
+An `update` that drops a leg still gets an `audit_legs` row (weight null, target 0,
+proposed order the negative filled quantity), so reconstruction never depends on
+recomputation. `allocations.order_id` joins to `orders` (null for a crossed allocation);
+`fill_session` is stored on the allocation because a crossed allocation has no order;
+`price` is the fill price or the cross's reference price. Orders join to `fills`, and
+`cost_lines.fill_id` joins to `fills`.
+
+**Commission shares.** Commission shares are stored on the allocation, because
+otherwise Analysis would have to re-implement the pro-rata rule. ADR 0003 splits "the
+commission" with the last allocation taking the difference, while ADR 0004 splits each
+fee line onto the market allocations. We resolve this: each fee line of a net order is
+split pro rata by quantity, rounded to the cent half-even, with the last allocation
+taking the difference; `commission_share` is the sum over the fee lines of an
+allocation's shares. The shares of an order's allocations therefore add up to its fee
+lines exactly.
+
+**Column types.** Money is decimal128 with a fixed scale per column: cash, cost
+amounts, dividend amounts and commission shares at scale 2; prices (`mark_price`,
+`cash_per_share`, `reference_price`, `fill_price`, `price`) at scale 6. Shares
+(`quantity`, `target`, `proposed_order`, `end_state`) are `int64`. `weight`, `strength`
+and `factor` are `float64`. `strategy_id` is a string; `intent_id`, `order_id` and
+`fill_id` are `int64` assigned in a deterministic creation order. Enumerations
+(`lifecycle`, `fate`, `kind`, `status`, `outcome`, `price_field`) are strings from a
+closed set per `result_schema_version`.
+
+**Persistence never rounds.** A `Decimal` that is not exactly representable at its
+column's scale is an error and the run result is not written. Where a float becomes a
+`Decimal`, and with what rounding, is not decided here (the open float/Decimal boundary
+of ADR 0003): it is a constraint on
+[#17](https://github.com/alphachain-trading/windtunnel/issues/17) to quantize before
+every booking.
+
+### Layout and writing
+
+A run result is one directory `<base>/<run ID>/` under the base directory that is
+environment configuration (ADR 0004):
+
+| Path | Content |
+|---|---|
+| `manifest.json` | `result_schema_version`, run ID, run config ID, snapshot ID, `reproducible`, the fingerprint and the per-table digests; fully deterministic |
+| `run_config.json` | the canonical run config |
+| `provenance.json` | the provenance |
+| `run_metadata.json` | started at, duration, hostname |
+| `tables/<name>.parquet` | one file per result table |
+| `artifacts/` | created later by Analysis |
+
+JSON holds config, provenance, manifest and metadata; Parquet holds the tables. There is
+no database; later cross-run queries can run DuckDB over the Parquet files.
+
+**Atomic write.** Persistence writes to `<base>/.tmp-<run ID>-<pid>/` and renames it to
+`<run ID>/` when complete; the manifest is written last. A run that fails leaves no run
+result. Leftover temporary directories are ignored and may be cleaned.
+
+**Reproducibility flag.** `reproducible` is a top-level boolean in the manifest, so
+Analysis can filter without reading the provenance. It is false exactly when the
+provenance records `dirty: true` or rejected distributions (ADR 0004); Run checks that
+invariant before writing. The fingerprint is still computed. Unreproducible runs have
+unique run IDs and never serve as references.
+
+### Fingerprint
+
+**Scope.** The fingerprint covers the result tables and the `result_schema_version`. It
+does not cover the run config, any ID, the snapshot ID, provenance, run metadata or
+artifacts. Golden runs compare across commits, where the run IDs differ because the git
+SHA differs, so identity cannot be part of it; for a repeat run with an existing run ID
+the identity is equal by construction. A result schema version bump changes every fingerprint on
+purpose.
+
+**Computation.** Parquet bytes are not stable across library versions, so the fingerprint
+is a canonical content hash:
+
+- per table: rows sorted by the table's key; columns in result schema order; decimals as
+  fixed-scale strings; integers as decimal strings; floats in their shortest round-trip
+  form; nulls explicit and sorting first; encoded as UTF-8 canonical JSON lines; digest SHA-256;
+- overall: SHA-256 over the sorted pairs of table name and table digest, plus the
+  `result_schema_version`.
+
+The manifest stores the fingerprint and the per-table digests, so a mismatch names the
+differing tables.
+
+**Platform caveat.** Float columns, and decimals quantized from float arithmetic, can
+differ in the last bit on another CPU, libc or library version (ADR 0004). A fingerprint
+comparison is therefore meaningful only on a platform matching the provenance; across
+platforms [#11](https://github.com/alphachain-trading/windtunnel/issues/11) needs a
+table-wise comparison within tolerance.
+
+### Repeat runs
+
+When `<run ID>/` already exists, Persistence compares fingerprints; this refines ADR
+0004's "compares results and fails on any difference".
+
+- If they match, the new result is discarded and the run is reported as reproduced. The
+  existing result and its run metadata stay.
+- If they differ, the run fails and the existing result stays untouched. The new result is
+  not discarded but moved to `<base>/.rejected-<run ID>-<started at>/`, with started at in compact UTC form without
+  colons, e.g. `20261113T115700Z`. It is not a valid
+  run result and Analysis never reads it, but it stays available to diff against the
+  existing one. The error names the differing tables and the quarantine path.
+- Two processes racing on one run ID: the loser of the rename compares as above.
+
+### Result schema and versioning
+
+The **result schema** is the layout of a run result: its tables, columns, types, decimal
+scales and keys, the manifest format and the canonical encoding of the fingerprint. One
+integer, `result_schema_version`, in the manifest versions it. It is bumped on any change
+to the layout, including an additive column. The run config has its own
+`config_schema_version` (ADR 0004) and the snapshot its `snapshot_schema_version` (ADR
+0002); the three are independent.
+
+**Reading policy.** Until Stage 3, Analysis reads only the current
+`result_schema_version` and rejects any other. After a bump, old run results are re-run
+on the current code; there are no migrations and no readers for old versions. This is
+revisited when runs become expensive, e.g. in large sweeps.
+
+### Artifacts
+
+Artifacts are derived data (see above). They live in the run directory, apart from the
+immutable run result, as `<run dir>/artifacts/<kind>/v<n>/`. A kind is one derivation,
+e.g. `per_intent_pnl` or `performance_metrics`; `n` is an integer in the code, bumped when
+that kind's computation changes. Each version directory holds the files and a small
+manifest with the kind, `n` and the fingerprint of the run result it was derived from.
+Artifacts are written atomically per directory. The never-overwrite rule applies to the
+run result only.
+
+**Stale.** An artifact is stale if `n` is not the current version of its kind or if its
+recorded fingerprint differs from the run result's. A stale artifact is never used
+silently: Analysis regenerates it or refuses. A stale version may be deleted after its
+replacement exists.
+
+**Known limits.** The golden test over artifact values (#11) catches an unbumped change
+only in values the golden run covers, and a library upgrade can change values without a
+bump.
+
+**Per-intent PnL.** It is not stored in the run result. After persisting, Run calls
+Analysis on the *stored* run result, which computes and stores the `per_intent_pnl` kind;
+runs from disk and fresh runs thus take one path, and runs can be analysed offline. Per
+intent and leg it reports filled quantity, average entry price, realized PnL and
+commission (`Decimal`) from the audit trail, allocations and fills; borrow and dividends
+are not attributed to intents.
+
+**Stage 1 metric.** Total net PnL (`Decimal`) = cash of the last session +
+Σ(`quantity` × `mark_price`) of the last session − initial capital, computed by Analysis
+from the stored tables and hand-verifiable. Costs, borrow and dividends are already in
+cash, so it is net of everything. It is the first entry of the kind `performance_metrics`
+(version 1). Every run will later produce a full performance-metrics package (max
+drawdown, Calmar, Sharpe, …) as that kind; this decision fixes only its placement, not
+the list.
+
+**Library inputs.** The inputs that common analysis libraries expect are derivable from
+the result tables without a result schema change: daily returns from equity (`cash` + Σ
+`quantity` × `mark_price` per session, started from the initial capital in the run
+config; there are no external cash flows), positions from `ledger_positions` plus cash,
+and transactions from `fills` (commission joins through `fill_id`). Analysis adapts dates
+to timestamps; a benchmark would come from the snapshot.
+
+## Consequences
+
+- A repeat run needs a hash comparison, not a table diff; a mismatch names its tables and
+  keeps the evidence.
+- Golden runs compare the fingerprint across commits, and a layout change forces them to
+  be regenerated by design. A fingerprint comparison is meaningful only on a platform
+  matching the provenance; across platforms #11 needs a table-wise comparison within
+  tolerance.
+- Analysis has one input path (stored run results) and can recompute every artifact.
+- Every table is joinable on keys the pipeline already assigns; a spread position's
+  history is rebuilt from `audit_records`, `audit_legs`, `allocations` and `fills`.
+- Constraints:
+  - [#11](https://github.com/alphachain-trading/windtunnel/issues/11): the golden run
+    compares the fingerprint (identity excluded) and `result_schema_version`; a bump
+    regenerates golden runs; unreproducible runs are never golden.
+  - [#16](https://github.com/alphachain-trading/windtunnel/issues/16): the architecture ADR
+    references this ADR instead of restating it.
+  - [#17](https://github.com/alphachain-trading/windtunnel/issues/17): quantize before
+    every booking; Persistence rejects off-scale values; the fill-price rounding mode is
+    open; Run calls Analysis on the stored result after persisting.
+  - [#38](https://github.com/alphachain-trading/windtunnel/issues/38): a `source` column
+    for framework-created exits is added when that decision is made, with a
+    `result_schema_version` bump; nothing is reserved now.
+  - [#41](https://github.com/alphachain-trading/windtunnel/issues/41): trace tables join
+    the audit trail by (strategy ID, intent ID); adding them bumps `result_schema_version`
+    and #41 decides whether they enter the fingerprint.
+- Rules out: a database for run results, per-intent PnL in the run result, identity inside
+  the fingerprint, migrations of old result schemas, silent use of stale artifacts.
+- Open points, not decided here: the float/Decimal boundary and fill-price rounding
+  (#17); the list of performance metrics and the Analysis epic; the choice of an analysis
+  library (a deferred research issue); trace storage (#41); cross-run queries and a run
+  catalog.
