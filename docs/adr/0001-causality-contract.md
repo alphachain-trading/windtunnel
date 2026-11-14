@@ -10,6 +10,11 @@ Amended: 2026-11-11 ([#9](https://github.com/alphachain-trading/windtunnel/issue
 [ADR 0005](0005-strategy-interface.md)): the strategy receives its intent book and
 feedback instead of the portfolio view.
 
+Amended: 2026-11-14 ([#11](https://github.com/alphachain-trading/windtunnel/issues/11),
+[ADR 0007](0007-validation-approach.md)): the contract test's assertion distinguishes
+fill slots at or before close t from later ones, so it holds under offset-1 fill
+conventions.
+
 ## Context
 
 windtunnel must compare strategies without look-ahead bias, and results must not depend
@@ -44,8 +49,13 @@ decision pipeline a data view cut off at decision time and an immutable portfoli
 The strategy receives the data view and a read-only view of its own intents, its intent
 book ([ADR 0005](0005-strategy-interface.md)), not the portfolio view. The strategy never
 holds the snapshot. A contract test, run through Run and identical for
-every backend, changes all data after t and asserts that all decisions up to t, and all
-fills up to the fill slot of t, stay unchanged. There are no runtime access checks.
+every backend, changes all data after t and asserts that these stay unchanged: every
+result-table row keyed by a session at or before t, every order from a decision at or
+before t (instrument, quantity, fill slot), and every fill whose fill slot is at or
+before close t. Fills, prices and outcomes at fill slots after close t may differ; under
+(1, open) and (1, close) this includes the fill of decision t, whose price lies in the
+changed data. Mechanism and scope of the test are in
+[ADR 0007](0007-validation-approach.md). There are no runtime access checks.
 
 **Fill convention.** The run config carries a fill convention as a required field
 with no default: a pair (bar offset, price field). Supported now: (0, close), (1, open),
