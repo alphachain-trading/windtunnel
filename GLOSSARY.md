@@ -416,6 +416,28 @@ ratio), computed by Analysis from the stored run result as an artifact. The list
 fixed.
 _Avoid_: KPIs, statistics
 
+## Validation
+
+Terms of how windtunnel is tested without an oracle.
+
+**Golden run**:
+A committed reference run result of a fixed run config on a committed snapshot,
+generated from a clean tree, against which a test compares a fresh run of that config:
+by fingerprint on a platform matching the reference provenance, otherwise table-wise
+within tolerance. The industry term for the technique is golden master testing.
+_Avoid_: golden master, snapshot test, baseline
+
+**Probe strategy**:
+A test-only strategy whose intents depend on every value in its data view, so any data
+after decision time that reaches the view changes a decision. Used by the causality
+contract test.
+_Avoid_: canary, spy, leak detector
+
+**Scripted strategy**:
+A test-only strategy that emits intents from a schedule in its parameters and ignores
+its data view.
+_Avoid_: dummy strategy, mock strategy
+
 ## Legacy terms from statarb_sim
 
 > Imported from legacy; definitions describe legacy behaviour until revised.
