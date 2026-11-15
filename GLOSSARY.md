@@ -10,15 +10,26 @@ Position and Fill; the framework sees a composite holding only as an intent with
 legs, never what it means.
 
 **Engine**:
-The windtunnel layer that runs one strategy over one snapshot: it owns the clock and
-both time loops, takes orders, simulates fills and enforces causality. It keeps no
-accounts and computes no costs.
+The windtunnel layer that runs a run's decision pipeline over one snapshot, session by
+session: it drives the session loop through its backend, evaluates the refit schedule,
+takes orders, simulates fills and enforces causality. Its implementations are backends.
+It keeps no accounts, computes no costs and knows no intents.
 _Avoid_: simulator, backtester; "engine" for an external library
 
 **Backend**:
 An implementation of the Engine, connected through an adapter, such as the native
 backend or NautilusTrader. No backend types cross the Engine interface.
-_Avoid_: engine (for the implementation), framework; lean backend
+_Avoid_: engine (for the implementation), framework
+
+**Native backend**:
+The backend windtunnel implements itself, with no external engine library.
+_Avoid_: lean backend, own engine
+
+**Backend adapter**:
+The part of a backend that connects it to the Engine interface: it calls the decision
+pipeline at decision time and translates orders, fills and expiries, so that no backend
+types cross the interface.
+_Avoid_: wrapper, bridge
 
 **Instrument**:
 One tradable security, such as a stock.
@@ -38,6 +49,13 @@ The record of a run's positions per instrument, cash, costs and PnL, booked from
 fills and mark-to-market. It is the single source of truth for the strategy's portfolio
 view and for the run result.
 _Avoid_: account, broker; "ledger" as the name of this module (see Ledger)
+
+**Order management**:
+The module that keeps a run's orders and their history: the blotter, the mapping from
+orders to allocations and intents, the settlement of internal crosses, the audit trail,
+and the intent book and feedback built from allocation outcomes. The industry term is
+order management system.
+_Avoid_: bookkeeping; "ledger" (see Ledger)
 
 **Cost model**:
 The formulas that turn fills and held positions into cost lines: commission per fill
@@ -113,12 +131,15 @@ The window length in sessions a computation uses, e.g. a filter, a refit or the
 lookback argument of the data view's bars(). Distinct from Minimum history.
 
 **Refit**:
-Recomputing a strategy's fitted state (e.g. hedge ratios) from the data view at
-decision time; later decisions use it until the next refit.
+The step at which a strategy may recompute its fitted state (e.g. hedge ratios) from the
+data view at decision time, on a session the refit schedule picks. The strategy may keep
+its previous fitted state, e.g. when an adopt condition in its parameters is not met.
+Later decisions use the fitted state until a refit changes it.
 
 **Refit schedule**:
 A required rule of the run config over the trading calendar that picks the
-sessions on which the strategy refits (e.g. last session of each ISO week). Distinct
+sessions on which the strategy may refit (see Refit), e.g. the last session of each
+ISO week. Distinct
 from the legacy *as-of date* and *fit date*.
 
 **Snapshot**:
@@ -174,6 +195,12 @@ availability time.
 Terms of the path from a strategy's decision to orders: Strategy → Intent →
 Portfolio construction → Proposed order → Risk manager → netting into allocations and
 orders → Engine.
+
+**Decision pipeline**:
+The fixed path at decision time from a strategy to orders: Strategy → intents →
+Portfolio construction → Risk manager → netting → orders. Run assembles it; the Engine
+calls it and receives only orders.
+_Avoid_: signal pipeline, order pipeline
 
 **Strategy**:
 The pluggable component that turns the data view, its intent book and its feedback at
@@ -293,6 +320,19 @@ _Avoid_: trade history, journal
 
 Terms of what a run is made of, how it is identified and what reproduces it.
 
+**Run**:
+One execution of one run config. A run is a backtest; windtunnel says run because run
+config, run ID and run result build on it. Docs call the layer that performs it the Run
+layer (package `windtunnel.run`): it validates the run config, wires the snapshot,
+decision pipeline, Engine, Portfolio accounting and Cost model, and hands the run result
+to Persistence.
+_Avoid_: job
+
+**Experiments**:
+The layer on top of the Run layer that produces many run configs (parameter sweeps,
+optimisation) and collects their run results. It never calls the Engine.
+_Avoid_: study, campaign
+
 **Run config**:
 The immutable specification of exactly one run: snapshot ID, instruments, period,
 history start, fill convention, backend, initial capital, and every component with all
@@ -357,6 +397,15 @@ _Avoid_: start, run date
 Terms of what a run stores and what Analysis derives from it. Primary data is what the
 run itself produces and what cannot be recomputed; everything recomputable from it and
 the snapshot is derived data.
+
+**Persistence**:
+The module that stores a run result in a location derived from its run ID and loads it
+back.
+_Avoid_: storage, store (see Snapshot store)
+
+**Analysis**:
+The layer that computes artifacts from stored run results only.
+_Avoid_: reporting (artifacts are its output, not its name)
 
 **Run result**:
 What a run itself produces and what cannot be recomputed, stored in one directory per
