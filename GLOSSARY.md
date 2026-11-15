@@ -484,8 +484,14 @@ _Avoid_: canary, spy, leak detector
 
 **Scripted strategy**:
 A test-only strategy that emits intents from a schedule in its parameters and ignores
-its data view.
+its data view. It may check expected feedback, intent book state and refit sessions,
+failing the run on a mismatch.
 _Avoid_: dummy strategy, mock strategy
+
+**Scripted risk manager**:
+A test-only Risk manager that returns, from a schedule in its parameters, a scale factor
+or a veto per intent and decision, so tests can drive the Risk manager's paths.
+_Avoid_: mock risk manager, dummy risk manager
 
 ## Legacy terms from statarb_sim
 
