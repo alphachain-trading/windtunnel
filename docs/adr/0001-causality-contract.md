@@ -15,6 +15,11 @@ Amended: 2026-11-14 ([#11](https://github.com/alphachain-trading/windtunnel/issu
 fill slots at or before close t from later ones, so it holds under offset-1 fill
 conventions.
 
+Amended: 2026-11-15 ([#16](https://github.com/alphachain-trading/windtunnel/issues/16),
+[ADR 0009](0009-backend-choice.md)): one session loop instead of "two time loops"; the
+NautilusTrader checks are starting material for a re-evaluation, not the first, hard
+check of a spike.
+
 ## Context
 
 windtunnel must compare strategies without look-ahead bias, and results must not depend
@@ -105,7 +110,7 @@ its ex-session: cash per share times the position at the end of the previous ses
 credited to longs and debited to shorts. Split events are not booked, because
 quantities are already in the split-adjusted basis.
 
-**Two time loops.** The refit schedule is a required rule of the run config over the
+**Refit schedule.** There is one session loop. The refit schedule is a required rule of the run config over the
 trading calendar (e.g. last session of each ISO week), so holiday weeks need no special
 case. A refit runs at the decision time of its session, with the same data view as that
 session's daily decision and before it, and without a portfolio view, intent book or
@@ -121,9 +126,10 @@ contract does not assume batch access to future bars:
 - (0, close): native, an order from `on_bar(t)` settles against close t without a
   latency model. The adapter buffers the fill and books it in the next step.
 - (1, close): native with a latency model.
-- (1, open): only through the unproven synthetic-quote workaround; it stays the first,
-  hard check of the deferred spike
-  ([#15](https://github.com/alphachain-trading/windtunnel/issues/15)).
+- (1, open): only through the unproven synthetic-quote workaround; proving it is
+  starting material for a re-evaluation of backends
+  ([ADR 0009](0009-backend-choice.md),
+  [#15](https://github.com/alphachain-trading/windtunnel/issues/15)).
 - Steps 1 to 4 map onto buffered `on_order_filled` events and `on_bar`; accounting stays
   outside the backend.
 
@@ -147,7 +153,7 @@ contract does not assume batch access to future bars:
   basis exists.
 - The Strategy interface reports expired allocations through the same channel as fills,
   its feedback ([ADR 0005](0005-strategy-interface.md)). StatArb needs an unwind policy for one-sided spread fills (#19).
-- Until the spike proves (1, open), a NautilusTrader backend supports only (0, close)
-  and (1, close).
+- Until (1, open) is proven (ADR 0009), a NautilusTrader backend supports only
+  (0, close) and (1, close).
 - Rules out: same-bar decisions on prices not yet known, orders that live across several
   fill slots, combo orders in the Engine, and implicit defaults for any of the above.
