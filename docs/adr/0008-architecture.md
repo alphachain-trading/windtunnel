@@ -14,6 +14,13 @@ are fixed in code by the walking skeleton
 ([#53](https://github.com/alphachain-trading/windtunnel/issues/53)); below the top-level
 packages only what the import-linter contracts need is fixed.
 
+Amended: 2026-11-15 ([#49](https://github.com/alphachain-trading/windtunnel/issues/49)):
+the component-kind subpackages of `windtunnel.components` are named in the singular after
+the glossary term in snake_case (`strategy`, `portfolio_construction`, `risk_manager`,
+`commission`, `borrow`, `slippage`); the example is now
+`windtunnel.components.strategy.statarb` instead of
+`windtunnel.components.strategies.statarb`.
+
 ## Context
 
 [#4](https://github.com/alphachain-trading/windtunnel/issues/4) decided windtunnel's
@@ -67,7 +74,7 @@ domain term.
 | Persistence | `windtunnel.persistence` | Own module. | Run result (ADR 0006). |
 | Analysis | `windtunnel.analysis` | Reads stored run results only; creates artifacts. | Stored run results in; artifacts out (ADR 0006). |
 | Experiments | `windtunnel.experiments` | On top of the Run layer; never calls the Engine. | Run configs out; run results back. |
-| Components | `windtunnel.components`, e.g. `windtunnel.components.strategies.statarb` | Implementations of every component kind: strategies, Portfolio construction, Risk manager, commission, borrow, slippage. The Run layer loads them by import path (ADR 0004). | Their component kind's interface. |
+| Components | `windtunnel.components`, e.g. `windtunnel.components.strategy.statarb` | Implementations of every component kind: strategies, Portfolio construction, Risk manager, commission, borrow, slippage. The Run layer loads them by import path (ADR 0004). | Their component kind's interface. |
 
 Below these top-level packages, the framework fixes only the module structure that the
 import-linter contracts need ([#49](https://github.com/alphachain-trading/windtunnel/issues/49)); the
