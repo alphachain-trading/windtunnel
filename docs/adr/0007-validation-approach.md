@@ -6,6 +6,11 @@ Proposed
 
 Date: 2026-11-14
 
+Amended: 2026-11-15 ([#17](https://github.com/alphachain-trading/windtunnel/issues/17)):
+Stage 1 is cut into epic [#51](https://github.com/alphachain-trading/windtunnel/issues/51); the Scripted strategy is Stage 1's trivial
+strategy ([#53](https://github.com/alphachain-trading/windtunnel/issues/53)), and the concrete tolerance values are decided in
+[#67](https://github.com/alphachain-trading/windtunnel/issues/67).
+
 ## Context
 
 windtunnel has no oracle: nothing has to match statarb_sim, and no external engine is
@@ -211,7 +216,7 @@ dirty flag are not part of the match.
   and is kept tight. The test reports which provenance fields differ and the maximum
   deviation per table and column, and lists the first differing cells with actual
   against expected. Concrete tolerance values are decided in
-  [#17](https://github.com/alphachain-trading/windtunnel/issues/17).
+  [#67](https://github.com/alphachain-trading/windtunnel/issues/67).
 
 **Hash-seed independence.** The test of ADR 0004 runs the golden run config in two
 subprocesses with different `PYTHONHASHSEED` values and compares their fingerprints with
@@ -249,21 +254,22 @@ required tests of ADR 0003 and ADR 0004 are referenced there, not restated.
   hand-derived tables, a self-referential golden run and a structural causality test.
 - The causality contract test can now pass on a correct engine under every fill
   convention; ADR 0001 is amended in place for that.
-- Two test components exist from Stage 1 on; the scripted strategy is a candidate for
-  Stage 1's trivial strategy (#17 decides).
+- Two test components exist from Stage 1 on; the Scripted strategy is Stage 1's trivial
+  strategy ([#53](https://github.com/alphachain-trading/windtunnel/issues/53)).
 - A golden run regeneration is a reviewed, reasoned change with a report, never a side
   effect of running tests.
 - Moving the test components into the package before a public release changes the
   golden run config; update reason 5 covers it.
 - Constraints:
-  - [#17](https://github.com/alphachain-trading/windtunnel/issues/17): the test list,
-    the test components with their two constraints, the regeneration script, the
-    concrete tolerance values.
+  - Stage 1 issues: the test list, the test components with their two constraints, the
+    regeneration script and the concrete tolerance values are mapped to issues in epic
+    [#51](https://github.com/alphachain-trading/windtunnel/issues/51) and its
+    [brief](../epics/51-stage-1-tracer-bullet/README.md).
   - [#16](https://github.com/alphachain-trading/windtunnel/issues/16) and every later
     backend: pass the causality contract test through Run.
 - Rules out: golden runs as gates on research runs, regeneration by an environment
   switch or from a dirty tree, a reference from an unreproducible run, property-based
   testing in Stage 1, calendar perturbation in the causality test.
-- Open points, not decided here: concrete tolerance values (#17); golden runs for
+- Open points, not decided here: concrete tolerance values (#67); golden runs for
   Stage 2 ([#18](https://github.com/alphachain-trading/windtunnel/issues/18)); the trace
   equivalence test (#41); CI.
