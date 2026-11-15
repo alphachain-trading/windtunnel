@@ -10,6 +10,9 @@ Amended: 2026-11-11 ([#9](https://github.com/alphachain-trading/windtunnel/issue
 [ADR 0005](0005-strategy-interface.md)): intents as target states with an open, update
 and close lifecycle; the Risk manager scales the target; allocation expiry defined.
 
+Amended: 2026-11-15 ([#16](https://github.com/alphachain-trading/windtunnel/issues/16),
+[ADR 0008](0008-architecture.md)): the bookkeeping module is named Order management.
+
 ## Context
 
 [#7](https://github.com/alphachain-trading/windtunnel/issues/7) asks where sizing,
@@ -133,8 +136,8 @@ native backend uses it for fill prices before slippage, and internal crosses set
 it.
 
 **Internal crosses.** A cross is resolved in step 1 of the session that holds its fill
-slot (ADR 0001), when that price is known under every fill convention, by the
-bookkeeping module, at the reference price with no commission and no slippage. If the
+slot (ADR 0001), when that price is known under every fill convention, by
+Order management, at the reference price with no commission and no slippage. If the
 price is missing, the crossed allocations expire. A cross's outcome depends only on the
 reference price; the market part's outcome is whatever the Engine reports for the net
 order. Both are independent per allocation, so no backend needs special handling.
@@ -154,9 +157,9 @@ missing. It is not carried forward (ADR 0001). Stage 1 causes: no price at the f
 **Money.** Monetary amounts (price times quantity, commission, cash, commission shares)
 are `Decimal`, not float, so the remainder rules add up exactly.
 
-**Bookkeeping.** In normal mode, not only in trace mode, a bookkeeping module outside
-the Engine, like Portfolio accounting, keeps the blotter (all orders with their fills
-and expiries) and the audit trail. The audit trail records explicitly, per strategy
+**Order management.** In normal mode, not only in trace mode, Order management, a
+module outside the Engine like Portfolio accounting, keeps the blotter (all orders with
+their fills and expiries) and the audit trail. The audit trail records explicitly, per strategy
 record (`open`, `update` or `close`) and leg: the record itself (lifecycle, legs,
 weights, strength), the target (Portfolio construction), the proposed order, the fate
 (factor f and reason), the end state, the allocations (crossed or market), the order,
