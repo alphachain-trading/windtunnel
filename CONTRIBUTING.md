@@ -57,7 +57,8 @@ issue → branch → commits → PR → merge.
 Before opening a PR run, from the project root:
 
 ```
-ruff check . && ruff format --check . && mypy . && python -m pytest -q
+ruff check . && ruff format --check . && mypy . && python -m pytest -q \
+  && lint-imports && python scripts/architecture_graph.py check
 ```
 
 `pre-commit` (ruff) runs on commit. Tests are never weakened or skipped to get green.

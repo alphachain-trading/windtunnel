@@ -13,10 +13,13 @@ parameter sweeps and optimisation.
 - Format: `ruff format .`
 - Typecheck: `mypy .`
 - Tests: `python -m pytest -q` (single file: `python -m pytest -q tests/<file>.py`)
+- Import contracts: `lint-imports`
+- Architecture doc: `python scripts/architecture_graph.py check` (`write` regenerates `docs/architecture.md`)
 
 ## Structure
 - `src/windtunnel/`: the package (no application code yet)
 - `tests/`: pytest tests
+- `docs/architecture.md`: generated from the import-linter contracts in `pyproject.toml`; never edit by hand
 - `GLOSSARY.md`: domain terms; `docs/adr/`: architecture decision records (template and rules in `docs/adr/README.md`)
 
 ## Glossary
