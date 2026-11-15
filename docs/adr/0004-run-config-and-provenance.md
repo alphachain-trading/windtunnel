@@ -17,6 +17,10 @@ Amended: 2026-11-15 ([#17](https://github.com/alphachain-trading/windtunnel/issu
 [ADR 0006](0006-run-result-contract.md)): fill prices are quantized to scale 6 with
 `ROUND_HALF_EVEN`.
 
+Amended: 2026-11-15 ([PR #71](https://github.com/alphachain-trading/windtunnel/pull/71)):
+the run result base directory is the `runs/` subdirectory of the data root, the
+environment variable `WINDTUNNEL_DATA` ([ADR 0002](0002-snapshot.md)).
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -262,8 +266,9 @@ package next to the framework, ADR 0003), so the one git SHA covers them.
 
 Run options do not affect the result and are part of neither the run config nor the
 run ID: trace mode, progress output, parallelism and `allow_unreproducible`. The output
-location is not an option: Persistence derives it from the run ID under a base
-directory that, like the snapshot store's location, is environment configuration.
+location is not an option: Persistence derives it from the run ID under the base
+directory `runs/` of the data root (`WINDTUNNEL_DATA`, [ADR 0002](0002-snapshot.md)),
+which the entry point passes to it explicitly.
 
 ### Reproducibility claim
 

@@ -10,6 +10,10 @@ Amended: 2026-11-13 ([#10](https://github.com/alphachain-trading/windtunnel/issu
 [ADR 0006](0006-run-result-contract.md)): the manifest's `schema_version` becomes
 `snapshot_schema_version`.
 
+Amended: 2026-11-15 ([PR #71](https://github.com/alphachain-trading/windtunnel/pull/71)): the snapshot store and the download cache live in
+fixed subdirectories of one runtime data root, the environment variable
+`WINDTUNNEL_DATA`.
+
 ## Context
 
 Every run is bound to a frozen market-data snapshot, and no live data enters a run or a
@@ -93,11 +97,21 @@ on any mismatch. Readers take no locks; parallel runs are safe because nothing w
 after the rename. Permissions only guard against accidents; the hash check is the
 guarantee.
 
-**Snapshot store.** The snapshot store is a configured local directory outside the code
-repository (e.g. `~/windtunnel-data/snapshots/`), shared by all runs on the machine. It
-is not a git repository. Its location is environment configuration, never part of the
-run config. The download cache, holding raw source responses, is separate, mutable
-and never read by a run.
+**Data root.** All runtime data lives under one data root, a local directory outside the
+code repository: the environment variable `WINDTUNNEL_DATA`, with the fixed
+subdirectories `snapshots/` (snapshot store), `runs/` (run result base directory,
+[ADR 0004](0004-run-config-and-provenance.md)) and `download_cache/`. There is no default:
+if the root is neither passed explicitly nor set, or does not exist, the entry point
+fails fast with a message naming `WINDTUNNEL_DATA`. Only the entry point (the Run layer,
+later a CLI) resolves the root, an explicit argument winning over the variable; the
+snapshot reader and writer and Persistence receive explicit paths, so tests pass
+`tmp_path` and never depend on the variable. The data root is never part of the run
+config.
+
+**Snapshot store.** The snapshot store is the `snapshots/` subdirectory of the data root,
+shared by all runs on the machine. It is not a git repository. The download cache
+(`download_cache/`), holding raw source responses, is separate, mutable and never read by
+a run.
 
 **Validation before the first step.** Run fails fast if the run config's
 instruments or period are not contained in the snapshot, or if the snapshot's price
