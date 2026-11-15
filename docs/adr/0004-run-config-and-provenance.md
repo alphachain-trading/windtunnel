@@ -10,6 +10,9 @@ Amended: 2026-11-13 ([#10](https://github.com/alphachain-trading/windtunnel/issu
 [ADR 0006](0006-run-result-contract.md)): a repeat run compares fingerprints, not whole
 results; the run config's `schema_version` becomes `config_schema_version`.
 
+Amended: 2026-11-15 ([#16](https://github.com/alphachain-trading/windtunnel/issues/16)):
+the refit schedule is justified by the Engine evaluating it, not by "two time loops".
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -85,7 +88,7 @@ be aligned. A fingerprint of a component's parameters, if ever needed, is derive
 the run config, not embedded in the ID.
 
 **Refit schedule.** Each strategy entry has a required `refit_schedule`. It is not a
-strategy parameter, because the Engine owns both time loops (ADR 0001). Stage 1 rules
+strategy parameter, because the Engine evaluates the refit schedule (ADR 0001). Stage 1 rules
 over the trading calendar: `every_session`, `last_session_of_iso_week`,
 `last_session_of_month` and `never`, which a strategy without fitted state states
 explicitly.
