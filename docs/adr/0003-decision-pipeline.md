@@ -13,6 +13,10 @@ and close lifecycle; the Risk manager scales the target; allocation expiry defin
 Amended: 2026-11-15 ([#16](https://github.com/alphachain-trading/windtunnel/issues/16),
 [ADR 0008](0008-architecture.md)): the bookkeeping module is named Order management.
 
+Amended: 2026-11-15 ([#17](https://github.com/alphachain-trading/windtunnel/issues/17),
+[ADR 0006](0006-run-result-contract.md)): the float/Decimal boundary is decided in
+ADR 0006 and is no longer an open point.
+
 ## Context
 
 [#7](https://github.com/alphachain-trading/windtunnel/issues/7) asks where sizing,
@@ -228,6 +232,4 @@ the blotter and the audit trail are also Stage 1.
   allocation across several strategies; allocation of partial fills (pro rata is the
   default candidate, relevant only once volume limits exist,
   [#42](https://github.com/alphachain-trading/windtunnel/issues/42)); attribution of
-  mark-to-market items (borrow, dividends) to intents; the float/Decimal boundary:
-  where snapshot prices (float in Parquet) become `Decimal`, and with which precision
-  and rounding.
+  mark-to-market items (borrow, dividends) to intents.
