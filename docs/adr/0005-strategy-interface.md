@@ -6,6 +6,9 @@ Proposed
 
 Date: 2026-11-11
 
+Amended: 2026-11-15 ([#16](https://github.com/alphachain-trading/windtunnel/issues/16)):
+a refit may keep the previous fitted state.
+
 ## Context
 
 [#9](https://github.com/alphachain-trading/windtunnel/issues/9) asks what a strategy
@@ -65,7 +68,9 @@ The sketch shows the contract, not final names or types.
 - `refit(ctx)` runs on the sessions the refit schedule picks, before that session's
   `decide`, and never when the schedule is `never`. Its context holds the data view, the
   universe and the session. It has no intent book and no feedback (ADR 0001). A refit
-  never produces intents.
+  never produces intents. Whether the fitted state changes is the strategy's decision: a
+  refit may keep the previous fitted state, e.g. when an adopt condition in its
+  parameters is not met.
 - `decide(ctx)` runs on every session of the period. Its context holds the data view,
   the universe, the session, the intent book, the feedback since the last decision and
   the trace channel. It returns a list of intents; an empty list is valid.
