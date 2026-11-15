@@ -1,0 +1,191 @@
+# 0008. Architecture: layers and module boundaries
+
+## Status
+
+Proposed
+
+Date: 2026-11-15
+
+## Context
+
+[#4](https://github.com/alphachain-trading/windtunnel/issues/4) decided windtunnel's
+layers and what crosses each boundary. Later decisions changed parts of its table:
+
+- [ADR 0003](0003-decision-pipeline.md) placed risk management in a decision pipeline
+  between the strategy and the Engine, and a module outside the Engine for the blotter
+  and the audit trail.
+- [ADR 0005](0005-strategy-interface.md) gave the strategy its intent book and feedback
+  instead of the portfolio view.
+
+This ADR records the current state: the layers, their packages, the dependency
+direction, the wiring and the obligations of the Engine and every backend. The #4 table
+is history. Everything the other ADRs decide is referenced, not restated:
+[ADR 0001](0001-causality-contract.md) (causality contract),
+[ADR 0002](0002-snapshot.md) (snapshot), ADR 0003 (decision pipeline),
+[ADR 0004](0004-run-config-and-provenance.md) (run config and provenance), ADR 0005
+(Strategy interface), [ADR 0006](0006-run-result-contract.md) (run-result contract) and
+[ADR 0007](0007-validation-approach.md) (validation). The backend choice is
+[ADR 0009](0009-backend-choice.md); it has its own lifecycle.
+
+An external backend must be able to replace the native backend later without changing
+the Engine interface. #4 therefore required a check against the NautilusTrader research
+([NautilusTrader v2 facts](../research/nautilustrader-v2.md),
+[#12](https://github.com/alphachain-trading/windtunnel/issues/12)), so the interface is
+not shaped around the native backend.
+
+Terms are used as defined in [GLOSSARY.md](../../GLOSSARY.md). Decided in
+[#16](https://github.com/alphachain-trading/windtunnel/issues/16).
+
+## Decision
+
+### Layers and packages
+
+Each layer or module is one top-level subpackage of `windtunnel`, named after its
+glossary term in snake_case. The kernel is the only exception, because it is not a
+domain term.
+
+| Layer or module | Package | Placement | What crosses the seam |
+| --- | --- | --- | --- |
+| Kernel | `windtunnel.kernel` | Bottom. Plain value types shared by several layers (e.g. Instrument, Session, Fill convention, Order, Fill, the portfolio view), with no logic beyond validation. Named after the shared kernel of domain-driven design. | Value types. |
+| Data (snapshots) | `windtunnel.snapshot` | Read only by the Run layer and by the Engine and its backends; strategies never read it. Data acquisition (Source, Snapshot request, Download cache) lives in or below this package. | Snapshot by snapshot ID (ADR 0002). |
+| Strategy interface | `windtunnel.strategy_interface` | Own small module: the Strategy protocol, intents, the data view protocol, the intent book and feedback. | ADR 0005. |
+| Decision pipeline | `windtunnel.decision_pipeline` | Between the strategies and the Engine: the Portfolio construction and Risk manager interfaces and netting. The Run layer assembles strategy, Portfolio construction, Risk manager and netting, with Order management bound in. | Data view and portfolio view in; orders with order IDs out. The Engine never sees intents (ADR 0003). |
+| Order management | `windtunnel.order_management` | Outside the Engine: blotter, audit trail, the mapping from orders to allocations and intents, settlement of internal crosses, and the intent book and feedback built from allocation outcomes. | Records, targets, fates and allocations from the pipeline; orders, fills and expiries by order ID from the Engine (ADR 0003). |
+| Engine | `windtunnel.engine` | The Engine interface, plus the shared functions every backend adapter calls, whoever drives the session loop: data view construction, the reference price and evaluating the refit schedule. Optionally a reference session loop, which the native backend uses and other backends need not use. | See the obligations below. |
+| Backends | `windtunnel.backends.<name>`; Stage 1: `windtunnel.backends.native` | One subpackage per backend, each behind its backend adapter. No backend types cross the Engine interface. | ADR 0009. |
+| Portfolio accounting | `windtunnel.portfolio_accounting` | Outside the Engine; single source of truth for positions per instrument, cash, costs and PnL. The portfolio view goes to Portfolio construction and the Risk manager; the strategy does not receive it. | Fills and marks in; portfolio view and accounting results out. |
+| Cost model | `windtunnel.cost_model` | Pure module, not a layer: the interfaces for commission, borrow and slippage. | Fills, positions and reference prices in; cost lines and slipped prices out (ADR 0004). |
+| Run | `windtunnel.run` | The Run layer: takes a run config and returns a run result. It wires everything, writes the run metadata and is the process boundary for parallel runs. | Run config in; run result out (ADR 0004, ADR 0006). |
+| Persistence | `windtunnel.persistence` | Own module. | Run result (ADR 0006). |
+| Analysis | `windtunnel.analysis` | Reads stored run results only; creates artifacts. | Stored run results in; artifacts out (ADR 0006). |
+| Experiments | `windtunnel.experiments` | On top of the Run layer; never calls the Engine. | Run configs out; run results back. |
+| Components | `windtunnel.components`, e.g. `windtunnel.components.strategies.statarb` | Implementations of every component kind: strategies, Portfolio construction, Risk manager, commission, borrow, slippage. The Run layer loads them by import path (ADR 0004). | Their component kind's interface. |
+
+The module structure below these top-level packages belongs to
+[#17](https://github.com/alphachain-trading/windtunnel/issues/17) for the framework and
+to [#19](https://github.com/alphachain-trading/windtunnel/issues/19) for StatArb. Test
+components live in `tests/components/` (ADR 0007), not in the package.
+
+### Dependency direction
+
+A package may import only the packages listed for it:
+
+| Package | May import |
+| --- | --- |
+| `kernel` | no other windtunnel package |
+| `snapshot` | `kernel` |
+| `strategy_interface` | `kernel` |
+| `cost_model` | `kernel` |
+| `portfolio_accounting` | `kernel`, `cost_model` |
+| `order_management` | `kernel`, `strategy_interface` |
+| `decision_pipeline` | `kernel`, `strategy_interface`, `order_management` |
+| `engine` | `kernel`, `snapshot`, `strategy_interface`, `portfolio_accounting`, `order_management` |
+| `backends.<name>` | `engine`, `kernel`, `snapshot`, `strategy_interface`, `portfolio_accounting`, `order_management`, `cost_model` (the slippage interface); never another backend |
+| `persistence` | `kernel` |
+| `analysis` | `kernel`, `persistence` |
+| `run` | every framework package except `experiments` |
+| `experiments` | `run`, `persistence`, `analysis`, `kernel` |
+
+Rules behind the table:
+
+- Portfolio accounting and the Cost model never import the Engine or any backend.
+- Only the Run layer imports `windtunnel.backends`; `windtunnel.engine` imports no
+  backend.
+- The framework never imports `windtunnel.components`. Each component kind imports only
+  its own interface and the kernel: strategies the Strategy interface; Portfolio
+  construction and the Risk manager the Decision pipeline interface and the Strategy
+  interface types (intents, intent book, data view; ADR 0003); commission, borrow and
+  slippage the Cost model interface.
+- Order management does not import the Engine. The Run layer wires the Engine's
+  reference-price function into it, because internal crosses settle at the reference
+  price (ADR 0003).
+
+### Wiring
+
+The Run layer validates the run config, verifies the snapshot, builds the components
+from their import paths and assembles the decision pipeline. It passes Portfolio
+accounting and Order management to the Engine through their own interfaces, runs the
+backend named by the run config's `backend` field, hands the run result to Persistence
+and then calls Analysis on the stored run result (ADR 0006). Neither Portfolio
+accounting nor the Cost model knows the Engine or any backend.
+
+The step order of ADR 0001 is an obligation of every backend, not a driver every backend
+must run: an external backend may drive its own loop (e.g. through an `on_bar`
+callback) and calls the shared functions of `windtunnel.engine` from its adapter. The
+causality contract test through Run verifies the result (ADR 0007).
+
+### Engine and backend obligations
+
+Every backend, the native one included, meets each item. The list was checked against
+the NautilusTrader research (#12); items that are natural for the native backend are
+stated as outcomes, so an external backend can meet them by other means. Python
+signatures belong to #17.
+
+- For each session, the step order of ADR 0001: book fills, run the mark-to-market,
+  refit on sessions the refit schedule picks, run the decision pipeline, queue orders
+  ([ADR 0001](0001-causality-contract.md)). Whoever drives the loop.
+- Declare the supported fill conventions; the Run layer fails before the first step
+  on an unsupported one ([ADR 0001](0001-causality-contract.md)).
+- Build the data view and evaluate the refit schedule with the shared functions of
+  `windtunnel.engine`, never from backend data
+  ([ADR 0001](0001-causality-contract.md), [ADR 0005](0005-strategy-interface.md)).
+- Call the decision pipeline at decision time and receive orders with order IDs;
+  know no intents ([ADR 0003](0003-decision-pipeline.md)).
+- The fill price before slippage equals the reference price at the order's fill slot
+  ([ADR 0003](0003-decision-pipeline.md)).
+- Apply the run's slippage component to the reference price, always adverse
+  ([ADR 0004](0004-run-config-and-provenance.md)).
+- An order fills only at its fill slot; otherwise it expires, with a missing price
+  or "after end of period" as the reason ([ADR 0001](0001-causality-contract.md),
+  [ADR 0004](0004-run-config-and-provenance.md)).
+- Never reject an order on the backend's own accounting or margin checks; any
+  rejection outside the defined expiry reasons fails the run. The backend's internal
+  accounting is never read out, and its commission is zero
+  ([#4](https://github.com/alphachain-trading/windtunnel/issues/4)).
+- Stage 1: one complete fill per order at one price; partial fills are
+  [#42](https://github.com/alphachain-trading/windtunnel/issues/42)
+  ([ADR 0005](0005-strategy-interface.md)).
+- Report fills and expiries by order ID in windtunnel types to Portfolio accounting
+  and Order management in step 1; the backend adapter buffers them into the next
+  decision's feedback ([ADR 0001](0001-causality-contract.md),
+  [ADR 0003](0003-decision-pipeline.md), [ADR 0005](0005-strategy-interface.md)).
+- Be named by the run config's `backend` field, which is part of the run config ID;
+  take randomness only from a `seed` parameter
+  ([ADR 0004](0004-run-config-and-provenance.md)).
+- A repeat run gives the same fingerprint ([ADR 0004](0004-run-config-and-provenance.md),
+  [ADR 0006](0006-run-result-contract.md)).
+- No backend types in the run result ([ADR 0006](0006-run-result-contract.md)).
+- Pass the causality contract test through Run, parametrized over the fill
+  conventions the backend declares ([ADR 0007](0007-validation-approach.md)).
+
+## Consequences
+
+- A backend swap is protected by the obligations above, not by intent, and the Engine
+  interface carries nothing only the native backend needs.
+- Layer boundaries will be enforced by import-linter contracts in `pyproject.toml`, which
+  are also the single source of a generated `docs/architecture.md` with a Mermaid
+  diagram, checked in continuous integration
+  ([#49](https://github.com/alphachain-trading/windtunnel/issues/49), before the first
+  code PR of Stage 1). Once the contracts exist they enforce this ADR; a boundary change
+  touches this ADR and the contracts in the same PR.
+- One rule covers every component kind, enforced by at least two kinds of contracts: the
+  framework never imports `windtunnel.components`, and each component kind imports only
+  its own interface and the kernel.
+- The kernel holds no logic, so shared behaviour (e.g. the reference price) lives in the
+  layer that owns it and is wired by the Run layer.
+- Rules out: backends importing each other, the Engine importing a backend, Portfolio
+  accounting or the Cost model knowing the Engine, and framework code importing
+  component implementations.
+- Open points, not decided here:
+  - The refit schedule may become a component (import path plus parameters, like the
+    components of ADR 0004). Trigger: a rule the strategy cannot express inside its
+    refit, or a rule that must be swappable independently of the strategy. What such a
+    rule may see stays open until then.
+  - Whether a refit adopted new fitted state is not observable, because the refit
+    context has no trace channel (ADR 0005); this belongs to trace
+    ([#41](https://github.com/alphachain-trading/windtunnel/issues/41)).
+  - Where the run config and run result types live is decided in #17; the dependency
+    table implies the kernel for the run result, because Persistence and Analysis
+    import no other framework package.
+  - When a Proposed ADR becomes Accepted
+    ([#37](https://github.com/alphachain-trading/windtunnel/issues/37)).
