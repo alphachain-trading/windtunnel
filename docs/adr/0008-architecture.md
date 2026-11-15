@@ -6,6 +6,14 @@ Proposed
 
 Date: 2026-11-15
 
+Amended: 2026-11-15 ([#17](https://github.com/alphachain-trading/windtunnel/issues/17)):
+the kernel may hold pure, I/O-free functions that define a value type's canonical form
+or construction, namely the run config's canonical form and the conversion of a float
+to a price; the run config and run result types live in the kernel; Python signatures
+are fixed in code by the walking skeleton
+([#53](https://github.com/alphachain-trading/windtunnel/issues/53)); below the top-level
+packages only what the import-linter contracts need is fixed.
+
 ## Context
 
 [#4](https://github.com/alphachain-trading/windtunnel/issues/4) decided windtunnel's
@@ -46,7 +54,7 @@ domain term.
 
 | Layer or module | Package | Placement | What crosses the seam |
 | --- | --- | --- | --- |
-| Kernel | `windtunnel.kernel` | Bottom. Plain value types shared by several layers (e.g. Instrument, Session, Fill convention, Order, Fill, the portfolio view), with no logic beyond validation. Named after the shared kernel of domain-driven design. | Value types. |
+| Kernel | `windtunnel.kernel` | Bottom. Plain value types shared by several layers (e.g. Instrument, Session, Fill convention, Order, Fill, the portfolio view, the run config, the run result), with no logic beyond validation. One narrow exception: pure, I/O-free functions that define a value type's canonical form or construction. Exactly two exist: the run config's canonical form (ADR 0004), and the conversion of a float to a price ([ADR 0006](0006-run-result-contract.md)), which components such as Portfolio construction need and may import only from the kernel. Named after the shared kernel of domain-driven design. | Value types. |
 | Data (snapshots) | `windtunnel.snapshot` | Read only by the Run layer and by the Engine and its backends; strategies never read it. Data acquisition (Source, Snapshot request, Download cache) lives in or below this package. | Snapshot by snapshot ID (ADR 0002). |
 | Strategy interface | `windtunnel.strategy_interface` | Own small module: the Strategy protocol, intents, the data view protocol, the intent book and feedback. | ADR 0005. |
 | Decision pipeline | `windtunnel.decision_pipeline` | Between the strategies and the Engine: the Portfolio construction and Risk manager interfaces and netting. The Run layer assembles strategy, Portfolio construction, Risk manager and netting, with Order management bound in. | Data view and portfolio view in; orders with order IDs out. The Engine never sees intents (ADR 0003). |
@@ -61,9 +69,11 @@ domain term.
 | Experiments | `windtunnel.experiments` | On top of the Run layer; never calls the Engine. | Run configs out; run results back. |
 | Components | `windtunnel.components`, e.g. `windtunnel.components.strategies.statarb` | Implementations of every component kind: strategies, Portfolio construction, Risk manager, commission, borrow, slippage. The Run layer loads them by import path (ADR 0004). | Their component kind's interface. |
 
-The module structure below these top-level packages belongs to
-[#17](https://github.com/alphachain-trading/windtunnel/issues/17) for the framework and
-to [#19](https://github.com/alphachain-trading/windtunnel/issues/19) for StatArb. Test
+Below these top-level packages, the framework fixes only the module structure that the
+import-linter contracts need ([#49](https://github.com/alphachain-trading/windtunnel/issues/49)); the
+rest emerges in the code issues of epic
+[#51](https://github.com/alphachain-trading/windtunnel/issues/51). StatArb's module structure
+belongs to [#19](https://github.com/alphachain-trading/windtunnel/issues/19). Test
 components live in `tests/components/` (ADR 0007), not in the package.
 
 ### Dependency direction
@@ -119,7 +129,8 @@ causality contract test through Run verifies the result (ADR 0007).
 Every backend, the native one included, meets each item. The list was checked against
 the NautilusTrader research (#12); items that are natural for the native backend are
 stated as outcomes, so an external backend can meet them by other means. Python
-signatures belong to #17.
+signatures are fixed in code by the walking skeleton
+([#53](https://github.com/alphachain-trading/windtunnel/issues/53)), within this checklist.
 
 - For each session, the step order of ADR 0001: book fills, run the mark-to-market,
   refit on sessions the refit schedule picks, run the decision pipeline, queue orders
@@ -171,8 +182,10 @@ signatures belong to #17.
 - One rule covers every component kind, enforced by at least two kinds of contracts: the
   framework never imports `windtunnel.components`, and each component kind imports only
   its own interface and the kernel.
-- The kernel holds no logic, so shared behaviour (e.g. the reference price) lives in the
-  layer that owns it and is wired by the Run layer.
+- The kernel holds no logic beyond validation and the two canonical-form and
+  construction functions of the kernel row, so other shared behaviour (e.g. the reference
+  price) lives in the layer that owns it and is wired by the Run layer. A further kernel
+  function needs an amendment of this ADR.
 - Rules out: backends importing each other, the Engine importing a backend, Portfolio
   accounting or the Cost model knowing the Engine, and framework code importing
   component implementations.
@@ -184,8 +197,5 @@ signatures belong to #17.
   - Whether a refit adopted new fitted state is not observable, because the refit
     context has no trace channel (ADR 0005); this belongs to trace
     ([#41](https://github.com/alphachain-trading/windtunnel/issues/41)).
-  - Where the run config and run result types live is decided in #17; the dependency
-    table implies the kernel for the run result, because Persistence and Analysis
-    import no other framework package.
   - When a Proposed ADR becomes Accepted
     ([#37](https://github.com/alphachain-trading/windtunnel/issues/37)).
