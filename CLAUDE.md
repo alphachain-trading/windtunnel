@@ -40,6 +40,7 @@ parameter sweeps and optimisation.
 ## Conventions
 - Exceptions only via `# noqa: <code>  # reason` or `# type: ignore[<code>]  # reason`; no blanket ignores in the configuration.
 - ruff does not format `*.md` (`extend-exclude`), since docs contain code quotes.
+- Paths in code, scripts and docs are relative to the repo root and resolved from it, never from the current working directory. New Markdown links use `/`-prefixed repo-root paths; existing relative links stay. Runtime data (snapshots, run results, artifacts) is resolved from its configured root (ADR 0002, ADR 0004); stored records hold IDs or root-relative paths, never absolute ones.
 
 ## Workflow
 @CONTRIBUTING.md
