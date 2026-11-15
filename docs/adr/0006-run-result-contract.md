@@ -6,6 +6,10 @@ Proposed
 
 Date: 2026-11-13
 
+Amended: 2026-11-15 ([#17](https://github.com/alphachain-trading/windtunnel/issues/17)):
+the float/Decimal boundary and the rounding of prices, fill prices and cash amounts are
+decided.
+
 ## Context
 
 [#10](https://github.com/alphachain-trading/windtunnel/issues/10) asks what a run result
@@ -127,11 +131,18 @@ and `factor` are `float64`. `strategy_id` is a string; `intent_id`, `order_id` a
 closed set per `result_schema_version`.
 
 **Persistence never rounds.** A `Decimal` that is not exactly representable at its
-column's scale is an error and the run result is not written. Where a float becomes a
-`Decimal`, and with what rounding, is not decided here (the open float/Decimal boundary
-of ADR 0003): it is a constraint on
-[#17](https://github.com/alphachain-trading/windtunnel/issues/17) to quantize before
-every booking.
+column's scale is an error and the run result is not written. Every amount is quantized
+to its column's scale before it is booked.
+
+**Float/Decimal boundary.** Snapshot, data view and strategies stay `float64`. A float
+becomes a `Decimal` where a price enters a monetary computation, through one kernel
+function ([ADR 0008](0008-architecture.md)): the exact `Decimal` of the float,
+quantized to scale 6 with `ROUND_HALF_EVEN`. Every such conversion uses it: the
+reference price, the mark price, `cash_per_share` and EqualSize's sizing. The fill
+price after slippage is quantized to scale 6, and every cash amount (trade value, fee
+lines, borrow, dividend amounts, commission shares) to scale 2, both with
+`ROUND_HALF_EVEN`. The global `decimal` context is not changed; every quantization is
+explicit.
 
 ### Layout and writing
 
@@ -274,8 +285,8 @@ to timestamps; a benchmark would come from the snapshot.
   - [#16](https://github.com/alphachain-trading/windtunnel/issues/16): the architecture ADR
     references this ADR instead of restating it.
   - [#17](https://github.com/alphachain-trading/windtunnel/issues/17): quantize before
-    every booking; Persistence rejects off-scale values; the fill-price rounding mode is
-    open; Run calls Analysis on the stored result after persisting.
+    every booking; Persistence rejects off-scale values; Run calls Analysis on the stored
+    result after persisting.
   - [#38](https://github.com/alphachain-trading/windtunnel/issues/38): a `source` column
     for framework-created exits is added when that decision is made, with a
     `result_schema_version` bump; nothing is reserved now.
@@ -284,7 +295,6 @@ to timestamps; a benchmark would come from the snapshot.
     and #41 decides whether they enter the fingerprint.
 - Rules out: a database for run results, per-intent PnL in the run result, identity inside
   the fingerprint, migrations of old result schemas, silent use of stale artifacts.
-- Open points, not decided here: the float/Decimal boundary and fill-price rounding
-  (#17); the list of performance metrics and the Analysis epic; the choice of an analysis
-  library (a deferred research issue); trace storage (#41); cross-run queries and a run
-  catalog.
+- Open points, not decided here: the list of performance metrics and the Analysis epic;
+  the choice of an analysis library (a deferred research issue); trace storage (#41);
+  cross-run queries and a run catalog.

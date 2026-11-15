@@ -13,6 +13,10 @@ results; the run config's `schema_version` becomes `config_schema_version`.
 Amended: 2026-11-15 ([#16](https://github.com/alphachain-trading/windtunnel/issues/16)):
 the refit schedule is justified by the Engine evaluating it, not by "two time loops".
 
+Amended: 2026-11-15 ([#17](https://github.com/alphachain-trading/windtunnel/issues/17),
+[ADR 0006](0006-run-result-contract.md)): fill prices are quantized to scale 6 with
+`ROUND_HALF_EVEN`.
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -149,8 +153,8 @@ booked in arrears at the mark-to-market (ADR 0001), rounded to the cent with
 
 **Slippage, Stage 1: `FixedBpsSlippage`**, with `bps`. It always works against the
 trade: a buy fills at reference price · (1 + bps / 10⁴), a sell at reference price ·
-(1 − bps / 10⁴). Fill prices are not rounded; their precision is the open float/Decimal
-boundary of ADR 0003.
+(1 − bps / 10⁴). The fill price is quantized to scale 6 with
+`ROUND_HALF_EVEN` ([ADR 0006](0006-run-result-contract.md), float/Decimal boundary).
 
 ### Format and identity
 
