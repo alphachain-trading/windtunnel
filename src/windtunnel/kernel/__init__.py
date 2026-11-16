@@ -10,11 +10,14 @@ from windtunnel.kernel.order import Order
 from windtunnel.kernel.portfolio_view import PortfolioView
 from windtunnel.kernel.price import CASH_QUANTUM, PRICE_QUANTUM, price_from_float
 from windtunnel.kernel.run_config import (
+    CONFIG_SCHEMA_VERSION,
     ComponentConfig,
     InitialCapital,
+    JsonValue,
     ParamValue,
     RefitSchedule,
     RunConfig,
+    RunConfigError,
     StrategyEntry,
     canonical_run_config,
 )
@@ -32,6 +35,7 @@ from windtunnel.kernel.session import Session
 
 __all__ = [
     "CASH_QUANTUM",
+    "CONFIG_SCHEMA_VERSION",
     "PRICE_QUANTUM",
     "ComponentConfig",
     "Fill",
@@ -40,6 +44,7 @@ __all__ = [
     "FillSlot",
     "InitialCapital",
     "Instrument",
+    "JsonValue",
     "LedgerCashRow",
     "LedgerPositionRow",
     "Order",
@@ -52,6 +57,7 @@ __all__ = [
     "RefitSchedule",
     "ResultTables",
     "RunConfig",
+    "RunConfigError",
     "RunResult",
     "Session",
     "StrategyEntry",

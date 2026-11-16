@@ -20,3 +20,9 @@ class Order:
     decision_session: Session
     instrument: Instrument
     quantity: int
+
+    def __post_init__(self) -> None:
+        if isinstance(self.quantity, bool) or not isinstance(self.quantity, int):
+            raise ValueError(f"order quantity must be an int, got {self.quantity!r}")
+        if self.quantity == 0:
+            raise ValueError("order quantity must not be zero")

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+import math
+from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Final
 
 # Column scales of ADR 0006, Column types, as quanta for Decimal.quantize.
@@ -13,6 +14,8 @@ CASH_QUANTUM: Final = Decimal("0.01")
 def price_from_float(value: float) -> Decimal:
     """The exact Decimal of a float, quantized to scale 6 with ROUND_HALF_EVEN.
 
-    One of the two kernel functions ADR 0008 allows.
+    One of the two kernel functions ADR 0008 allows. A non-finite value is an error.
     """
-    raise NotImplementedError("#53: implemented in the kernel commit")
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        raise ValueError(f"a price must be a finite number, got {value!r}")
+    return Decimal(value).quantize(PRICE_QUANTUM, rounding=ROUND_HALF_EVEN)
