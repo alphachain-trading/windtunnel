@@ -1,0 +1,107 @@
+"""The run result and its result tables in memory (ADR 0006; decision 2 on #53).
+
+One tuple of frozen row dataclasses per result table; only Persistence knows the Arrow
+schema. Stage 1 subset (#53): `ledger_cash`, `ledger_positions`, `orders`, `fills`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal
+from enum import StrEnum
+
+from windtunnel.kernel.fill_convention import PriceField
+from windtunnel.kernel.instrument import Instrument
+from windtunnel.kernel.run_config import RunConfig
+from windtunnel.kernel.session import Session
+
+
+class OrderStatus(StrEnum):
+    """The closed set of `orders.status`; only `filled` occurs until #55."""
+
+    FILLED = "filled"
+    EXPIRED = "expired"
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerCashRow:
+    """One row of `ledger_cash`: end-of-session cash, scale 2."""
+
+    session: Session
+    cash: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerPositionRow:
+    """One row of `ledger_positions`: a nonzero position after the mark-to-market."""
+
+    session: Session
+    instrument: Instrument
+    quantity: int
+    mark_price: Decimal
+    mark_stale: bool
+
+
+@dataclass(frozen=True, slots=True)
+class OrderRow:
+    """One row of `orders`.
+
+    `fill_session` is None only for an order whose fill slot lies after the period end.
+    """
+
+    order_id: int
+    decision_session: Session
+    instrument: Instrument
+    quantity: int
+    fill_session: Session | None
+    price_field: PriceField
+    status: OrderStatus
+    expiry_reason: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class FillRow:
+    """One row of `fills`; prices at scale 6."""
+
+    fill_id: int
+    order_id: int
+    session: Session
+    instrument: Instrument
+    quantity: int
+    reference_price: Decimal
+    fill_price: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class ResultTables:
+    """The result tables of one run, rows in creation order."""
+
+    ledger_cash: tuple[LedgerCashRow, ...]
+    ledger_positions: tuple[LedgerPositionRow, ...]
+    orders: tuple[OrderRow, ...]
+    fills: tuple[FillRow, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Provenance:
+    """Partial provenance (decision 6 on #53): the git commit SHA and the dirty flag.
+
+    The rest is #63.
+    """
+
+    git_commit: str
+    dirty: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RunResult:
+    """The deterministic part of a run result (ADR 0006); run metadata is #64.
+
+    The snapshot ID is `run_config.snapshot_id`.
+    """
+
+    run_config: RunConfig
+    run_config_id: str
+    run_id: str
+    provenance: Provenance
+    tables: ResultTables

@@ -2,3 +2,7 @@
 
 See docs/adr/0008-architecture.md
 """
+
+from windtunnel.portfolio_accounting.portfolio_accounting import PortfolioAccounting
+
+__all__ = ["PortfolioAccounting"]
