@@ -1,0 +1,108 @@
+"""Misbehaving Portfolio construction and Risk manager (ADR 0007, Test components).
+
+Each breaks one contract of the decision pipeline, chosen by its `fault` parameter, so
+tests can drive the pipeline's guards through Run (#53). Stage 1 subset: `open`
+records only.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Final
+
+from windtunnel.decision_pipeline import ProposedOrder, Target
+from windtunnel.kernel import Instrument, ParamValue, PortfolioView
+from windtunnel.strategy_interface import (
+    DataView,
+    Intent,
+    IntentKey,
+    Passed,
+    RejectedUnsizable,
+    Scaled,
+    Vetoed,
+)
+
+
+def _fault(params: Mapping[str, ParamValue], faults: frozenset[str], component: str) -> str:
+    if set(params) != {"fault"}:
+        raise ValueError(f"{component} takes exactly 'fault', got {sorted(params)}")
+    fault = params["fault"]
+    if not isinstance(fault, str) or fault not in faults:
+        raise ValueError(f"{component} fault must be one of {sorted(faults)}, got {fault!r}")
+    return fault
+
+
+def _one_share_per_leg(intent: Intent) -> dict[Instrument, int]:
+    return {leg.instrument: 1 if leg.weight > 0 else -1 for leg in intent.legs}
+
+
+class MisbehavingPortfolioConstruction:
+    """Sizes every leg to one share in the direction of its weight, with one fault.
+
+    Parameter `fault`, required:
+
+    - `wrong_keys`: returns its results under the intent ID suffixed with `-wrong`;
+    - `missing_leg`: leaves the first leg out of each target;
+    - `extra_leg`: adds the instrument `ZZZ` to each target;
+    - `rejected_unsizable`: rejects every intent as unsizable.
+    """
+
+    FAULTS: Final = frozenset({"wrong_keys", "missing_leg", "extra_leg", "rejected_unsizable"})
+
+    def __init__(self, params: Mapping[str, ParamValue]) -> None:
+        self._fault = _fault(params, self.FAULTS, type(self).__name__)
+
+    def size(
+        self,
+        intents: Mapping[IntentKey, Intent],
+        data_view: DataView,
+        portfolio_view: PortfolioView,
+    ) -> Mapping[IntentKey, Target | RejectedUnsizable]:
+        results: dict[IntentKey, Target | RejectedUnsizable] = {}
+        for (strategy_id, intent_id), intent in intents.items():
+            quantities = _one_share_per_leg(intent)
+            key = (strategy_id, intent_id)
+            if self._fault == "wrong_keys":
+                key = (strategy_id, f"{intent_id}-wrong")
+            elif self._fault == "missing_leg":
+                del quantities[intent.legs[0].instrument]
+            elif self._fault == "extra_leg":
+                quantities[Instrument("ZZZ")] = 1
+            elif self._fault == "rejected_unsizable":
+                results[key] = RejectedUnsizable("scripted rejection")
+                continue
+            results[key] = Target(quantities)
+        return results
+
+
+class MisbehavingRiskManager:
+    """Reviews every proposed order with one fault.
+
+    Parameter `fault`, required:
+
+    - `wrong_keys`: returns `Passed` under the intent ID suffixed with `-wrong`;
+    - `scaled`: scales every intent by 0.5;
+    - `vetoed`: vetoes every intent.
+    """
+
+    FAULTS: Final = frozenset({"wrong_keys", "scaled", "vetoed"})
+
+    def __init__(self, params: Mapping[str, ParamValue]) -> None:
+        self._fault = _fault(params, self.FAULTS, type(self).__name__)
+
+    def review(
+        self,
+        proposed_orders: Sequence[ProposedOrder],
+        data_view: DataView,
+        portfolio_view: PortfolioView,
+    ) -> Mapping[IntentKey, Passed | Scaled | Vetoed]:
+        fates: dict[IntentKey, Passed | Scaled | Vetoed] = {}
+        for proposed in proposed_orders:
+            key = (proposed.strategy_id, proposed.intent.intent_id)
+            if self._fault == "wrong_keys":
+                fates[(key[0], f"{key[1]}-wrong")] = Passed()
+            elif self._fault == "scaled":
+                fates[key] = Scaled(0.5, "scripted scale")
+            else:
+                fates[key] = Vetoed("scripted veto")
+        return fates
