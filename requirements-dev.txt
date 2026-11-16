@@ -2,5 +2,6 @@
 import-linter==2.16
 mypy==2.4.0
 pre-commit==4.6.2
+pyarrow-stubs==20.0.0.20260819
 pytest==9.1.1
 ruff==0.17.0
