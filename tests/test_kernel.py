@@ -1,0 +1,179 @@
+"""The two kernel functions and the run config's validation (ADR 0004, ADR 0006, ADR 0008).
+
+Pure formulas are tested on the function itself (ADR 0007).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import replace
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+import pytest
+
+from windtunnel.kernel import (
+    ComponentConfig,
+    FillConvention,
+    InitialCapital,
+    Instrument,
+    PriceField,
+    RefitSchedule,
+    RunConfig,
+    RunConfigError,
+    Session,
+    StrategyEntry,
+    canonical_run_config,
+    price_from_float,
+)
+
+SNAPSHOT_ID = "ab" * 32
+
+
+def make_config(**changes: Any) -> RunConfig:
+    config = RunConfig(
+        config_schema_version=1,
+        snapshot_id=SNAPSHOT_ID,
+        instruments=(Instrument("BBB"), Instrument("AAA")),
+        history_start=Session(date(2026, 3, 2)),
+        period_start=Session(date(2026, 3, 3)),
+        period_end=Session(date(2026, 3, 6)),
+        fill_convention=FillConvention(1, PriceField.OPEN),
+        backend="native",
+        initial_capital=InitialCapital(Decimal("1000000"), "USD"),
+        strategies=(
+            StrategyEntry(
+                id="scripted",
+                component="tests.components.scripted:ScriptedStrategy",
+                refit_schedule=RefitSchedule.NEVER,
+                params={"schedule": ({"session": date(2026, 3, 3), "weight": 0.5},)},
+            ),
+        ),
+        portfolio_construction=ComponentConfig(
+            "windtunnel.components.portfolio_construction.equal_size:EqualSize",
+            {"gross_notional": "100000"},
+        ),
+        risk_manager=ComponentConfig(
+            "windtunnel.components.risk_manager.pass_through:PassThrough", {}
+        ),
+    )
+    return replace(config, **changes) if changes else config
+
+
+class TestPriceFromFloat:
+    def test_uses_the_exact_decimal_of_the_float(self) -> None:
+        # 2.5e-06 is stored as 2.50000000000000010...e-06, above the tie, so it rounds
+        # up; rounding its shortest repr "2.5e-06" half-even would give 0.000002.
+        assert price_from_float(2.5e-06) == Decimal("0.000003")
+        assert price_from_float(10.0) == Decimal("10.000000")
+        assert price_from_float(10.0).as_tuple().exponent == -6
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        # k/128 is exact in binary and has a 5 in the 7th decimal place: an exact tie.
+        [(1 / 128, "0.007812"), (3 / 128, "0.023438"), (-3 / 128, "-0.023438")],
+    )
+    def test_exact_ties_round_half_even(self, value: float, expected: str) -> None:
+        assert price_from_float(value) == Decimal(expected)
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+    def test_non_finite_is_an_error(self, value: float) -> None:
+        with pytest.raises(ValueError, match="finite"):
+            price_from_float(value)
+
+
+class TestCanonicalForm:
+    def test_shape_sorted_compact_utf8(self) -> None:
+        raw = canonical_run_config(make_config())
+        decoded = json.loads(raw)
+        assert raw == json.dumps(decoded, sort_keys=True, separators=(",", ":")).encode()
+        assert decoded["instruments"] == ["AAA", "BBB"]
+        assert decoded["history_start"] == "2026-03-02"
+        assert decoded["fill_convention"] == {"bar_offset": 1, "price_field": "open"}
+        assert decoded["initial_capital"] == {"amount": "1E+6", "currency": "USD"}
+        assert decoded["strategies"][0]["params"] == {
+            "schedule": [{"session": "2026-03-03", "weight": 0.5}]
+        }
+        assert decoded["config_schema_version"] == 1
+
+    def test_equal_configs_written_differently_have_equal_ids(self) -> None:
+        a = make_config()
+        b = make_config(
+            instruments=(Instrument("AAA"), Instrument("BBB")),
+            initial_capital=InitialCapital(Decimal("1E+6"), "USD"),
+        )
+        assert (
+            hashlib.sha256(canonical_run_config(a)).digest()
+            == hashlib.sha256(canonical_run_config(b)).digest()
+        )
+
+    def test_a_result_affecting_change_changes_the_form(self) -> None:
+        a = make_config()
+        b = make_config(fill_convention=FillConvention(1, PriceField.CLOSE))
+        assert canonical_run_config(a) != canonical_run_config(b)
+
+
+class TestRunConfigValidation:
+    @pytest.mark.parametrize(
+        ("changes", "message"),
+        [
+            ({"config_schema_version": 2}, "config_schema_version"),
+            ({"config_schema_version": True}, "config_schema_version"),
+            ({"snapshot_id": "AB" * 32}, "snapshot_id"),
+            ({"instruments": ()}, "must not be empty"),
+            ({"instruments": (Instrument("AAA"), Instrument("AAA"))}, "duplicate"),
+            ({"instruments": (Instrument(""),)}, "non-empty"),
+            ({"period_start": Session(date(2026, 3, 1))}, "history_start <= period_start"),
+            ({"period_end": Session(date(2026, 3, 2))}, "period_start <= period_end"),
+            ({"history_start": datetime(2026, 3, 2)}, "datetime.date"),  # noqa: DTZ001  # a naive datetime is the case under test
+            ({"backend": ""}, "backend"),
+            ({"strategies": ()}, "exactly one strategy"),
+        ],
+    )
+    def test_invalid_fields_are_rejected(self, changes: dict[str, Any], message: str) -> None:
+        with pytest.raises(RunConfigError, match=message):
+            make_config(**changes)
+
+    def test_instruments_are_stored_sorted(self) -> None:
+        assert make_config().instruments == ("AAA", "BBB")
+
+    @pytest.mark.parametrize(
+        ("amount", "currency", "message"),
+        [
+            (Decimal("100.005"), "USD", "more than 2 decimal places"),
+            (Decimal("NaN"), "USD", "finite"),
+            (Decimal("100"), "EUR", "USD"),
+        ],
+    )
+    def test_initial_capital(self, amount: Decimal, currency: str, message: str) -> None:
+        with pytest.raises(RunConfigError, match=message):
+            InitialCapital(amount, currency)
+
+    def test_unknown_refit_schedule(self) -> None:
+        with pytest.raises(RunConfigError, match="refit_schedule"):
+            StrategyEntry("s", "a.b:C", "weekly", {})  # type: ignore[arg-type]  # invalid on purpose
+
+    def test_component_import_path(self) -> None:
+        with pytest.raises(RunConfigError, match="import path"):
+            ComponentConfig("a.b.C", {})
+
+    def test_params_are_frozen_and_non_finite_floats_rejected(self) -> None:
+        config = ComponentConfig("a.b:C", {"xs": (1, 2), "inner": {"k": "v"}})
+        assert config.params["xs"] == (1, 2)
+        with pytest.raises(TypeError):
+            config.params["new"] = 1  # type: ignore[index]  # immutability under test
+        with pytest.raises(RunConfigError, match="finite"):
+            ComponentConfig("a.b:C", {"x": float("nan")})
+
+
+class TestFillConvention:
+    @pytest.mark.parametrize(("offset", "field"), [(0, "close"), (1, "open"), (1, "close")])
+    def test_supported(self, offset: int, field: str) -> None:
+        assert FillConvention(offset, PriceField(field)).bar_offset == offset
+
+    @pytest.mark.parametrize(("offset", "field"), [(0, "open"), (2, "close"), (True, "open")])
+    def test_invalid(self, offset: int, field: str) -> None:
+        with pytest.raises(ValueError, match=r"before the decision|bar_offset"):
+            FillConvention(offset, PriceField(field))

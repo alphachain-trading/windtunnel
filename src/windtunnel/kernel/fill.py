@@ -26,3 +26,13 @@ class Fill:
     quantity: int
     reference_price: Decimal
     fill_price: Decimal
+
+    def __post_init__(self) -> None:
+        if isinstance(self.quantity, bool) or not isinstance(self.quantity, int):
+            raise ValueError(f"fill quantity must be an int, got {self.quantity!r}")
+        if self.quantity == 0:
+            raise ValueError("fill quantity must not be zero")
+        for name in ("reference_price", "fill_price"):
+            value = getattr(self, name)
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise ValueError(f"fill {name} must be a finite Decimal, got {value!r}")
