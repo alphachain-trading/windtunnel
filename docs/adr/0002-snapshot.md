@@ -18,6 +18,13 @@ Amended: 2026-11-16 ([#72](https://github.com/alphachain-trading/windtunnel/issu
 paragraph "Time representation"; `available_at` and the calendar's open and close are stored
 as `timestamp[ns, UTC]`; the manifest gets `calendar_timezone`.
 
+Amended: 2026-11-16 ([#52](https://github.com/alphachain-trading/windtunnel/issues/52)): the
+instrument identifier is opaque; `manifest.json` is stored in its canonical form, so the
+snapshot ID is the SHA-256 of the file's bytes; the manifest gets `creation_nonce`; "every
+requested instrument present" is defined; new paragraph "Reading"; the writer's guard list
+adds calendar sessions unique, key columns non-null, a valid `calendar_timezone`, the
+requested period covered by the calendar, and nothing beyond the request.
+
 ## Context
 
 Every run is bound to a frozen market-data snapshot, and no live data enters a run or a
@@ -51,15 +58,16 @@ every importer. Terms are used as defined in [GLOSSARY.md](../../GLOSSARY.md).
 one source and one exchange, with that exchange's trading calendar frozen inside. It
 holds no groups, universes or other strategy configuration; those belong to the run
 config. Snapshots are meant to be supersets (many instruments, long periods) shared
-by many runs and strategies, not one snapshot per run. In Stage 1 an instrument is
-identified by its ticker symbol.
+by many runs and strategies, not one snapshot per run. The instrument identifier is
+opaque: no code assumes ticker semantics, and there is no separate symbol field. In
+Stage 1 its value is the ticker symbol.
 
 **Format and layout.** We will store each snapshot as one directory of long-format
 Parquet tables plus a manifest:
 
 | File | Content |
 |---|---|
-| `manifest.json` | file hashes, snapshot request, `source`, `price_basis`, `snapshot_schema_version`, `calendar_timezone`, importer and library versions, creation time |
+| `manifest.json` | file hashes, snapshot request, `source`, `price_basis`, `snapshot_schema_version`, `calendar_timezone`, importer and library versions, creation metadata: creation time and `creation_nonce` (a random UUID4) |
 | `bars` | instrument, session (`date32`), available_at (`timestamp[ns, UTC]`), open, high, low, close, volume (in the price basis) |
 | `dividends` | instrument, ex_session (`date32`), available_at (`timestamp[ns, UTC]`), cash_per_share (in the price basis) |
 | `splits` | instrument, ex_session (`date32`), available_at (`timestamp[ns, UTC]`), ratio |
@@ -100,8 +108,13 @@ instrument's bars, dividends and splits from one source response and records its
 time as `fetched_at`; the snapshot ends before the earliest `fetched_at`.
 
 **Identity.** The snapshot ID is the SHA-256 of the canonical `manifest.json`, which
-lists the SHA-256 of every data file's bytes. Because the manifest includes creation
-metadata, every build gets a new ID, even for identical data. Reuse means referencing an
+lists the SHA-256 of every data file's bytes. The canonical form follows the rules of
+[ADR 0004](0004-run-config-and-provenance.md), Canonical form: JSON with sorted keys, no
+whitespace, UTF-8, floats in their shortest round-trip form, ISO dates and instants, and
+no NaN or infinity. `manifest.json` is written to disk in exactly this form, so the ID is
+the SHA-256 of the file's bytes. Because the manifest includes creation metadata, every
+build gets a new ID, even for identical data; `creation_nonce` makes this hold regardless
+of the clock's resolution. Reuse means referencing an
 existing snapshot ID, not rebuilding and relying on deduplication. The run config
 holds the full snapshot ID and no path; the run result records it.
 
@@ -124,6 +137,11 @@ snapshot reader and writer and Persistence receive explicit paths, so tests pass
 `tmp_path` and never depend on the variable. The data root is never part of the run
 config.
 
+**Reading.** The reader loads a snapshot by ID from a snapshot store into an immutable
+in-memory snapshot: its ID, the typed manifest and one Arrow table per table (`bars`,
+`dividends`, `splits`, `instruments`, `calendar`), in the long format of the files. It
+does not pivot or convert; building the dense data view is the Engine's job.
+
 **Snapshot store.** The snapshot store is the `snapshots/` subdirectory of the data root,
 shared by all runs on the machine. It is not a git repository. The download cache
 (`download_cache/`), holding raw source responses, is separate, mutable and never read by
@@ -140,8 +158,16 @@ being a separate field of the run config.
 **Creation.** A snapshot is built from a snapshot request by the source's importer. Its
 creation is reproducible as a procedure, not in its bytes, because sources revise their
 data. Before writing, the writer checks only structure: unique (instrument, session),
-sessions present in the calendar, `available_at` consistent with the calendar, column
-types, and every requested instrument present.
+sessions present in the calendar, calendar sessions unique, `available_at` consistent with
+the calendar, column types, key columns non-null, `calendar_timezone` a valid IANA time
+zone name, every requested instrument present, the requested period covered by the
+calendar, and nothing beyond the request. An instrument is present when it has a row in
+`instruments` and at least one bar within the requested period. Nothing beyond the request
+means that `bars`, `dividends`, `splits` and `instruments` hold rows only for requested
+instruments, and every session and ex-session lies within the requested period; the
+calendar is exempt, because the period-covered check needs a session at or before the
+period start (e.g. when the period starts on a weekend). The writer refuses on any failed
+check.
 
 **Synthetic snapshots.** Synthetic data is a source (`synthetic`, with generator
 parameters and seed in the snapshot request) and goes through the same writer. Tests
