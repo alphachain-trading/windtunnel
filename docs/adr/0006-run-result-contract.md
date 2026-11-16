@@ -10,6 +10,9 @@ Amended: 2026-11-15 ([#17](https://github.com/alphachain-trading/windtunnel/issu
 the float/Decimal boundary and the rounding of prices, fill prices and cash amounts are
 decided.
 
+Amended: 2026-11-16 ([#53](https://github.com/alphachain-trading/windtunnel/issues/53)):
+the decimal columns have precision 38.
+
 ## Context
 
 [#10](https://github.com/alphachain-trading/windtunnel/issues/10) asks what a run result
@@ -121,9 +124,11 @@ taking the difference; `commission_share` is the sum over the fee lines of an
 allocation's shares. The shares of an order's allocations therefore add up to its fee
 lines exactly.
 
-**Column types.** Money is decimal128 with a fixed scale per column: cash, cost
-amounts, dividend amounts and commission shares at scale 2; prices (`mark_price`,
-`cash_per_share`, `reference_price`, `fill_price`, `price`) at scale 6. Shares
+**Column types.** Money is decimal128 with precision 38 and a fixed scale per column:
+cash, cost amounts, dividend amounts and commission shares at scale 2
+(`decimal128(38, 2)`); prices (`mark_price`, `cash_per_share`, `reference_price`,
+`fill_price`, `price`) at scale 6 (`decimal128(38, 6)`). Persistence checks every
+`Decimal` against its column's scale and precision before writing anything. Shares
 (`quantity`, `target`, `proposed_order`, `end_state`) are `int64`. `weight`, `strength`
 and `factor` are `float64`. `strategy_id` is a string; `intent_id`, `order_id` and
 `fill_id` are `int64` assigned in a deterministic creation order. Enumerations
