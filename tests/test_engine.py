@@ -12,9 +12,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from synthetic_paths import constant, gap
-from synthetic_snapshots import build_snapshot
 
+from tests.synthetic_paths import constant, gap
+from tests.synthetic_snapshots import build_snapshot
 from windtunnel.engine import MarketData, data_view, fill_slot, load_market_data, reference_price
 from windtunnel.kernel import FillConvention, FillSlot, Instrument, PriceField, Session
 from windtunnel.snapshot import Bar, read_snapshot
