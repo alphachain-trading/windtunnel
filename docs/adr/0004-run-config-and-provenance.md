@@ -21,6 +21,9 @@ Amended: 2026-11-15 ([PR #71](https://github.com/alphachain-trading/windtunnel/p
 the run result base directory is the `runs/` subdirectory of the data root, the
 environment variable `WINDTUNNEL_DATA` ([ADR 0002](0002-snapshot.md)).
 
+Amended: 2026-11-16 ([#53](https://github.com/alphachain-trading/windtunnel/issues/53)):
+the strategy does not receive its strategy ID ([ADR 0005](0005-strategy-interface.md)).
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -297,8 +300,9 @@ No result may depend on the iteration order of sets (string hashing varies with
   tolerance. This feeds the open golden-run policy
   ([map #3](https://github.com/alphachain-trading/windtunnel/issues/3)).
 - Constraints: every component interface takes a parameter model that validates and
-  normalizes its parameters with no defaults; a strategy receives its strategy ID from
-  the run config (#9). The run result stores the canonical run config, its ID,
+  normalizes its parameters with no defaults; the framework sets the strategy ID from
+  the run config entry; the strategy does not receive it (ADR 0005; #9). The run result
+  stores the canonical run config, its ID,
   provenance, the run ID, started at, the unreproducible flag and each fee line
   separately; its layout is ADR 0006 (#10). The native backend applies slippage and seeds any randomness from
   its parameters (#16).
