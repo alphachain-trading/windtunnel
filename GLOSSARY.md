@@ -80,6 +80,8 @@ _Avoid_: market impact (a model of it, not the difference itself)
 **Session**:
 One trading day of an instrument's exchange calendar, the time unit of the daily bar.
 A run uses one trading calendar; its sessions are the run's time steps.
+Labelled by the exchange's local trading date; looked up in the snapshot's calendar,
+never computed from a timestamp.
 
 **Decision time**:
 The moment at which the Engine calls the strategy: the end of bar t, after its close
