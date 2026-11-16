@@ -229,6 +229,20 @@ def test_package_only_in_forbidden_lists_needs_its_own_row(tmp_path: Path) -> No
     assert run("check", tmp_path) == 1
 
 
+def test_contracts_outside_the_root_package_are_ignored(tmp_path: Path) -> None:
+    make_project(tmp_path)
+    run("write", tmp_path)
+    expected = (tmp_path / "docs" / "architecture.md").read_text("utf-8")
+    make_project(
+        tmp_path,
+        PYPROJECT
+        + '\n[[tool.importlinter.contracts]]\nname = "test components"\ntype = "forbidden"\n'
+        'source_modules = ["tests.components"]\nforbidden_modules = ["pytest", "tests.*"]\n',
+    )
+    assert run("check", tmp_path) == 0
+    assert (tmp_path / "docs" / "architecture.md").read_text("utf-8") == expected
+
+
 def test_missing_contracts_fail(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     make_project(tmp_path, pyproject='[project]\nname = "x"\n')
     assert run("check", tmp_path) == 1
