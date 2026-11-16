@@ -141,7 +141,8 @@ Two ADR 0008 checklist items are split into halves a and b, each mapped once.
 | #10 (3) Audit trail tables (market) | #59 |
 | #10 (3) Crossed allocations | #61 |
 | #10 (3) Manifest with fingerprint, `run_metadata.json` | #64 |
-| #10 (3) `performance_metrics` v1 | #53 |
+| #10 (3) `performance_metrics` v1: total net PnL from the stored run result | #53 |
+| #10 (3) `performance_metrics` v1 written as an artifact | #65 |
 | #10 (3) `per_intent_pnl` v1 | #65 |
 | #10 (4) Atomic write, no result on failure | #53 |
 | #10 (4) Quarantine on a fingerprint mismatch | #64 |
