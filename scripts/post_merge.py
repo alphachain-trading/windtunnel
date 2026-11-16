@@ -462,7 +462,7 @@ def main(argv: list[str] | None = None) -> int:
     print(report)
     if args.mode == "apply":
         repo = gh("repo", "view", "--json", "name", "-q", ".name").strip()
-        stamp = dt.datetime.now().strftime("%Y-%m-%d_%H-%M")
+        stamp = dt.datetime.now().strftime("%Y-%m-%d_%H-%M")  # noqa: DTZ005  # local wall-clock time in the report file name
         path = Path.home() / "claude-reports" / repo / f"{stamp}-post-merge-{args.pr}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(report, encoding="utf-8")
