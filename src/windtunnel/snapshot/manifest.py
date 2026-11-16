@@ -17,6 +17,7 @@ from types import MappingProxyType
 from typing import Any
 from uuid import UUID
 
+from windtunnel.kernel import Instrument, Session
 from windtunnel.snapshot.request import (
     Bar,
     CalendarParameters,
@@ -166,23 +167,23 @@ def _request_from_json(raw: Any) -> SnapshotRequest:
     calendar = params["calendar"]
     return SnapshotRequest(
         source=raw["source"],
-        instruments=tuple(raw["instruments"]),
-        period_start=date.fromisoformat(raw["period_start"]),
-        period_end=date.fromisoformat(raw["period_end"]),
+        instruments=tuple(Instrument(i) for i in raw["instruments"]),
+        period_start=Session(date.fromisoformat(raw["period_start"])),
+        period_end=Session(date.fromisoformat(raw["period_end"])),
         exchange=raw["exchange"],
         generator=raw["generator"],
         seed=raw["seed"],
         generator_parameters=ExplicitParameters(
             calendar=CalendarParameters(
-                sessions=tuple(date.fromisoformat(s) for s in calendar["sessions"]),
+                sessions=tuple(Session(date.fromisoformat(s)) for s in calendar["sessions"]),
                 open_time=time.fromisoformat(calendar["open_time"]),
                 close_time=time.fromisoformat(calendar["close_time"]),
                 timezone=calendar["timezone"],
             ),
             bars=tuple(
                 Bar(
-                    instrument=b["instrument"],
-                    session=date.fromisoformat(b["session"]),
+                    instrument=Instrument(b["instrument"]),
+                    session=Session(date.fromisoformat(b["session"])),
                     open=b["open"],
                     high=b["high"],
                     low=b["low"],
@@ -193,20 +194,22 @@ def _request_from_json(raw: Any) -> SnapshotRequest:
             ),
             dividends=tuple(
                 Dividend(
-                    instrument=d["instrument"],
-                    ex_session=date.fromisoformat(d["ex_session"]),
+                    instrument=Instrument(d["instrument"]),
+                    ex_session=Session(date.fromisoformat(d["ex_session"])),
                     cash_per_share=d["cash_per_share"],
                 )
                 for d in params["dividends"]
             ),
             splits=tuple(
                 Split(
-                    instrument=s["instrument"],
-                    ex_session=date.fromisoformat(s["ex_session"]),
+                    instrument=Instrument(s["instrument"]),
+                    ex_session=Session(date.fromisoformat(s["ex_session"])),
                     ratio=s["ratio"],
                 )
                 for s in params["splits"]
             ),
-            instrument_attributes=params["instrument_attributes"],
+            instrument_attributes={
+                Instrument(k): v for k, v in params["instrument_attributes"].items()
+            },
         ),
     )

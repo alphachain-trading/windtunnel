@@ -1,7 +1,7 @@
 """Snapshot request and the generator parameters of the synthetic source (ADR 0002).
 
-Instruments are opaque `str` identifiers, sessions are `datetime.date`. The kernel types
-`Instrument` and `Session` replace them in #53.
+Instruments are `Instrument` and sessions `Session` (kernel types, #53). Both are
+validated here, at the entry point, not by a constructor.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from types import MappingProxyType
 
+from windtunnel.kernel import Instrument, Session
 from windtunnel.snapshot.errors import SnapshotRequestError
 
 
@@ -43,8 +44,8 @@ def _finite_float(value: float | None, name: str, *, nullable: bool) -> float | 
 class Bar:
     """One daily bar given literally; a missing field is None, never NaN."""
 
-    instrument: str
-    session: date
+    instrument: Instrument
+    session: Session
     open: float | None
     high: float | None
     low: float | None
@@ -63,8 +64,8 @@ class Bar:
 class Dividend:
     """One cash dividend given literally, in the price basis."""
 
-    instrument: str
-    ex_session: date
+    instrument: Instrument
+    ex_session: Session
     cash_per_share: float
 
     def __post_init__(self) -> None:
@@ -78,8 +79,8 @@ class Dividend:
 class Split:
     """One split given literally."""
 
-    instrument: str
-    ex_session: date
+    instrument: Instrument
+    ex_session: Session
     ratio: float
 
     def __post_init__(self) -> None:
@@ -96,7 +97,7 @@ class CalendarParameters:
     times to UTC instants.
     """
 
-    sessions: tuple[date, ...]
+    sessions: tuple[Session, ...]
     open_time: time
     close_time: time
     timezone: str
@@ -127,13 +128,13 @@ class ExplicitParameters:
     bars: tuple[Bar, ...]
     dividends: tuple[Dividend, ...]
     splits: tuple[Split, ...]
-    instrument_attributes: Mapping[str, Mapping[str, str]]
+    instrument_attributes: Mapping[Instrument, Mapping[str, str]]
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "bars", tuple(self.bars))
         object.__setattr__(self, "dividends", tuple(self.dividends))
         object.__setattr__(self, "splits", tuple(self.splits))
-        attributes: dict[str, Mapping[str, str]] = {}
+        attributes: dict[Instrument, Mapping[str, str]] = {}
         for instrument, attrs in self.instrument_attributes.items():
             _check_instrument(instrument, "instrument_attributes key")
             for key, value in attrs.items():
@@ -155,9 +156,9 @@ class SnapshotRequest:
     """
 
     source: str
-    instruments: tuple[str, ...]
-    period_start: date
-    period_end: date
+    instruments: tuple[Instrument, ...]
+    period_start: Session
+    period_end: Session
     exchange: str
     generator: str
     seed: int
