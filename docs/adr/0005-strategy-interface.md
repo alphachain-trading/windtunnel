@@ -9,6 +9,9 @@ Date: 2026-11-11
 Amended: 2026-11-15 ([#16](https://github.com/alphachain-trading/windtunnel/issues/16)):
 a refit may keep the previous fitted state.
 
+Amended: 2026-11-16 ([#53](https://github.com/alphachain-trading/windtunnel/issues/53)):
+the strategy does not receive its strategy ID.
+
 ## Context
 
 [#9](https://github.com/alphachain-trading/windtunnel/issues/9) asks what a strategy
@@ -50,9 +53,10 @@ expiry) in place. Terms are used as defined in [GLOSSARY.md](../../GLOSSARY.md).
 
 ### Shape of a strategy
 
-A strategy is a stateful object. Run builds a fresh instance per run from its strategy
-ID and its validated parameter model (ADR 0004); parameters have no defaults. It has
-exactly two entry points and no event handlers:
+A strategy is a stateful object. Run builds a fresh instance per run from its validated
+parameter model (ADR 0004); parameters have no defaults. The strategy does not receive
+its strategy ID, so its behaviour cannot depend on it. It has exactly two entry points
+and no event handlers:
 
 ```python
 class Strategy(Protocol):
