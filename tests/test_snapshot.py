@@ -17,8 +17,8 @@ from uuid import UUID
 import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
-from synthetic_paths import constant, gap
 
+from tests.synthetic_paths import constant, gap
 from windtunnel.snapshot import (
     Bar,
     CalendarParameters,
