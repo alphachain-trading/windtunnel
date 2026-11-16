@@ -4,7 +4,10 @@ The single source are the import-linter contracts in `pyproject.toml`, read with
 `tomllib`; no import-linter internals are used. The diagram shows the allowed
 dependencies derived from the contracts, not the actual imports: every `forbidden`
 contract with exactly one source module is one row of the ADR 0008 dependency table,
-and the packages it does not forbid are the ones that source may import.
+and the packages it does not forbid are the ones that source may import. Targets that every
+other package may import are not drawn; they are derived from the contracts and stated
+once in text. Two diagrams are written: the framework packages, and the component kinds
+with the packages they may import.
 
 Modes:
 
@@ -40,8 +43,8 @@ NOTICE = f"""# Architecture
 > Regenerate with `python {SCRIPT} write`; CI runs `python {SCRIPT} check`.
 
 The layers and dependency direction are decided in
-[ADR 0008](adr/0008-architecture.md). An arrow `A --> B` means that `A` may import `B`.
-The diagram shows the dependencies the contracts allow, not the imports that exist.
+[ADR 0008](/docs/adr/0008-architecture.md). An arrow `A --> B` means that `A` may import `B`.
+The diagrams show the dependencies the contracts allow, not the imports that exist.
 Besides the arrows, the contracts forbid backends importing each other and component
 kinds importing each other; the framework never imports a component.
 """
@@ -109,28 +112,70 @@ def allowed_edges(forbidden: dict[str, set[str]]) -> list[tuple[str, str]]:
     return sorted(edges)
 
 
+def universal_targets(forbidden: dict[str, set[str]]) -> list[str]:
+    """Sorted packages that every other package may import (derived, not hard-coded)."""
+    edges = allowed_edges(forbidden)
+    return [
+        node
+        for node in sorted(forbidden)
+        if all((source, node) in edges for source in forbidden if source != node)
+    ]
+
+
 def _id(node: str) -> str:
     return node.replace(".", "_")
 
 
-def render_mermaid(forbidden: dict[str, set[str]]) -> str:
-    """A `flowchart TD` with sorted nodes and edges; no layout tuning."""
-    nodes = sorted(forbidden)
-    framework = [n for n in nodes if not n.startswith(COMPONENTS + ".")]
-    kinds = [n for n in nodes if n.startswith(COMPONENTS + ".")]
-    lines = ["flowchart TD"]
+def _is_kind(node: str) -> bool:
+    return node.startswith(COMPONENTS + ".")
+
+
+def _diagram(nodes: list[str], edges: list[tuple[str, str]]) -> str:
+    """A `flowchart LR` with sorted nodes and edges; component kinds in one subgraph."""
+    framework = [n for n in nodes if not _is_kind(n)]
+    kinds = [n for n in nodes if _is_kind(n)]
+    lines = ["flowchart LR"]
     lines += [f'    {_id(n)}["{n}"]' for n in framework]
     if kinds:
         lines.append(f'    subgraph {COMPONENTS}["{COMPONENTS}"]')
         lines += [f'        {_id(n)}["{n.removeprefix(COMPONENTS + ".")}"]' for n in kinds]
         lines.append("    end")
-    lines += [f"    {_id(a)} --> {_id(b)}" for a, b in allowed_edges(forbidden)]
+    lines += [f"    {_id(a)} --> {_id(b)}" for a, b in edges]
     return "\n".join(lines)
+
+
+def render_framework(forbidden: dict[str, set[str]]) -> str:
+    """Diagram of the framework packages, without edges to universal targets."""
+    skip = set(universal_targets(forbidden))
+    nodes = [n for n in sorted(forbidden) if not _is_kind(n) and n not in skip]
+    edges = [(a, b) for a, b in allowed_edges(forbidden) if a in nodes and b in nodes]
+    return _diagram(nodes, edges)
+
+
+def render_components(forbidden: dict[str, set[str]]) -> str:
+    """Diagram of the component kinds and the packages they may import."""
+    skip = set(universal_targets(forbidden))
+    edges = [(a, b) for a, b in allowed_edges(forbidden) if _is_kind(a) and b not in skip]
+    kinds = [n for n in sorted(forbidden) if _is_kind(n)]
+    targets = sorted({b for _, b in edges})
+    return _diagram(sorted({*kinds, *targets}), edges)
 
 
 def render_document(forbidden: dict[str, set[str]]) -> str:
     """The full content of docs/architecture.md."""
-    return f"{NOTICE}\n```mermaid\n{render_mermaid(forbidden)}\n```\n"
+    universal = universal_targets(forbidden)
+    omitted = ""
+    for target in universal:
+        omitted += (
+            f"Every package may import `{target}`; these edges are omitted from the diagrams.\n"
+        )
+    return (
+        f"{NOTICE}\n{omitted}{'\n' if omitted else ''}"
+        f"## Framework packages\n\n```mermaid\n{render_framework(forbidden)}\n```\n\n"
+        f"## Component kinds\n\n"
+        f"The packages each kind may import, besides the framework-wide targets above.\n\n"
+        f"```mermaid\n{render_components(forbidden)}\n```\n"
+    )
 
 
 def package_problems(contracts: list[dict[str, Any]], actual: set[str]) -> list[str]:

@@ -34,7 +34,6 @@ name = "components.strategy"
 type = "forbidden"
 source_modules = ["windtunnel.components.strategy"]
 forbidden_modules = [
-    "windtunnel.engine",
     "windtunnel.backends",
     "windtunnel.components.slippage",
 ]
@@ -98,21 +97,61 @@ def test_document_opens_with_a_visible_notice(tmp_path: Path) -> None:
         assert needed in head
 
 
-def test_diagram_shows_allowed_dependencies_sorted(tmp_path: Path) -> None:
+def diagrams(root: Path) -> list[str]:
+    """The Mermaid sources of docs/architecture.md, in order."""
+    text = (root / "docs" / "architecture.md").read_text("utf-8")
+    return [part.split("```")[0] for part in text.split("```mermaid")[1:]]
+
+
+def edges_of(diagram: str) -> list[str]:
+    return [line.strip() for line in diagram.splitlines() if " --> " in line]
+
+
+def test_two_left_to_right_diagrams(tmp_path: Path) -> None:
+    make_project(tmp_path)
+    run("write", tmp_path)
+    framework, kinds = diagrams(tmp_path)
+    assert framework.lstrip().startswith("flowchart LR")
+    assert kinds.lstrip().startswith("flowchart LR")
+    assert "subgraph" not in framework
+    assert "subgraph components" in kinds
+
+
+def test_diagrams_show_allowed_dependencies_sorted(tmp_path: Path) -> None:
+    make_project(tmp_path)
+    run("write", tmp_path)
+    framework, kinds = diagrams(tmp_path)
+    assert edges_of(framework) == ["backends --> engine"]
+    assert edges_of(kinds) == ["components_strategy --> engine"]
+    assert 'components_slippage["slippage"]' in kinds
+    assert 'engine["engine"]' in kinds
+
+
+def test_universal_target_is_omitted_and_stated_once(tmp_path: Path) -> None:
     make_project(tmp_path)
     run("write", tmp_path)
     text = (tmp_path / "docs" / "architecture.md").read_text("utf-8")
-    diagram = text.split("```mermaid")[1]
-    edges = [line.strip() for line in diagram.splitlines() if " --> " in line]
-    assert edges == sorted(edges)
-    assert edges == [
-        "backends --> engine",
-        "backends --> kernel",
-        "components_slippage --> kernel",
-        "components_strategy --> kernel",
-        "engine --> kernel",
-    ]
-    assert "subgraph components" in text
+    assert text.count("Every package may import `kernel`") == 1
+    assert text.index("Every package may import") < text.index("```mermaid")
+    for diagram in diagrams(tmp_path):
+        assert "kernel" not in diagram
+
+
+def test_universal_targets_are_derived_from_the_contracts(tmp_path: Path) -> None:
+    """kernel is drawn again once one package may not import it."""
+    changed = PYPROJECT.replace(
+        'forbidden_modules = ["windtunnel.backends", "windtunnel.components"]\n\n'
+        '[[tool.importlinter.contracts]]\nname = "backends"',
+        'forbidden_modules = ["windtunnel.backends", "windtunnel.components",'
+        ' "windtunnel.kernel"]\n\n[[tool.importlinter.contracts]]\nname = "backends"',
+    )
+    assert changed != PYPROJECT
+    make_project(tmp_path, changed)
+    run("write", tmp_path)
+    text = (tmp_path / "docs" / "architecture.md").read_text("utf-8")
+    assert "Every package may import" not in text
+    framework, _ = diagrams(tmp_path)
+    assert "backends --> kernel" in edges_of(framework)
 
 
 def test_output_is_deterministic(tmp_path: Path) -> None:
