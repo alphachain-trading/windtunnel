@@ -3,6 +3,6 @@
 See docs/adr/0008-architecture.md
 """
 
-from windtunnel.run.run import CompletedRun, run
+from windtunnel.run.run import CompletedRun, RunError, run
 
-__all__ = ["CompletedRun", "run"]
+__all__ = ["CompletedRun", "RunError", "run"]
