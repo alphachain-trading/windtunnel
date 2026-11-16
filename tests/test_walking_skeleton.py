@@ -1,8 +1,9 @@
 """Acceptance tests of the walking skeleton through Run (#53; ADR 0007).
 
 Constant-price and moving-price synthetic snapshots, fill convention (1, open),
-EqualSize, PassThrough, the Scripted strategy, zero costs, refit schedule `never`. All
-values are invented.
+EqualSize, PassThrough, the Scripted strategy, zero costs, refit schedule `never`; the
+misbehaving test components drive the decision pipeline's guards. All values are
+invented.
 """
 
 from __future__ import annotations
@@ -298,3 +299,76 @@ def test_the_data_root_comes_from_the_environment(
     monkeypatch.delenv("WINDTUNNEL_DATA")
     with pytest.raises(RunError, match="WINDTUNNEL_DATA"):
         run(make_config(snapshot_id, LONG_AND_SHORT))
+
+
+MISBEHAVING = "tests.components.misbehaving"
+EQUAL_SIZE = ComponentConfig(
+    "windtunnel.components.portfolio_construction.equal_size:EqualSize",
+    {"gross_notional": "1000"},
+)
+PASS_THROUGH = ComponentConfig("windtunnel.components.risk_manager.pass_through:PassThrough", {})
+
+
+def two_leg_intent(intent_id: str) -> Any:
+    return {
+        "intent_id": intent_id,
+        "lifecycle": "open",
+        "legs": (
+            {"instrument": "AAA", "weight": 1.0},
+            {"instrument": "BBB", "weight": -1.0},
+        ),
+        "strength": 1.0,
+        "strategy_reference": "",
+    }
+
+
+PAIR: tuple[Any, ...] = ({"session": S1, "intents": (two_leg_intent("pair"),)},)
+
+
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        ("wrong_keys", "Portfolio construction returned keys"),
+        ("missing_leg", "does not cover exactly its legs"),
+        ("extra_leg", "does not cover exactly its legs"),
+        ("rejected_unsizable", "rejected as unsizable"),
+    ],
+)
+def test_a_misbehaving_portfolio_construction_fails_the_run(
+    data_root: Path, snapshot_id: str, fault: str, message: str
+) -> None:
+    portfolio_construction = ComponentConfig(
+        f"{MISBEHAVING}:MisbehavingPortfolioConstruction", {"fault": fault}
+    )
+    config = make_config(
+        snapshot_id,
+        PAIR,
+        portfolio_construction=portfolio_construction,
+        risk_manager=PASS_THROUGH,
+    )
+    with pytest.raises(RuntimeError, match=message):
+        run(config, data_root=data_root)
+    assert visible_entries(data_root / "runs") == []
+
+
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        ("wrong_keys", "Risk manager returned fates"),
+        ("scaled", "Scaled.*scaling and veto are #59"),
+        ("vetoed", "Vetoed.*scaling and veto are #59"),
+    ],
+)
+def test_a_misbehaving_risk_manager_fails_the_run(
+    data_root: Path, snapshot_id: str, fault: str, message: str
+) -> None:
+    risk_manager = ComponentConfig(f"{MISBEHAVING}:MisbehavingRiskManager", {"fault": fault})
+    config = make_config(
+        snapshot_id,
+        PAIR,
+        portfolio_construction=EQUAL_SIZE,
+        risk_manager=risk_manager,
+    )
+    with pytest.raises(RuntimeError, match=message):
+        run(config, data_root=data_root)
+    assert visible_entries(data_root / "runs") == []
