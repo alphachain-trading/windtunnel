@@ -57,9 +57,13 @@ issue → branch → commits → PR → merge.
 Before opening a PR run, from the project root:
 
 ```
+set -o pipefail
 ruff check . && ruff format --check . && mypy . && python -m pytest -q \
   && lint-imports && python scripts/architecture_graph.py check
 ```
+
+`set -o pipefail` keeps a failing step failing when the gate's output is piped (e.g.
+into `tail`); without it a pipe returns only the last command's status.
 
 `pre-commit` (ruff) runs on commit. Tests are never weakened or skipped to get green.
 
