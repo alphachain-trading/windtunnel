@@ -35,6 +35,12 @@ _Avoid_: wrapper, bridge
 One tradable security, such as a stock.
 _Avoid_: asset
 
+**Universe**:
+The instruments a run may trade: the run config's `instruments`, fixed for the run. The
+strategy receives it with every decision and selects from it; the framework has no
+universe-selection model. Industry term: (investment) universe.
+_Avoid_: watchlist, instrument list
+
 **Fill**:
 One execution of an order for one instrument, with quantity, price and time. The
 atomic event that changes a Position.
@@ -233,12 +239,23 @@ A required positive scalar of an intent, with no upper bound, interpreted only b
 Portfolio construction. Direction lives in the leg weights, never in the strength.
 _Avoid_: conviction, confidence, magnitude
 
+**Lifecycle**:
+The kind of a strategy's record about an intent: `open` starts the intent, `update`
+restates its full target, `close` ends it.
+_Avoid_: action, operation, record type
+
 **Intent book**:
 The read-only view of a strategy's own intents that the framework maintains from
 allocation outcomes: per intent its status and target, per leg the filled quantity,
 average entry price, realized PnL and commission, and the intent's PnL. No net
 positions, cash or other strategies.
 _Avoid_: portfolio, position book
+
+**Fate**:
+The outcome of one `open`, `update` or `close` record in the decision pipeline: passed,
+scaled (factor and reason), vetoed (reason) or rejected as unsizable (reason). Recorded
+in the audit trail and reported to the strategy in its feedback.
+_Avoid_: disposition, verdict, result
 
 **Feedback**:
 The events a strategy receives at its next decision time: the fate of each `open`,
