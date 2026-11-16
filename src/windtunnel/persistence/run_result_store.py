@@ -1,41 +1,271 @@
 """Writing and reading run results (ADR 0006, Layout and writing).
 
 Stage 1 subset (#53): `manifest.json` (result schema version, run ID, run config ID,
-snapshot ID), `run_config.json` and `tables/*.parquet`; the fingerprint and the other
-JSON files are #64.
+snapshot ID), `run_config.json` and `tables/*.parquet`; the fingerprint, the repeat-run
+check and the other JSON files are #64.
+
+Persistence never rounds: every `Decimal` is checked against its column's scale and
+precision before anything is written, and an off-scale value writes nothing.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
-from typing import Final
+from typing import Any, Final, cast
 
-from windtunnel.kernel import ResultTables, RunConfig, RunResult
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from windtunnel.kernel import (
+    FillRow,
+    Instrument,
+    JsonValue,
+    LedgerCashRow,
+    LedgerPositionRow,
+    OrderRow,
+    OrderStatus,
+    PriceField,
+    ResultTables,
+    RunResult,
+    Session,
+    canonical_run_config,
+)
 
 RESULT_SCHEMA_VERSION: Final = 1
+MANIFEST_FILE: Final = "manifest.json"
+RUN_CONFIG_FILE: Final = "run_config.json"
+TABLES_DIR: Final = "tables"
+
+_PRECISION: Final = 38
+_CASH: Final[pa.DataType] = pa.decimal128(_PRECISION, 2)
+_PRICE: Final[pa.DataType] = pa.decimal128(_PRECISION, 6)
+
+
+def _schema(fields: list[tuple[str, pa.DataType]]) -> pa.Schema:
+    return pa.schema(fields)
+
+
+# Result schema version 1, Stage 1 tables (ADR 0006, Result tables; amended precision).
+SCHEMAS: Final = {
+    "ledger_cash": _schema([("session", pa.date32()), ("cash", _CASH)]),
+    "ledger_positions": _schema(
+        [
+            ("session", pa.date32()),
+            ("instrument", pa.string()),
+            ("quantity", pa.int64()),
+            ("mark_price", _PRICE),
+            ("mark_stale", pa.bool_()),
+        ]
+    ),
+    "orders": _schema(
+        [
+            ("order_id", pa.int64()),
+            ("decision_session", pa.date32()),
+            ("instrument", pa.string()),
+            ("quantity", pa.int64()),
+            ("fill_session", pa.date32()),
+            ("price_field", pa.string()),
+            ("status", pa.string()),
+            ("expiry_reason", pa.string()),
+        ]
+    ),
+    "fills": _schema(
+        [
+            ("fill_id", pa.int64()),
+            ("order_id", pa.int64()),
+            ("session", pa.date32()),
+            ("instrument", pa.string()),
+            ("quantity", pa.int64()),
+            ("reference_price", _PRICE),
+            ("fill_price", _PRICE),
+        ]
+    ),
+}
+
+
+class PersistenceError(RuntimeError):
+    """A run result cannot be written or read; nothing is left under the base."""
+
+
+class OffScaleDecimalError(PersistenceError):
+    """A `Decimal` is not exactly representable in its decimal column."""
+
+
+class RunResultExistsError(PersistenceError):
+    """`<base>/<run ID>/` already exists; the repeat-run check is #64."""
 
 
 @dataclass(frozen=True, slots=True)
 class StoredRunResult:
-    """A run result as loaded back from its directory."""
+    """A run result as loaded back from its directory.
+
+    `run_config` is the canonical run config exactly as stored in `run_config.json`;
+    component parameters do not round-trip to a typed `RunConfig` (dates are ISO
+    strings there), so it stays JSON.
+    """
 
     result_schema_version: int
     run_id: str
     run_config_id: str
     snapshot_id: str
-    run_config: RunConfig
+    run_config: Mapping[str, JsonValue]
     tables: ResultTables
+
+
+def _check_decimal(value: Decimal, scale: int, where: str) -> None:
+    """Exactly representable as decimal128(38, scale); never relies on the context."""
+    _sign, digits, exponent = value.as_tuple()
+    if not isinstance(exponent, int):
+        raise OffScaleDecimalError(f"{where}: {value} is not finite")
+    significant = list(digits)
+    while exponent < -scale and significant and significant[-1] == 0:
+        significant.pop()
+        exponent += 1
+    if exponent < -scale:
+        raise OffScaleDecimalError(f"{where}: {value} is not representable at scale {scale}")
+    if len(significant) + exponent + scale > _PRECISION and any(significant):
+        raise OffScaleDecimalError(f"{where}: {value} exceeds precision {_PRECISION}")
+
+
+def _columns(table: str, rows: Sequence[object]) -> dict[str, list[Any]]:
+    schema = SCHEMAS[table]
+    columns: dict[str, list[Any]] = {name: [] for name in schema.names}
+    for index, row in enumerate(rows):
+        for field in schema:
+            value = getattr(row, field.name)
+            if isinstance(field.type, pa.Decimal128Type) and value is not None:
+                _check_decimal(value, field.type.scale, f"{table}[{index}].{field.name}")
+            columns[field.name].append(str(value) if isinstance(value, str) else value)
+    return columns
+
+
+def _arrow_tables(tables: ResultTables) -> dict[str, pa.Table]:
+    rows: dict[str, Sequence[object]] = {
+        "ledger_cash": tables.ledger_cash,
+        "ledger_positions": tables.ledger_positions,
+        "orders": tables.orders,
+        "fills": tables.fills,
+    }
+    # Check every table before building any, so an off-scale value writes nothing.
+    columns = {name: _columns(name, table_rows) for name, table_rows in rows.items()}
+    return {
+        name: pa.Table.from_pydict(table_columns, schema=SCHEMAS[name])
+        for name, table_columns in columns.items()
+    }
+
+
+def _canonical_json(value: JsonValue) -> bytes:
+    return json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    ).encode("utf-8")
 
 
 def write_run_result(base: Path, result: RunResult) -> Path:
     """Write atomically to `<base>/<run ID>/` and return that directory.
 
-    An off-scale `Decimal` is an error and nothing is written.
+    Writes to `<base>/.tmp-<run ID>-<pid>/`, the manifest last, then renames. An
+    off-scale `Decimal` is an error and nothing is written; an existing run directory
+    fails (`RunResultExistsError`).
     """
-    raise NotImplementedError("#53: implemented in the Persistence commit")
+    arrow_tables = _arrow_tables(result.tables)
+    manifest: JsonValue = {
+        "result_schema_version": RESULT_SCHEMA_VERSION,
+        "run_id": result.run_id,
+        "run_config_id": result.run_config_id,
+        "snapshot_id": result.run_config.snapshot_id,
+    }
+    final = base / result.run_id
+    if final.exists():
+        raise RunResultExistsError(f"run result {final} already exists; repeat runs are #64")
+    base.mkdir(parents=True, exist_ok=True)
+    temporary = base / f".tmp-{result.run_id}-{os.getpid()}"
+    temporary.mkdir()
+    try:
+        (temporary / TABLES_DIR).mkdir()
+        for name, table in arrow_tables.items():
+            pq.write_table(table, temporary / TABLES_DIR / f"{name}.parquet")
+        (temporary / RUN_CONFIG_FILE).write_bytes(canonical_run_config(result.run_config))
+        (temporary / MANIFEST_FILE).write_bytes(_canonical_json(manifest))
+        try:
+            temporary.rename(final)
+        except OSError as error:
+            # Backstop for two processes racing on one run ID (decision 7 on #53).
+            raise RunResultExistsError(f"cannot rename to {final}: {error}") from error
+    except BaseException:
+        shutil.rmtree(temporary, ignore_errors=True)
+        raise
+    return final
+
+
+def _session(value: object) -> Session:
+    return Session(cast(date, value))
+
+
+def _optional_session(value: object) -> Session | None:
+    return None if value is None else _session(value)
+
+
+_ROW_READERS: Final[dict[str, Callable[[dict[str, Any]], object]]] = {
+    "ledger_cash": lambda r: LedgerCashRow(session=_session(r["session"]), cash=r["cash"]),
+    "ledger_positions": lambda r: LedgerPositionRow(
+        session=_session(r["session"]),
+        instrument=Instrument(r["instrument"]),
+        quantity=r["quantity"],
+        mark_price=r["mark_price"],
+        mark_stale=r["mark_stale"],
+    ),
+    "orders": lambda r: OrderRow(
+        order_id=r["order_id"],
+        decision_session=_session(r["decision_session"]),
+        instrument=Instrument(r["instrument"]),
+        quantity=r["quantity"],
+        fill_session=_optional_session(r["fill_session"]),
+        price_field=PriceField(r["price_field"]),
+        status=OrderStatus(r["status"]),
+        expiry_reason=r["expiry_reason"],
+    ),
+    "fills": lambda r: FillRow(
+        fill_id=r["fill_id"],
+        order_id=r["order_id"],
+        session=_session(r["session"]),
+        instrument=Instrument(r["instrument"]),
+        quantity=r["quantity"],
+        reference_price=r["reference_price"],
+        fill_price=r["fill_price"],
+    ),
+}
+
+
+def _read_rows(run_dir: Path, name: str) -> tuple[Any, ...]:
+    table = pq.read_table(run_dir / TABLES_DIR / f"{name}.parquet", schema=SCHEMAS[name])
+    return tuple(_ROW_READERS[name](row) for row in table.to_pylist())
 
 
 def read_run_result(run_dir: Path) -> StoredRunResult:
     """Load a stored run result; any other result schema version is rejected."""
-    raise NotImplementedError("#53: implemented in the Persistence commit")
+    manifest = json.loads((run_dir / MANIFEST_FILE).read_bytes())
+    version = manifest["result_schema_version"]
+    if version != RESULT_SCHEMA_VERSION:
+        raise PersistenceError(
+            f"{run_dir}: result_schema_version {version!r}; only {RESULT_SCHEMA_VERSION} is read"
+        )
+    return StoredRunResult(
+        result_schema_version=version,
+        run_id=manifest["run_id"],
+        run_config_id=manifest["run_config_id"],
+        snapshot_id=manifest["snapshot_id"],
+        run_config=json.loads((run_dir / RUN_CONFIG_FILE).read_bytes()),
+        tables=ResultTables(
+            ledger_cash=_read_rows(run_dir, "ledger_cash"),
+            ledger_positions=_read_rows(run_dir, "ledger_positions"),
+            orders=_read_rows(run_dir, "orders"),
+            fills=_read_rows(run_dir, "fills"),
+        ),
+    )
