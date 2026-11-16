@@ -1,7 +1,8 @@
 """Acceptance tests of the walking skeleton through Run (#53; ADR 0007).
 
-Constant-price synthetic snapshot, fill convention (1, open), EqualSize, PassThrough,
-the Scripted strategy, zero costs, refit schedule `never`. All values are invented.
+Constant-price and moving-price synthetic snapshots, fill convention (1, open),
+EqualSize, PassThrough, the Scripted strategy, zero costs, refit schedule `never`. All
+values are invented.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from windtunnel.kernel import (
 )
 from windtunnel.persistence import read_run_result
 from windtunnel.run import RunError, run
+from windtunnel.snapshot import Bar
 
 AAA, BBB = Instrument("AAA"), Instrument("BBB")
 # Monday to Friday; S0 is history only.
@@ -101,6 +103,43 @@ def snapshot_id(data_root: Path) -> str:
     return build_snapshot(data_root / "snapshots", SESSIONS, bars)
 
 
+# Moving prices, (open, close) per session; open != close and every close differs from
+# the previous one, so a fill at the wrong price field, a mark with the previous
+# session's close or a sign error in valuation changes the result.
+MOVING: dict[str, tuple[tuple[str, str], ...]] = {
+    "AAA": (
+        ("9.00", "9.50"),  # S0
+        ("9.80", "10.00"),  # S1
+        ("10.20", "10.50"),  # S2
+        ("10.40", "11.00"),  # S3
+        ("11.10", "10.80"),  # S4
+    ),
+    "BBB": (
+        ("21.00", "20.50"),  # S0
+        ("20.20", "20.00"),  # S1
+        ("19.80", "19.50"),  # S2
+        ("19.60", "19.00"),  # S3
+        ("18.90", "19.20"),  # S4
+    ),
+}
+
+
+def moving_bars() -> tuple[Bar, ...]:
+    return tuple(
+        Bar(
+            instrument=Instrument(instrument),
+            session=session,
+            open=float(o),
+            high=max(float(o), float(c)),
+            low=min(float(o), float(c)),
+            close=float(c),
+            volume=1000.0,
+        )
+        for instrument, path in MOVING.items()
+        for session, (o, c) in zip(SESSIONS, path, strict=True)
+    )
+
+
 def visible_entries(directory: Path) -> list[str]:
     if not directory.exists():
         return []
@@ -138,6 +177,46 @@ def test_constant_prices_long_and_short_match_the_hand_derived_tables(
     )
     # 100000 + (100 * 10 - 50 * 20) - 100000.
     assert completed.performance_metrics.total_net_pnl == Decimal(0)
+
+
+def test_moving_prices_long_and_short_match_the_hand_derived_tables(data_root: Path) -> None:
+    snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, moving_bars())
+    completed = run(make_config(snapshot_id, LONG_AND_SHORT), data_root=data_root)
+
+    tables = read_run_result(completed.run_dir).tables
+    # EqualSize, N = 1000, at the close of the decision session S1:
+    # AAA 1000 * 1/1 / 10.00 = 100 long; BBB 1000 * -1/1 / 20.00 = -50.
+    assert tables.orders == (
+        OrderRow(1, S1, AAA, 100, S2, PriceField.OPEN, OrderStatus.FILLED, None),
+        OrderRow(2, S1, BBB, -50, S2, PriceField.OPEN, OrderStatus.FILLED, None),
+    )
+    # (1, open): filled at the open of S2, AAA 10.20 and BBB 19.80, not at a close.
+    # Zero costs: the fill price equals the reference price.
+    assert tables.fills == (
+        FillRow(1, 1, S2, AAA, 100, Decimal("10.200000"), Decimal("10.200000")),
+        FillRow(2, 2, S2, BBB, -50, Decimal("19.800000"), Decimal("19.800000")),
+    )
+    # S1: no fill yet, 100000.00. S2: 100000.00 - 100 * 10.20 + 50 * 19.80
+    # = 100000.00 - 1020.00 + 990.00 = 99970.00; no fills after S2.
+    assert tables.ledger_cash == (
+        LedgerCashRow(S1, Decimal("100000.00")),
+        LedgerCashRow(S2, Decimal("99970.00")),
+        LedgerCashRow(S3, Decimal("99970.00")),
+        LedgerCashRow(S4, Decimal("99970.00")),
+    )
+    # Positions from S2 on, each marked at that session's own close.
+    assert tables.ledger_positions == (
+        LedgerPositionRow(S2, AAA, 100, Decimal("10.500000"), False),
+        LedgerPositionRow(S2, BBB, -50, Decimal("19.500000"), False),
+        LedgerPositionRow(S3, AAA, 100, Decimal("11.000000"), False),
+        LedgerPositionRow(S3, BBB, -50, Decimal("19.000000"), False),
+        LedgerPositionRow(S4, AAA, 100, Decimal("10.800000"), False),
+        LedgerPositionRow(S4, BBB, -50, Decimal("19.200000"), False),
+    )
+    # Last session S4: 99970.00 + 100 * 10.80 - 50 * 19.20 - 100000.00
+    # = 99970.00 + 1080.00 - 960.00 - 100000.00 = 90.00.
+    # Per leg: AAA long (10.80 - 10.20) * 100 = 60; BBB short (19.80 - 19.20) * 50 = 30.
+    assert completed.performance_metrics.total_net_pnl == Decimal("90.00")
 
 
 def test_a_run_failing_after_the_first_step_leaves_nothing(
