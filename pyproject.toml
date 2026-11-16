@@ -29,7 +29,7 @@ python_version = "3.12"
 strict = true
 
 [tool.importlinter]
-root_packages = ["windtunnel"]
+root_packages = ["windtunnel", "tests"]
 include_external_packages = true
 
 # The contracts below are the single source of docs/architecture.md
@@ -458,3 +458,13 @@ allow_indirect_imports = true
 name = "backends are independent of each other"
 type = "independence"
 modules = ["windtunnel.backends.*"]
+
+# ADR 0007, Test components: tests.components has no runtime dependency on pytest and
+# none on test cases or fixtures in tests/. tests/test_import_contracts.py shows that
+# this contract fails on a forbidden import.
+[[tool.importlinter.contracts]]
+name = "test components import neither pytest nor the rest of tests"
+type = "forbidden"
+source_modules = ["tests.components"]
+forbidden_modules = ["pytest", "tests.*"]
+allow_indirect_imports = true
