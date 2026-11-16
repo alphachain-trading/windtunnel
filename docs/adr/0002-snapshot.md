@@ -14,6 +14,10 @@ Amended: 2026-11-15 ([PR #71](https://github.com/alphachain-trading/windtunnel/p
 fixed subdirectories of one runtime data root, the environment variable
 `WINDTUNNEL_DATA`.
 
+Amended: 2026-11-16 ([#72](https://github.com/alphachain-trading/windtunnel/issues/72)): new
+paragraph "Time representation"; `available_at` and the calendar's open and close are stored
+as `timestamp[ns, UTC]`; the manifest gets `calendar_timezone`.
+
 ## Context
 
 Every run is bound to a frozen market-data snapshot, and no live data enters a run or a
@@ -55,12 +59,12 @@ Parquet tables plus a manifest:
 
 | File | Content |
 |---|---|
-| `manifest.json` | file hashes, snapshot request, `source`, `price_basis`, `snapshot_schema_version`, importer and library versions, creation time |
-| `bars` | instrument, session, available_at, open, high, low, close, volume (in the price basis) |
-| `dividends` | instrument, ex_session, available_at, cash_per_share (in the price basis) |
-| `splits` | instrument, ex_session, available_at, ratio |
+| `manifest.json` | file hashes, snapshot request, `source`, `price_basis`, `snapshot_schema_version`, `calendar_timezone`, importer and library versions, creation time |
+| `bars` | instrument, session (`date32`), available_at (`timestamp[ns, UTC]`), open, high, low, close, volume (in the price basis) |
+| `dividends` | instrument, ex_session (`date32`), available_at (`timestamp[ns, UTC]`), cash_per_share (in the price basis) |
+| `splits` | instrument, ex_session (`date32`), available_at (`timestamp[ns, UTC]`), ratio |
 | `instruments` | instrument, fetched_at and per-instrument attributes |
-| `calendar` | sessions with open and close times |
+| `calendar` | sessions (`date32`) with open and close times (`timestamp[ns, UTC]`) |
 
 The format is source-neutral; each source has its own importer that maps to it.
 
@@ -69,6 +73,18 @@ The format is source-neutral; each source has its own importer that maps to it.
 `available_at`, never on `session`. A dividend or split is available at its
 ex-session's open, because the source gives no declaration date. A session's bar is
 never written while that session is still open.
+
+**Time representation.** Every point in time (`available_at`, calendar open and close,
+decision time, fills, creation times) is a timezone-aware UTC instant. Ordering, causality
+and simultaneity are decided on UTC instants only, never on local times. A session is a
+label of its calendar: a `date`, the exchange's local trading date. It is looked up in the
+snapshot's calendar, never computed from a timestamp; neither the UTC nor the local date of
+an instant is its session. Local time zones appear only at two edges: the importer
+(exchange time to UTC) and presentation (UTC to a display time zone). The display time zone
+is a presentation setting and never part of a run config, a run result or an ID. In
+storage, `available_at` and the calendar's open and close are Parquet `timestamp[ns, UTC]`,
+and the manifest holds `calendar_timezone`, the exchange's IANA time zone name (e.g.
+`America/New_York`).
 
 **Missing values.** A session without a bar for an instrument (halt, not yet listed,
 delisted) has no row; a single missing field is null. The snapshot never fills,
@@ -163,7 +179,8 @@ snapshot is not imported: its prices are total-return-adjusted and it stores no 
 - Open points, not decided here: data-quality checks (OHLC consistency, outliers);
   several sources or mixing sources within one snapshot; intraday data; the `raw`
   price basis with split booking; permanent instrument IDs and survivorship bias;
-  several exchanges or calendars; several currencies (Stage 1 assumes USD); sharing
+  several exchanges or calendars (preferred direction, not a decision: a snapshot stays
+  single-exchange; multi-market runs use several snapshots); several currencies (Stage 1 assumes USD); sharing
   snapshots across machines (rsync, object storage); dividend declaration dates for an
   earlier availability time; golden-run storage
   ([map #3](https://github.com/alphachain-trading/windtunnel/issues/3)).
