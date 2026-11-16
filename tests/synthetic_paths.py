@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import date
 
+from windtunnel.kernel import Instrument, Session
 from windtunnel.snapshot import Bar
 
 
@@ -15,8 +16,8 @@ def constant(instrument: str, sessions: Iterable[date], price: float) -> tuple[B
     """One bar per session with every price field equal to `price`."""
     return tuple(
         Bar(
-            instrument=instrument,
-            session=session,
+            instrument=Instrument(instrument),
+            session=Session(session),
             open=price,
             high=price,
             low=price,

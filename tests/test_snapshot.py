@@ -19,6 +19,7 @@ import pyarrow.compute as pc
 import pytest
 from synthetic_paths import constant, gap
 
+from windtunnel.kernel import Instrument, Session
 from windtunnel.snapshot import (
     Bar,
     CalendarParameters,
@@ -41,10 +42,10 @@ from windtunnel.snapshot.manifest import canonical_bytes
 
 # Friday before, and Monday to Wednesday after the start of US daylight saving time
 # (2026-03-08), so the UTC close moves from 21:00 to 20:00.
-FRI = date(2026, 3, 6)
-MON = date(2026, 3, 9)
-TUE = date(2026, 3, 10)
-WED = date(2026, 3, 11)
+FRI = Session(date(2026, 3, 6))
+MON = Session(date(2026, 3, 9))
+TUE = Session(date(2026, 3, 10))
+WED = Session(date(2026, 3, 11))
 SESSIONS = (FRI, MON, TUE, WED)
 TZ = "America/New_York"
 
@@ -71,15 +72,15 @@ def make_request(
         attributes = {"AAA": {"currency": "USD"}, "BBB": {"currency": "USD"}}
     return SnapshotRequest(
         source=source,
-        instruments=instruments,
-        period_start=period[0],
-        period_end=period[1],
+        instruments=tuple(Instrument(i) for i in instruments),
+        period_start=Session(period[0]),
+        period_end=Session(period[1]),
         exchange="SYNTH",
         generator=generator,
         seed=0,
         generator_parameters=ExplicitParameters(
             calendar=CalendarParameters(
-                sessions=sessions,
+                sessions=tuple(Session(d) for d in sessions),
                 open_time=time(9, 30),
                 close_time=time(16, 0),
                 timezone=TZ,
@@ -87,7 +88,7 @@ def make_request(
             bars=bars,
             dividends=dividends,
             splits=splits,
-            instrument_attributes=attributes,
+            instrument_attributes={Instrument(k): v for k, v in attributes.items()},
         ),
     )
 
@@ -110,8 +111,8 @@ def test_write_read_round_trip_returns_the_written_data(store: Path) -> None:
     bars = constant("BBB", SESSIONS, 20.0) + gap(constant("AAA", SESSIONS, 10.0), [MON])
     request = make_request(
         bars=bars,
-        dividends=(Dividend(instrument="AAA", ex_session=TUE, cash_per_share=0.25),),
-        splits=(Split(instrument="BBB", ex_session=MON, ratio=2.0),),
+        dividends=(Dividend(instrument=Instrument("AAA"), ex_session=TUE, cash_per_share=0.25),),
+        splits=(Split(instrument=Instrument("BBB"), ex_session=MON, ratio=2.0),),
         attributes={"BBB": {"currency": "USD"}, "AAA": {"currency": "USD", "name": "Aaa Inc"}},
     )
     before = datetime.now(UTC)
@@ -207,7 +208,15 @@ def test_write_read_round_trip_returns_the_written_data(store: Path) -> None:
 
 def test_a_missing_field_stays_null(store: Path) -> None:
     bars = (
-        Bar(instrument="AAA", session=FRI, open=None, high=1.0, low=1.0, close=1.0, volume=None),
+        Bar(
+            instrument=Instrument("AAA"),
+            session=FRI,
+            open=None,
+            high=1.0,
+            low=1.0,
+            close=1.0,
+            volume=None,
+        ),
     )
     request = make_request(instruments=("AAA",), bars=bars, attributes={"AAA": {}})
 
@@ -319,8 +328,11 @@ def test_guard_unique_instrument_and_session(store: Path) -> None:
     ("table", "events"),
     [
         ("bars", {}),
-        ("dividends", {"dividends": (Dividend("AAA", date(2026, 3, 7), 0.1),)}),
-        ("splits", {"splits": (Split("AAA", date(2026, 3, 7), 2.0),)}),
+        (
+            "dividends",
+            {"dividends": (Dividend(Instrument("AAA"), Session(date(2026, 3, 7)), 0.1),)},
+        ),
+        ("splits", {"splits": (Split(Instrument("AAA"), Session(date(2026, 3, 7)), 2.0),)}),
     ],
 )
 def test_guard_sessions_present_in_the_calendar(
@@ -366,8 +378,8 @@ def test_guard_available_at_consistent_with_the_calendar(
     store: Path, table: str, substitute: Callable[[SnapshotContent, pa.Table], SnapshotContent]
 ) -> None:
     request = make_request(
-        dividends=(Dividend("AAA", TUE, 0.1),),
-        splits=(Split("BBB", MON, 2.0),),
+        dividends=(Dividend(Instrument("AAA"), TUE, 0.1),),
+        splits=(Split(Instrument("BBB"), MON, 2.0),),
     )
     content = content_of(request)
     original = content.table(table)
@@ -462,7 +474,7 @@ def test_guard_requested_instrument_has_a_bar_in_the_period(store: Path) -> None
             "instruments: rows for unrequested instruments: 'CCC'",
         ),
         (
-            {"dividends": (Dividend("CCC", TUE, 0.1),)},
+            {"dividends": (Dividend(Instrument("CCC"), TUE, 0.1),)},
             "dividends: rows for unrequested instruments: 'CCC'",
         ),
         ({"period": (MON, WED)}, "bars: session outside the requested period"),
@@ -470,7 +482,7 @@ def test_guard_requested_instrument_has_a_bar_in_the_period(store: Path) -> None
             {
                 "period": (FRI, TUE),
                 "bars": constant("AAA", SESSIONS[:3], 10.0) + constant("BBB", SESSIONS[:3], 20.0),
-                "splits": (Split("AAA", WED, 2.0),),
+                "splits": (Split(Instrument("AAA"), WED, 2.0),),
             },
             "splits: ex_session outside the requested period",
         ),
