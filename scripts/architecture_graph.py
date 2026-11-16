@@ -72,12 +72,22 @@ def _names(contract: dict[str, Any]) -> list[str]:
     return [_local(m).removesuffix(".*") for m in modules]
 
 
+def _below_root(contract: dict[str, Any]) -> bool:
+    sources = [*contract.get("source_modules", []), *contract.get("modules", [])]
+    return all(m.startswith(ROOT_PACKAGE + ".") for m in sources)
+
+
 def parse_contracts(pyproject: dict[str, Any]) -> list[dict[str, Any]]:
-    """The import-linter contracts of a parsed `pyproject.toml`."""
+    """The import-linter contracts of a parsed `pyproject.toml` about the root package.
+
+    Contracts whose source modules lie outside the root package (e.g. the one on the
+    test components in `tests.components`) are not part of the diagram.
+    """
     try:
         contracts: list[dict[str, Any]] = pyproject["tool"]["importlinter"]["contracts"]
     except KeyError as exc:
         raise ArchitectureError("pyproject.toml has no [tool.importlinter] contracts") from exc
+    contracts = [c for c in contracts if _below_root(c)]
     if not contracts:
         raise ArchitectureError("pyproject.toml has no [tool.importlinter] contracts")
     return contracts
