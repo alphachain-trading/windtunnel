@@ -2,3 +2,7 @@
 
 See docs/adr/0008-architecture.md
 """
+
+from windtunnel.persistence.store import RESULT_SCHEMA_VERSION, read_run_result, write_run_result
+
+__all__ = ["RESULT_SCHEMA_VERSION", "read_run_result", "write_run_result"]

@@ -2,3 +2,7 @@
 
 See docs/adr/0008-architecture.md
 """
+
+from windtunnel.backends.native.backend import NativeBackend
+
+__all__ = ["NativeBackend"]
