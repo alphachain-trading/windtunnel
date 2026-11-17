@@ -6,6 +6,7 @@ fill slot or a fill slot after the period end fails the run (#55).
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable
 from decimal import Decimal
@@ -13,7 +14,7 @@ from decimal import Decimal
 from windtunnel.engine.data_view import data_view, load_market_data
 from windtunnel.engine.engine import DecisionPipeline
 from windtunnel.engine.reference_price import fill_slot, reference_price
-from windtunnel.kernel import FillSlot, Order, RunConfig, price_from_float
+from windtunnel.kernel import FillSlot, Order, RunConfig, Session, price_from_float
 from windtunnel.order_management import OrderManagement
 from windtunnel.portfolio_accounting import PortfolioAccounting
 from windtunnel.snapshot import Snapshot
@@ -21,6 +22,8 @@ from windtunnel.strategy_interface import BarField
 
 # A backend's fill price of an order from its reference price; slippage is #57.
 type FillPrice = Callable[[Order, Decimal], Decimal]
+
+_logger = logging.getLogger(__name__)
 
 
 class SessionLoopError(RuntimeError):
@@ -55,6 +58,7 @@ def reference_session_loop(
         # Step 1: book the fills whose fill slot lies in or before this session.
         due = [(order, slot) for order, slot in queued if slot.session <= session]
         queued = [(order, slot) for order, slot in queued if slot.session > session]
+        fills = 0
         for order, slot in due:
             reference = reference_price(order.instrument, slot, view)
             if reference is None:
@@ -71,6 +75,7 @@ def reference_session_loop(
                 fill_price(order, reference),
             )
             accounting.book_fill(fill)
+            fills += 1
         # Step 2: mark-to-market at close t.
         closes = view.bars(BarField.CLOSE, lookback=1)[-1]
         marks = {
@@ -90,6 +95,23 @@ def reference_session_loop(
                     "expiry is #55"
                 )
             queued.append((order, order_slot))
+        _log_session_summary(session, len(orders), fills, accounting)
     if queued:
         # The final step books remaining fills; only (0, close) leaves any (#55).
         raise SessionLoopError(f"orders left after the final session: {[o for o, _ in queued]}")
+
+
+def _log_session_summary(
+    session: Session, orders: int, fills: int, accounting: PortfolioAccounting
+) -> None:
+    # The one log call per session (#83): what this session booked. Statuses and fates
+    # of later issues (#55, #59) join this summary, not new log calls.
+    portfolio = accounting.portfolio_view()
+    _logger.info(
+        "session %s: %d orders placed, %d fills, cash %s, %d positions",
+        session,
+        orders,
+        fills,
+        portfolio.cash,
+        len(portfolio.positions),
+    )
