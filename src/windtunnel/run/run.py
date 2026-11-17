@@ -9,10 +9,12 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import logging
 import os
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, cast
 
@@ -35,12 +37,16 @@ from windtunnel.kernel import (
 from windtunnel.order_management import InMemoryOrderManagement
 from windtunnel.persistence import write_run_result
 from windtunnel.portfolio_accounting import InMemoryPortfolioAccounting
+from windtunnel.run.logs import run_logging
 from windtunnel.snapshot import read_snapshot
 from windtunnel.strategy_interface import Strategy
 
 DATA_ROOT_VARIABLE: Final = "WINDTUNNEL_DATA"
 SNAPSHOTS_DIR: Final = "snapshots"
 RUNS_DIR: Final = "runs"
+LOGS_DIR: Final = "logs"
+
+_logger = logging.getLogger(__name__)
 
 # The repo root, resolved from the package location (src/windtunnel/__init__.py).
 _REPO_ROOT: Final = Path(windtunnel.__file__).resolve().parents[2]
@@ -126,12 +132,16 @@ def _check_stage_1(config: RunConfig, backend: Engine) -> None:
         )
 
 
-def run(config: RunConfig, *, data_root: Path | None = None) -> CompletedRun:
+def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = True) -> CompletedRun:
     """Execute one run config and store its run result under `<data root>/runs/`.
 
     `data_root` wins over `WINDTUNNEL_DATA` (ADR 0002, Data root). Components are
     loaded by import path and constructed as `Class(params)`. A run that fails leaves
     no run result.
+
+    `log_file` (a run option, ADR 0004) writes the run log to
+    `<data root>/logs/<run ID>-<started at>.log` from the moment the run ID is known; it
+    is kept when the run fails. Logging never affects the run result.
     """
     root = _data_root(data_root)
     backend_class = _BACKENDS.get(config.backend)
@@ -148,6 +158,32 @@ def run(config: RunConfig, *, data_root: Path | None = None) -> CompletedRun:
             "provenance": {"git_commit": provenance.git_commit, "dirty": provenance.dirty},
         }
     )
+    started_at = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+    log_path = root / LOGS_DIR / f"{run_id}-{started_at}.log" if log_file else None
+    with run_logging(run_id, log_path):
+        _logger.info(
+            "run started: run ID %s, run config ID %s, snapshot ID %s",
+            run_id,
+            run_config_id,
+            config.snapshot_id,
+        )
+        try:
+            completed = _execute(config, root, backend, run_config_id, run_id, provenance)
+        except BaseException as error:
+            _logger.error("run failed: %s", error, exc_info=True)
+            raise
+        _logger.info("run finished: %s", completed.run_dir)
+        return completed
+
+
+def _execute(
+    config: RunConfig,
+    root: Path,
+    backend: Engine,
+    run_config_id: str,
+    run_id: str,
+    provenance: Provenance,
+) -> CompletedRun:
     base = root / RUNS_DIR
     if (base / run_id).exists():
         raise RunError(f"run result {base / run_id} already exists; repeat runs are #64")

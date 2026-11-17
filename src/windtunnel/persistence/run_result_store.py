@@ -11,6 +11,7 @@ precision before anything is written, and an off-scale value writes nothing.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 from collections.abc import Callable, Mapping, Sequence
@@ -42,6 +43,8 @@ RESULT_SCHEMA_VERSION: Final = 1
 MANIFEST_FILE: Final = "manifest.json"
 RUN_CONFIG_FILE: Final = "run_config.json"
 TABLES_DIR: Final = "tables"
+
+_logger = logging.getLogger(__name__)
 
 _PRECISION: Final = 38
 _CASH: Final[pa.DataType] = pa.decimal128(_PRECISION, 2)
@@ -201,6 +204,7 @@ def write_run_result(base: Path, result: RunResult) -> Path:
     except BaseException:
         shutil.rmtree(temporary, ignore_errors=True)
         raise
+    _logger.info("run result stored: %s", final)
     return final
 
 
