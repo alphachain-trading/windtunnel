@@ -25,6 +25,9 @@ requested instrument present" is defined; new paragraph "Reading"; the writer's 
 adds calendar sessions unique, key columns non-null, a valid `calendar_timezone`, the
 requested period covered by the calendar, and nothing beyond the request.
 
+Amended: 2026-11-17 ([#83](https://github.com/alphachain-trading/windtunnel/issues/83)): the
+data root gets the fixed subdirectory `logs/` for per-run log files.
+
 ## Context
 
 Every run is bound to a frozen market-data snapshot, and no live data enters a run or a
@@ -129,7 +132,8 @@ guarantee.
 **Data root.** All runtime data lives under one data root, a local directory outside the
 code repository: the environment variable `WINDTUNNEL_DATA`, with the fixed
 subdirectories `snapshots/` (snapshot store), `runs/` (run result base directory,
-[ADR 0004](0004-run-config-and-provenance.md)) and `download_cache/`. There is no default:
+[ADR 0004](0004-run-config-and-provenance.md)), `logs/` (per-run log files) and
+`download_cache/`. There is no default:
 if the root is neither passed explicitly nor set, or does not exist, the entry point
 fails fast with a message naming `WINDTUNNEL_DATA`. Only the entry point (the Run layer,
 later a CLI) resolves the root, an explicit argument winning over the variable; the
@@ -145,7 +149,8 @@ does not pivot or convert; building the dense data view is the Engine's job.
 **Snapshot store.** The snapshot store is the `snapshots/` subdirectory of the data root,
 shared by all runs on the machine. It is not a git repository. The download cache
 (`download_cache/`), holding raw source responses, is separate, mutable and never read by
-a run.
+a run. The log directory (`logs/`) holds one log file per run, `<run ID>-<started at>.log`;
+it is outside every run result, mutable and never read by a run.
 
 **Validation before the first step.** Run fails fast if the run config's
 instruments or period are not contained in the snapshot, or if the snapshot's price
