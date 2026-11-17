@@ -439,6 +439,12 @@ The documentary part of a run result: started at, duration, hostname. Part of no
 and not of the fingerprint.
 _Avoid_: metadata (unqualified)
 
+**Run log**:
+The per-run log file of one run under `<data root>/logs/`: progress and overview only
+(start, one session summary per session, end or failure). Not part of the run result,
+not deterministic, never read by a run.
+_Avoid_: trace (see Trace record), audit trail
+
 **Result tables**:
 The tables of a run result's deterministic part: the ledger, cost lines, dividend lines,
 the blotter (orders and fills) and the audit trail (audit records, audit legs,
