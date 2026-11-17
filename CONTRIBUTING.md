@@ -6,7 +6,7 @@ copying their state.
 ## Terms
 
 - **Milestone**: a goal with a set of issues.
-- **Epic**: an issue with the label `epic` and a task list (`- [ ] #n`) of its issues.
+- **Epic**: an issue with the label `epic`; its issues are native sub-issues of it.
   Its brief lives in `docs/epics/<issue#>-<slug>/`.
 - **Issue**: one unit of work or one finding.
 - **Branch / PR**: the vehicle for one logical change and its review.
@@ -36,17 +36,20 @@ issue → branch → commits → PR → merge.
   - `ready-for-human`: requires human implementation.
   - `wontfix`: will not be actioned.
   - `p1`–`p3`: priority.
-  - `epic`: tracking issue for a group of related issues (task list).
+  - `epic`: tracking issue for a group of related issues (native sub-issues).
   - `deferred`: postponed until a stated trigger; the issue stays open.
   - `wayfinder:map`, `wayfinder:research`, `wayfinder:prototype`,
     `wayfinder:grilling`, `wayfinder:task`: used by `/wayfinder`, see the skill.
+- Never keep hand-maintained lists of issues (task lists, status tables) in issues or
+  docs; status lives only in native GitHub data. Generated content (the map graph) is
+  allowed.
 - Discarded issues are closed as "not planned".
 - Findings outside the task are not fixed: open an issue with label `needs-triage` and
   a priority suggestion, and state the origin in the issue body ("Found while working
   on #n").
 - Substantive decisions about an issue (approach, intended behavior, scope, discard,
   priority rationale) are recorded as a comment on that issue: decision plus
-  reasoning in 1–3 sentences. Pure bookkeeping (labels, milestones, task lists) gets
+  reasoning in 1–3 sentences. Pure bookkeeping (labels, milestones, sub-issues) gets
   no comment; the GitHub timeline already records it.
 - Everything in the repo (code, comments, docs, commits, issues) is in English.
 - The legacy repo statarb_sim (tag legacy-freeze) is a read-only quarry: code and ideas
