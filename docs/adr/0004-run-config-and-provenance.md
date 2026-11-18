@@ -27,6 +27,10 @@ the strategy does not receive its strategy ID ([ADR 0005](0005-strategy-interfac
 Amended: 2026-11-17 ([#83](https://github.com/alphachain-trading/windtunnel/issues/83)):
 the per-run log file is a run option; its location is stated.
 
+Amended: 2026-11-18 ([#86](https://github.com/alphachain-trading/windtunnel/issues/86)):
+the run options paragraph refers to the data root of ADR 0002 instead of `WINDTUNNEL_DATA`,
+because the data root now has a default.
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -274,7 +278,7 @@ Run options do not affect the result and are part of neither the run config nor 
 run ID: trace mode, progress output, parallelism, `allow_unreproducible` and the per-run
 log file (on by default, can be switched off per call). The output location is not an
 option: Persistence derives it from the run ID under the base directory `runs/` of the
-data root (`WINDTUNNEL_DATA`, [ADR 0002](0002-snapshot.md)), which the entry point
+data root ([ADR 0002](0002-snapshot.md)), which the entry point
 passes to it explicitly. The per-run log file is not part of the run result and not an
 option's location either: Run writes it to `<data root>/logs/<run ID>-<started at>.log`
 and keeps it when the run fails.
