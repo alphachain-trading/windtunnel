@@ -10,7 +10,6 @@ import hashlib
 import importlib
 import json
 import logging
-import os
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -37,11 +36,12 @@ from windtunnel.kernel import (
 from windtunnel.order_management import InMemoryOrderManagement
 from windtunnel.persistence import write_run_result
 from windtunnel.portfolio_accounting import InMemoryPortfolioAccounting
+from windtunnel.run.data_root import resolve_data_root
+from windtunnel.run.errors import RunError
 from windtunnel.run.logs import run_logging
 from windtunnel.snapshot import read_snapshot
 from windtunnel.strategy_interface import Strategy
 
-DATA_ROOT_VARIABLE: Final = "WINDTUNNEL_DATA"
 SNAPSHOTS_DIR: Final = "snapshots"
 RUNS_DIR: Final = "runs"
 LOGS_DIR: Final = "logs"
@@ -54,10 +54,6 @@ _REPO_ROOT: Final = Path(windtunnel.__file__).resolve().parents[2]
 _BACKENDS: Final[Mapping[str, type[Engine]]] = {NATIVE: NativeBackend}
 
 
-class RunError(RuntimeError):
-    """Run refuses or cannot complete a run; no run result is left."""
-
-
 @dataclass(frozen=True, slots=True)
 class CompletedRun:
     """What Run returns: where the run result is stored and its performance metrics."""
@@ -65,17 +61,6 @@ class CompletedRun:
     run_id: str
     run_dir: Path
     performance_metrics: PerformanceMetrics
-
-
-def _data_root(data_root: Path | None) -> Path:
-    if data_root is None:
-        value = os.environ.get(DATA_ROOT_VARIABLE)
-        if not value:
-            raise RunError(f"no data root: pass data_root or set {DATA_ROOT_VARIABLE}")
-        data_root = Path(value)
-    if not data_root.is_dir():
-        raise RunError(f"data root {data_root} does not exist ({DATA_ROOT_VARIABLE})")
-    return data_root
 
 
 def _git(*args: str) -> str:
@@ -135,7 +120,9 @@ def _check_stage_1(config: RunConfig, backend: Engine) -> None:
 def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = True) -> CompletedRun:
     """Execute one run config and store its run result under `<data root>/runs/`.
 
-    `data_root` wins over `WINDTUNNEL_DATA` (ADR 0002, Data root). Components are
+    The data root comes from `resolve_data_root(data_root)`: the argument, then
+    `WINDTUNNEL_DATA`, then the platform default (ADR 0002, Data root); Run logs it and
+    its source at the start. Components are
     loaded by import path and constructed as `Class(params)`. A run that fails leaves
     no run result.
 
@@ -143,7 +130,8 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
     `<data root>/logs/<run ID>-<started at>.log` from the moment the run ID is known; it
     is kept when the run fails. Logging never affects the run result.
     """
-    root = _data_root(data_root)
+    resolved = resolve_data_root(data_root)
+    root = resolved.path
     backend_class = _BACKENDS.get(config.backend)
     if backend_class is None:
         raise RunError(f"unknown backend {config.backend!r}; Stage 1 has {sorted(_BACKENDS)}")
@@ -167,6 +155,7 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
             run_config_id,
             config.snapshot_id,
         )
+        _logger.info("data root %s", resolved)
         try:
             completed = _execute(config, root, backend, run_config_id, run_id, provenance)
         except BaseException as error:

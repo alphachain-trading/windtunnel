@@ -3,7 +3,17 @@
 See docs/adr/0008-architecture.md
 """
 
+from windtunnel.run.data_root import DataRootSource, ResolvedDataRoot, resolve_data_root
+from windtunnel.run.errors import RunError
 from windtunnel.run.logs import configure_console_logging
-from windtunnel.run.run import CompletedRun, RunError, run
+from windtunnel.run.run import CompletedRun, run
 
-__all__ = ["CompletedRun", "RunError", "configure_console_logging", "run"]
+__all__ = [
+    "CompletedRun",
+    "DataRootSource",
+    "ResolvedDataRoot",
+    "RunError",
+    "configure_console_logging",
+    "resolve_data_root",
+    "run",
+]
