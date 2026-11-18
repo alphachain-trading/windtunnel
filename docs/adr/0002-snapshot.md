@@ -28,6 +28,11 @@ requested period covered by the calendar, and nothing beyond the request.
 Amended: 2026-11-17 ([#83](https://github.com/alphachain-trading/windtunnel/issues/83)): the
 data root gets the fixed subdirectory `logs/` for per-run log files.
 
+Amended: 2026-11-18 ([#86](https://github.com/alphachain-trading/windtunnel/issues/86)): the
+data root has a default, the platform user data directory from `platformdirs`, created on
+first use; the precedence is argument, then `WINDTUNNEL_DATA`, then the default; Run logs
+the data root and its source; the resolution is public API.
+
 ## Context
 
 Every run is bound to a frozen market-data snapshot, and no live data enters a run or a
@@ -130,16 +135,20 @@ after the rename. Permissions only guard against accidents; the hash check is th
 guarantee.
 
 **Data root.** All runtime data lives under one data root, a local directory outside the
-code repository: the environment variable `WINDTUNNEL_DATA`, with the fixed
-subdirectories `snapshots/` (snapshot store), `runs/` (run result base directory,
-[ADR 0004](0004-run-config-and-provenance.md)), `logs/` (per-run log files) and
-`download_cache/`. There is no default:
-if the root is neither passed explicitly nor set, or does not exist, the entry point
-fails fast with a message naming `WINDTUNNEL_DATA`. Only the entry point (the Run layer,
-later a CLI) resolves the root, an explicit argument winning over the variable; the
-snapshot reader and writer and Persistence receive explicit paths, so tests pass
-`tmp_path` and never depend on the variable. The data root is never part of the run
-config.
+code repository, with the fixed subdirectories `snapshots/` (snapshot store), `runs/` (run
+result base directory, [ADR 0004](0004-run-config-and-provenance.md)), `logs/` (per-run log
+files) and `download_cache/`. The resolution lives in the Run layer and is public API
+(`resolve_data_root`), so Run, a later CLI, scripts and demos resolve the data root the same
+way. The order is: an explicit argument, then the environment variable `WINDTUNNEL_DATA`,
+then the default. The default is the platform's user data directory from `platformdirs` (on
+Linux `$XDG_DATA_HOME/windtunnel`, i.e. `~/.local/share/windtunnel`). There is one default
+for everything; no default is relative to the repository, a script or the working
+directory. The default is created on first use. An explicit data root (argument or
+variable) that does not exist fails fast with a message naming its source, so a typo never
+creates a new data root. Run logs the data root and its source at the start of every run.
+The snapshot reader and writer and Persistence receive explicit paths, so tests pass
+`tmp_path` and never depend on the variable or the default. The data root is never part of
+the run config.
 
 **Reading.** The reader loads a snapshot by ID from a snapshot store into an immutable
 in-memory snapshot: its ID, the typed manifest and one Arrow table per table (`bars`,
