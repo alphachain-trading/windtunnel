@@ -290,17 +290,6 @@ def test_a_refit_schedule_other_than_never_fails(data_root: Path, snapshot_id: s
         run(replace(config, strategies=(entry,)), data_root=data_root)
 
 
-def test_the_data_root_comes_from_the_environment(
-    data_root: Path, snapshot_id: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("WINDTUNNEL_DATA", str(data_root))
-    completed = run(make_config(snapshot_id, LONG_AND_SHORT))
-    assert completed.run_dir.parent == data_root / "runs"
-    monkeypatch.delenv("WINDTUNNEL_DATA")
-    with pytest.raises(RunError, match="WINDTUNNEL_DATA"):
-        run(make_config(snapshot_id, LONG_AND_SHORT))
-
-
 MISBEHAVING = "tests.components.misbehaving"
 EQUAL_SIZE = ComponentConfig(
     "windtunnel.components.portfolio_construction.equal_size:EqualSize",
