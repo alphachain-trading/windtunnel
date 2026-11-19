@@ -6,6 +6,7 @@ run ID of the run that wrote it.
 
 from __future__ import annotations
 
+import io
 import logging
 import shutil
 import threading
@@ -118,6 +119,28 @@ def test_the_run_log_is_kept_when_the_run_fails_at_run_start(
     assert len(failed) == 1
     assert "already exists" in failed[0].read_text(encoding="utf-8")
     assert "session" not in failed[0].read_text(encoding="utf-8")
+
+
+def test_a_failed_run_prints_no_traceback_on_the_console_and_keeps_it_in_the_run_log(
+    data_root: Path, snapshot_id: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A caller's handler ahead of the console handler formats the record first and
+    # caches its traceback text; the console must still omit it, the run log keep it.
+    caller = logging.StreamHandler(io.StringIO())
+    LOGGER.addHandler(caller)
+    configure_console_logging()
+    late = ({"session": S4, "intents": (open_intent("late", "AAA", 1.0),)},)
+    with pytest.raises(RuntimeError, match="after the period end"):
+        run(make_config(snapshot_id, late), data_root=data_root)
+
+    err = capsys.readouterr().err
+    [failed] = [line for line in err.splitlines() if "run failed" in line]
+    assert " ERROR windtunnel.run.runner: run failed: order 1 from 2026-03-06: " in failed
+    assert failed.endswith("fill slot after the period end; expiry is #55")
+    assert "Traceback" not in err
+    assert "Traceback" in caller.stream.getvalue()
+    [log] = log_files(data_root)
+    assert "Traceback" in log.read_text(encoding="utf-8")
 
 
 def test_with_the_option_off_no_run_log_is_written(data_root: Path, snapshot_id: str) -> None:
