@@ -161,3 +161,20 @@ def test_the_start_log_line_names_the_data_root_and_its_source(
     completed = run(make_config(snapshot_id, LONG_AND_SHORT), data_root=data_root)
 
     assert f"data root {root} ({expected})\n" in run_log_text(completed, root)
+
+
+def test_the_public_layout_is_where_run_reads_and_writes(argument_root: Path) -> None:
+    argument_root.mkdir()
+    resolved = resolve_data_root(argument_root)
+    assert resolved.snapshot_store == argument_root / "snapshots"
+    assert resolved.runs_dir == argument_root / "runs"
+    assert resolved.logs_dir == argument_root / "logs"
+
+    resolved.snapshot_store.mkdir()
+    bars = constant("AAA", SESSIONS, 10.0) + constant("BBB", SESSIONS, 20.0)
+    snapshot_id = build_snapshot(resolved.snapshot_store, SESSIONS, bars)
+    completed = run(make_config(snapshot_id, LONG_AND_SHORT), data_root=argument_root)
+
+    assert completed.run_dir == resolved.runs_dir / completed.run_id
+    [log] = resolved.logs_dir.iterdir()
+    assert log.name.startswith(f"{completed.run_id}-")

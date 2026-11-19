@@ -36,15 +36,11 @@ from windtunnel.kernel import (
 from windtunnel.order_management import InMemoryOrderManagement
 from windtunnel.persistence import write_run_result
 from windtunnel.portfolio_accounting import InMemoryPortfolioAccounting
-from windtunnel.run.data_root import resolve_data_root
+from windtunnel.run.data_root import ResolvedDataRoot, resolve_data_root
 from windtunnel.run.errors import RunError
 from windtunnel.run.logs import run_logging
 from windtunnel.snapshot import read_snapshot
 from windtunnel.strategy_interface import Strategy
-
-SNAPSHOTS_DIR: Final = "snapshots"
-RUNS_DIR: Final = "runs"
-LOGS_DIR: Final = "logs"
 
 _logger = logging.getLogger(__name__)
 
@@ -131,7 +127,6 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
     is kept when the run fails. Logging never affects the run result.
     """
     resolved = resolve_data_root(data_root)
-    root = resolved.path
     backend_class = _BACKENDS.get(config.backend)
     if backend_class is None:
         raise RunError(f"unknown backend {config.backend!r}; Stage 1 has {sorted(_BACKENDS)}")
@@ -147,7 +142,7 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
         }
     )
     started_at = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
-    log_path = root / LOGS_DIR / f"{run_id}-{started_at}.log" if log_file else None
+    log_path = resolved.logs_dir / f"{run_id}-{started_at}.log" if log_file else None
     with run_logging(run_id, log_path):
         _logger.info(
             "run started: run ID %s, run config ID %s, snapshot ID %s",
@@ -157,7 +152,7 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
         )
         _logger.info("data root %s", resolved)
         try:
-            completed = _execute(config, root, backend, run_config_id, run_id, provenance)
+            completed = _execute(config, resolved, backend, run_config_id, run_id, provenance)
         except BaseException as error:
             _logger.error("run failed: %s", error, exc_info=True)
             raise
@@ -167,17 +162,17 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
 
 def _execute(
     config: RunConfig,
-    root: Path,
+    root: ResolvedDataRoot,
     backend: Engine,
     run_config_id: str,
     run_id: str,
     provenance: Provenance,
 ) -> CompletedRun:
-    base = root / RUNS_DIR
+    base = root.runs_dir
     if (base / run_id).exists():
         raise RunError(f"run result {base / run_id} already exists; repeat runs are #64")
 
-    snapshot = read_snapshot(root / SNAPSHOTS_DIR, config.snapshot_id)
+    snapshot = read_snapshot(root.snapshot_store, config.snapshot_id)
     entry = config.strategies[0]
     strategy = _load_component(entry.component, entry.params)
     _require(strategy, entry.component, "price_basis", "min_history", "decide")
