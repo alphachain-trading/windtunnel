@@ -33,6 +33,8 @@ data root has a default, the platform user data directory from `platformdirs`, c
 first use; the precedence is argument, then `WINDTUNNEL_DATA`, then the default; Run logs
 the data root and its source; the resolution is public API.
 
+Amended: 2026-11-19 ([#84](https://github.com/alphachain-trading/windtunnel/issues/84)): the data root layout (`snapshots/`, `runs/`, `logs/`) is public through `ResolvedDataRoot`. Until repeat runs ([#64](https://github.com/alphachain-trading/windtunnel/issues/64)), each demo uses its own nested data root `demo-data/<demo>/` and clears its `runs/` and `logs/` at start; afterwards demos use the normal data root.
+
 ## Context
 
 Every run is bound to a frozen market-data snapshot, and no live data enters a run or a
