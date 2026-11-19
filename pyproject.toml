@@ -29,7 +29,7 @@ python_version = "3.12"
 strict = true
 
 [tool.importlinter]
-root_packages = ["windtunnel", "tests"]
+root_packages = ["windtunnel", "tests", "demos"]
 include_external_packages = true
 
 # The contracts below are the single source of docs/architecture.md
@@ -467,4 +467,22 @@ name = "test components import neither pytest nor the rest of tests"
 type = "forbidden"
 source_modules = ["tests.components"]
 forbidden_modules = ["pytest", "tests.*"]
+allow_indirect_imports = true
+
+# #84, decision 6: demos import only the public windtunnel API, i.e. what a top-level
+# package exports in its __init__; the wildcard forbids every module below one.
+# tests/test_import_contracts.py shows that both demo contracts fail on a forbidden import.
+[[tool.importlinter.contracts]]
+name = "demos import only the public windtunnel API"
+type = "forbidden"
+source_modules = ["demos"]
+forbidden_modules = ["windtunnel.*.*"]
+allow_indirect_imports = true
+
+# #84, decision 6: windtunnel never imports from demos.
+[[tool.importlinter.contracts]]
+name = "windtunnel never imports demos"
+type = "forbidden"
+source_modules = ["windtunnel"]
+forbidden_modules = ["demos"]
 allow_indirect_imports = true

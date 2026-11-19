@@ -1,0 +1,207 @@
+"""First run: one run end to end on a synthetic snapshot.
+
+Run it directly (`python demos/first_run.py`, or Ctrl+F5 in PyCharm). It builds a
+synthetic snapshot with moving prices (open != close) once and keeps it, runs a
+strategy defined in this file through the native backend with EqualSize and
+PassThrough, and prints the result tables, the total net PnL and where the run result
+and the run log are.
+
+All tickers and prices are invented; the exchange is the fictitious `SYNTH`.
+
+To adapt it, copy the file and change the snapshot request, the strategy or the run
+config. Everything here uses only the public windtunnel API.
+
+The demo works in its own data root `<data root>/demo-data/first_run/` and clears its
+`runs/` and `logs/` at start, because a repeated run would collide on its run ID until
+repeat runs exist (#64). The snapshot is kept and reused.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import shutil
+from collections.abc import Mapping, Sequence
+from datetime import date, time
+from decimal import Decimal
+from pathlib import Path
+
+from windtunnel.kernel import (
+    ComponentConfig,
+    FillConvention,
+    InitialCapital,
+    Instrument,
+    ParamValue,
+    PriceField,
+    RefitSchedule,
+    RunConfig,
+    Session,
+    StrategyEntry,
+)
+from windtunnel.persistence import read_run_result
+from windtunnel.run import configure_console_logging, resolve_data_root, run
+from windtunnel.snapshot import (
+    Bar,
+    CalendarParameters,
+    ExplicitParameters,
+    SnapshotRequest,
+    build_snapshot,
+    find_snapshot,
+)
+from windtunnel.strategy_interface import DecisionContext, Intent, Leg, Lifecycle, PriceBasis
+
+DEMO = Path(__file__).stem
+
+AAA, BBB = Instrument("AAA"), Instrument("BBB")
+# Monday to Friday; the first session is history only.
+SESSIONS = tuple(Session(date(2026, 3, day)) for day in (2, 3, 4, 5, 6))
+
+# (open, close) per session; the open differs from the close, so the fill price (next
+# session's open) and the mark price (close) differ.
+PRICES: Mapping[Instrument, tuple[tuple[float, float], ...]] = {
+    AAA: ((9.00, 9.50), (9.80, 10.00), (10.20, 10.50), (10.40, 11.00), (11.10, 10.80)),
+    BBB: ((21.00, 20.50), (20.20, 20.00), (19.80, 19.50), (19.60, 19.00), (18.90, 19.20)),
+}
+
+
+class LongShortStrategy:
+    """Opens one long intent on AAA and one short intent on BBB at its first decision.
+
+    Run builds it as `LongShortStrategy(params)` from the run config; it takes no
+    parameters.
+    """
+
+    def __init__(self, params: Mapping[str, ParamValue]) -> None:
+        if params:
+            raise ValueError(f"LongShortStrategy takes no parameters, got {sorted(params)}")
+        self._opened = False
+
+    @property
+    def price_basis(self) -> PriceBasis:
+        return PriceBasis.SPLIT_ADJUSTED
+
+    @property
+    def min_history(self) -> int:
+        return 1
+
+    def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
+        if self._opened:
+            return ()
+        self._opened = True
+        return (
+            Intent("long", Lifecycle.OPEN, (Leg(AAA, 1.0),), 1.0, None),
+            Intent("short", Lifecycle.OPEN, (Leg(BBB, -1.0),), 1.0, None),
+        )
+
+
+def snapshot_request() -> SnapshotRequest:
+    bars = tuple(
+        Bar(
+            instrument=instrument,
+            session=session,
+            open=open_,
+            high=max(open_, close),
+            low=min(open_, close),
+            close=close,
+            volume=1000.0,
+        )
+        for instrument, path in PRICES.items()
+        for session, (open_, close) in zip(SESSIONS, path, strict=True)
+    )
+    return SnapshotRequest(
+        source="synthetic",
+        instruments=(AAA, BBB),
+        period_start=SESSIONS[0],
+        period_end=SESSIONS[-1],
+        exchange="SYNTH",
+        generator="explicit",
+        seed=0,
+        generator_parameters=ExplicitParameters(
+            calendar=CalendarParameters(
+                sessions=SESSIONS,
+                open_time=time(9, 30),
+                close_time=time(16, 0),
+                timezone="America/New_York",
+            ),
+            bars=bars,
+            dividends=(),
+            splits=(),
+            instrument_attributes={AAA: {"currency": "USD"}, BBB: {"currency": "USD"}},
+        ),
+    )
+
+
+def run_config(snapshot_id: str) -> RunConfig:
+    return RunConfig(
+        config_schema_version=1,
+        snapshot_id=snapshot_id,
+        instruments=(AAA, BBB),
+        history_start=SESSIONS[0],
+        period_start=SESSIONS[1],
+        period_end=SESSIONS[-1],
+        fill_convention=FillConvention(1, PriceField.OPEN),
+        backend="native",
+        initial_capital=InitialCapital(Decimal("100000.00"), "USD"),
+        strategies=(
+            StrategyEntry(
+                id="long_short",
+                # Run loads the strategy by import path. Running this file puts its
+                # directory on sys.path, so the module is importable by its file name.
+                component=f"{DEMO}:LongShortStrategy",
+                refit_schedule=RefitSchedule.NEVER,
+                params={},
+            ),
+        ),
+        portfolio_construction=ComponentConfig(
+            "windtunnel.components.portfolio_construction.equal_size:EqualSize",
+            {"gross_notional": "1000"},
+        ),
+        risk_manager=ComponentConfig(
+            "windtunnel.components.risk_manager.pass_through:PassThrough", {}
+        ),
+    )
+
+
+def print_table(name: str, rows: Sequence[object]) -> None:
+    print(f"\n{name}")
+    if not rows:
+        print("  (no rows)")
+        return
+    header = [field.name for field in dataclasses.fields(rows[0])]  # type: ignore[arg-type]  # result rows are dataclasses
+    cells = [[str(getattr(row, column)) for column in header] for row in rows]
+    widths = [max(len(text) for text in column) for column in zip(header, *cells, strict=True)]
+    for line in [header, *cells]:
+        padded = (text.ljust(width) for text, width in zip(line, widths, strict=True))
+        print(("  " + "  ".join(padded)).rstrip())
+
+
+def main() -> None:
+    configure_console_logging()
+    demo_path = resolve_data_root().path / "demo-data" / DEMO
+    demo_path.mkdir(parents=True, exist_ok=True)
+    demo_root = resolve_data_root(demo_path)
+    for directory in (demo_root.runs_dir, demo_root.logs_dir):
+        shutil.rmtree(directory, ignore_errors=True)
+    demo_root.snapshot_store.mkdir(exist_ok=True)
+
+    request = snapshot_request()
+    snapshot_id = find_snapshot(demo_root.snapshot_store, request)
+    if snapshot_id is None:
+        snapshot_id = build_snapshot(demo_root.snapshot_store, request)
+
+    # A failed run is not caught: its traceback is printed once and the script exits
+    # non-zero.
+    completed = run(run_config(snapshot_id), data_root=demo_root.path)
+
+    tables = read_run_result(completed.run_dir).tables
+    print_table("orders", tables.orders)
+    print_table("fills", tables.fills)
+    print_table("ledger_cash", tables.ledger_cash)
+    print_table("ledger_positions", tables.ledger_positions)
+    print(f"\ntotal net PnL: {completed.performance_metrics.total_net_pnl}")
+    print(f"run directory: {completed.run_dir}")
+    for log in sorted(demo_root.logs_dir.glob(f"{completed.run_id}-*.log")):
+        print(f"run log: {log}")
+
+
+if __name__ == "__main__":
+    main()

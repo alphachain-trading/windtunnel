@@ -1,7 +1,8 @@
-"""The import-linter contract on the test components fails on a forbidden import.
+"""The import-linter contracts on the test components and the demos fail on a forbidden
+import.
 
-The contract is read from the real `pyproject.toml` and run by import-linter against a
-throwaway `tests` package tree, so it cannot silently check nothing (#53, ADR 0007).
+Each contract is read from the real `pyproject.toml` and run by import-linter against a
+throwaway package tree, so it cannot silently check nothing (#53, ADR 0007; #84).
 """
 
 from __future__ import annotations
@@ -16,15 +17,17 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONTRACT_NAME = "test components import neither pytest nor the rest of tests"
+DEMOS_PUBLIC_API = "demos import only the public windtunnel API"
+NEVER_DEMOS = "windtunnel never imports demos"
 LINT_IMPORTS = Path(sys.executable).parent / "lint-imports"
 
 
-def _contract() -> dict[str, Any]:
+def _contract(name: str = CONTRACT_NAME) -> dict[str, Any]:
     with (REPO_ROOT / "pyproject.toml").open("rb") as fh:
         config = tomllib.load(fh)["tool"]["importlinter"]
-    assert "tests" in config["root_packages"]
+    assert {"tests", "windtunnel", "demos"} <= set(config["root_packages"])
     assert config["include_external_packages"] is True
-    (contract,) = [c for c in config["contracts"] if c["name"] == CONTRACT_NAME]
+    (contract,) = [c for c in config["contracts"] if c["name"] == name]
     return dict(contract)
 
 
@@ -39,25 +42,39 @@ def _toml_value(value: object) -> str:
 
 
 def _lint(root: Path, modules: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    for name, source in {
-        "tests/__init__.py": "",
-        "tests/helper.py": "",
-        "tests/components/__init__.py": "",
-        "tests/components/ok.py": "from tests.components import other\n",
-        "tests/components/other.py": "",
-        **modules,
-    }.items():
+    return _lint_tree(
+        root,
+        ["tests"],
+        [CONTRACT_NAME],
+        {
+            "tests/__init__.py": "",
+            "tests/helper.py": "",
+            "tests/components/__init__.py": "",
+            "tests/components/ok.py": "from tests.components import other\n",
+            "tests/components/other.py": "",
+            **modules,
+        },
+    )
+
+
+def _lint_tree(
+    root: Path, root_packages: list[str], contracts: list[str], modules: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    for name, source in modules.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(source, "utf-8")
     lines = [
         "[tool.importlinter]",
-        'root_packages = ["tests"]',
+        f"root_packages = {_toml_value(root_packages)}",
         "include_external_packages = true",
-        "",
-        "[[tool.importlinter.contracts]]",
-        *(f"{key} = {_toml_value(value)}" for key, value in _contract().items()),
     ]
+    for name in contracts:
+        lines += [
+            "",
+            "[[tool.importlinter.contracts]]",
+            *(f"{key} = {_toml_value(value)}" for key, value in _contract(name).items()),
+        ]
     (root / "pyproject.toml").write_text("\n".join(lines) + "\n", "utf-8")
     return subprocess.run(
         [str(LINT_IMPORTS), "--config", "pyproject.toml", "--no-cache"],
@@ -84,3 +101,40 @@ def test_the_contract_fails_on_a_forbidden_import(
     result = _lint(tmp_path, {"tests/components/leak.py": source})
     assert result.returncode != 0
     assert f"tests.components.leak -> {forbidden}" in result.stdout
+
+
+# A windtunnel tree whose public API `windtunnel.run.run` is exported from an internal
+# module named differently (#84, decision 8), and a demo using only the public API.
+DEMO_TREE = {
+    "windtunnel/__init__.py": "",
+    "windtunnel/run/__init__.py": "from windtunnel.run.runner import run\n",
+    "windtunnel/run/runner.py": "def run() -> None: ...\n",
+    "demos/__init__.py": "",
+    "demos/ok.py": "import windtunnel.run\nfrom windtunnel.run import run\n",
+}
+
+
+def _lint_demos(root: Path, modules: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return _lint_tree(
+        root,
+        ["windtunnel", "demos"],
+        [DEMOS_PUBLIC_API, NEVER_DEMOS],
+        {**DEMO_TREE, **modules},
+    )
+
+
+def test_the_demo_contracts_keep_a_clean_tree(tmp_path: Path) -> None:
+    result = _lint_demos(tmp_path, {})
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_demo_importing_an_internal_module_breaks_its_contract(tmp_path: Path) -> None:
+    result = _lint_demos(tmp_path, {"demos/leak.py": "from windtunnel.run.runner import run\n"})
+    assert result.returncode != 0
+    assert "demos.leak -> windtunnel.run.runner" in result.stdout
+
+
+def test_windtunnel_importing_a_demo_breaks_its_contract(tmp_path: Path) -> None:
+    result = _lint_demos(tmp_path, {"windtunnel/leak.py": "from demos import ok\n"})
+    assert result.returncode != 0
+    assert "windtunnel.leak -> demos.ok" in result.stdout
