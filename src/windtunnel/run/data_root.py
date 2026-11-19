@@ -21,6 +21,11 @@ from windtunnel.run.errors import RunError
 DATA_ROOT_VARIABLE: Final = "WINDTUNNEL_DATA"
 APP_NAME: Final = "windtunnel"
 
+# The fixed subdirectories of every data root (ADR 0002, Data root).
+SNAPSHOTS_DIR: Final = "snapshots"
+RUNS_DIR: Final = "runs"
+LOGS_DIR: Final = "logs"
+
 
 class DataRootSource(StrEnum):
     """Where a resolved data root came from; the value is the text Run logs."""
@@ -32,10 +37,29 @@ class DataRootSource(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class ResolvedDataRoot:
-    """A data root and its source; `str()` gives e.g. `/x/windtunnel (argument)`."""
+    """A data root and its source; `str()` gives e.g. `/x/windtunnel (argument)`.
+
+    The layout of the data root is public, so Run, scripts and demos use the same paths.
+    The subdirectories are not created here.
+    """
 
     path: Path
     source: DataRootSource
+
+    @property
+    def snapshot_store(self) -> Path:
+        """The snapshot store, `<data root>/snapshots/`."""
+        return self.path / SNAPSHOTS_DIR
+
+    @property
+    def runs_dir(self) -> Path:
+        """The run result base directory, `<data root>/runs/` (ADR 0004)."""
+        return self.path / RUNS_DIR
+
+    @property
+    def logs_dir(self) -> Path:
+        """The directory of the per-run log files, `<data root>/logs/`."""
+        return self.path / LOGS_DIR
 
     def __str__(self) -> str:
         return f"{self.path} ({self.source})"
