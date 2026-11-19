@@ -26,6 +26,7 @@ from windtunnel.snapshot import (
     Dividend,
     ExplicitParameters,
     SnapshotContent,
+    SnapshotError,
     SnapshotExistsError,
     SnapshotNotFoundError,
     SnapshotRequest,
@@ -33,6 +34,7 @@ from windtunnel.snapshot import (
     SnapshotWriteError,
     Split,
     build_snapshot,
+    find_snapshot,
     read_snapshot,
     synthetic,
     write_snapshot,
@@ -533,3 +535,43 @@ def test_a_failure_after_the_temporary_directory_leaves_nothing(
         build_snapshot(store, make_request())
 
     assert store_entries(store) == []
+
+
+# --- finding a snapshot by its snapshot request ---------------------------------------
+
+
+def test_find_snapshot_returns_the_snapshot_built_from_an_equal_request(store: Path) -> None:
+    # Dividends, splits and attributes, so the whole request survives the manifest.
+    def request() -> SnapshotRequest:
+        return make_request(
+            dividends=(Dividend(Instrument("AAA"), TUE, 0.25),),
+            splits=(Split(Instrument("BBB"), WED, 2.0),),
+            attributes={"AAA": {"currency": "USD"}, "BBB": {"currency": "USD", "x": "y"}},
+        )
+
+    other = build_snapshot(store, make_request())
+    snapshot_id = build_snapshot(store, request())
+
+    assert find_snapshot(store, request()) == snapshot_id
+    assert find_snapshot(store, make_request()) == other
+
+
+def test_find_snapshot_returns_none_without_a_match(store: Path) -> None:
+    assert find_snapshot(store, make_request()) is None
+    build_snapshot(store, make_request())
+
+    assert find_snapshot(store, make_request(instruments=("AAA",))) is None
+
+
+def test_find_snapshot_fails_on_more_than_one_match(store: Path) -> None:
+    first = build_snapshot(store, make_request())
+    second = build_snapshot(store, make_request())
+
+    with pytest.raises(SnapshotError, match="2 snapshots") as excinfo:
+        find_snapshot(store, make_request())
+    assert first in str(excinfo.value) and second in str(excinfo.value)
+
+
+def test_find_snapshot_fails_on_a_missing_store(tmp_path: Path) -> None:
+    with pytest.raises(SnapshotError, match="not a directory"):
+        find_snapshot(tmp_path / "missing", make_request())
