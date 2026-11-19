@@ -180,7 +180,8 @@ def main() -> None:
     demo_path.mkdir(parents=True, exist_ok=True)
     demo_root = resolve_data_root(demo_path)
     for directory in (demo_root.runs_dir, demo_root.logs_dir):
-        shutil.rmtree(directory, ignore_errors=True)
+        if directory.exists():
+            shutil.rmtree(directory)
     demo_root.snapshot_store.mkdir(exist_ok=True)
 
     request = snapshot_request()
