@@ -14,7 +14,7 @@ from windtunnel.snapshot.errors import (
     SnapshotWriteError,
 )
 from windtunnel.snapshot.manifest import Manifest
-from windtunnel.snapshot.reader import Snapshot, read_snapshot
+from windtunnel.snapshot.reader import Snapshot, find_snapshot, read_snapshot
 from windtunnel.snapshot.request import (
     Bar,
     CalendarParameters,
@@ -41,6 +41,7 @@ __all__ = [
     "SnapshotWriteError",
     "Split",
     "build_snapshot",
+    "find_snapshot",
     "read_snapshot",
     "write_snapshot",
 ]

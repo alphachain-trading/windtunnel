@@ -16,8 +16,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from windtunnel.snapshot import schema
-from windtunnel.snapshot.errors import SnapshotNotFoundError
+from windtunnel.snapshot.errors import SnapshotError, SnapshotNotFoundError
 from windtunnel.snapshot.manifest import Manifest, parse_manifest
+from windtunnel.snapshot.request import SnapshotRequest
 
 _SNAPSHOT_ID = re.compile(r"[0-9a-f]{64}")
 
@@ -47,3 +48,27 @@ def read_snapshot(store: Path, snapshot_id: str) -> Snapshot:
         name: pq.read_table(directory / schema.file_name(name)) for name in schema.TABLE_NAMES
     }
     return Snapshot(snapshot_id=snapshot_id, manifest=manifest, **tables)
+
+
+def find_snapshot(store: Path, request: SnapshotRequest) -> str | None:
+    """The snapshot ID of the snapshot built from a snapshot request equal to `request`.
+
+    Every build gets its own snapshot ID (creation metadata), so this is how a caller
+    reuses a snapshot instead of building it again. Returns None when no snapshot in the
+    store matches; more than one match raises `SnapshotError`, never a silent choice.
+    A store that is not a directory raises `SnapshotError`.
+    """
+    if not store.is_dir():
+        raise SnapshotError(f"snapshot store {store} is not a directory")
+    matches = sorted(
+        directory.name
+        for directory in store.iterdir()
+        if _SNAPSHOT_ID.fullmatch(directory.name)
+        and parse_manifest((directory / schema.MANIFEST_FILE).read_bytes()).snapshot_request
+        == request
+    )
+    if len(matches) > 1:
+        raise SnapshotError(
+            f"{len(matches)} snapshots in {store} match the snapshot request: {matches}"
+        )
+    return matches[0] if matches else None
