@@ -124,7 +124,8 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
 
     `log_file` (a run option, ADR 0004) writes the run log to
     `<data root>/logs/<run ID>-<started at>.log` from the moment the run ID is known; it
-    is kept when the run fails. Logging never affects the run result.
+    is kept when the run fails. Failures before the run ID is known (data root, backend,
+    Stage 1 checks, provenance) produce no run log. Logging never affects the run result.
     """
     resolved = resolve_data_root(data_root)
     backend_class = _BACKENDS.get(config.backend)

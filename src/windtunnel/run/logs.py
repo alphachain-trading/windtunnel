@@ -41,12 +41,32 @@ class _OwnRunFilter(_RunIdFilter):
         return _run_id.get() == self._own
 
 
+class _NoTracebackFormatter(logging.Formatter):
+    """Formats a record without its traceback or stack.
+
+    The record is shared with other handlers, so the cached traceback text is hidden
+    only while this formatter runs and restored afterwards.
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        saved = record.exc_info, record.exc_text, record.stack_info
+        record.exc_info, record.exc_text, record.stack_info = None, None, None
+        try:
+            return super().format(record)
+        finally:
+            record.exc_info, record.exc_text, record.stack_info = saved
+
+
 class _ConsoleHandler(logging.StreamHandler):  # type: ignore[type-arg]  # stream type unused
     """Marks the handler `configure_console_logging` installs, so it is replaced, not added."""
 
 
 def configure_console_logging(level: int = logging.INFO) -> None:
     """Print windtunnel's log records to stderr, each line starting with the run ID.
+
+    Records are printed without tracebacks: a failed run prints `run failed: <message>`
+    here, its traceback once through the exception that reaches the caller, and the run
+    log keeps the full traceback.
 
     For callers (an example script, later a CLI); windtunnel never calls it. Calling it
     again replaces the handler. If the `windtunnel` logger's level is unset it becomes
@@ -60,7 +80,7 @@ def configure_console_logging(level: int = logging.INFO) -> None:
     handler = _ConsoleHandler()
     handler.setLevel(level)
     handler.addFilter(_RunIdFilter())
-    handler.setFormatter(logging.Formatter(FORMAT))
+    handler.setFormatter(_NoTracebackFormatter(FORMAT))
     logger.addHandler(handler)
     if logger.level == logging.NOTSET:
         logger.setLevel(level)
