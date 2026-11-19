@@ -19,6 +19,7 @@ parameter sweeps and optimisation.
 ## Structure
 - `src/windtunnel/`: the package (no application code yet)
 - `tests/`: pytest tests
+- `demos/`: runnable example scripts and templates; public windtunnel API only (import-linter), each run by `tests/test_demos.py`
 - `docs/architecture.md`: generated from the import-linter contracts in `pyproject.toml`; never edit by hand
 - `GLOSSARY.md`: domain terms; `docs/adr/`: architecture decision records (template and rules in `docs/adr/README.md`)
 
