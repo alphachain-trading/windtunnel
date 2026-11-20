@@ -11,6 +11,7 @@ from decimal import ROUND_HALF_EVEN, Decimal
 from windtunnel.kernel import (
     CASH_QUANTUM,
     PRICE_QUANTUM,
+    CostLineRow,
     Fill,
     Instrument,
     LedgerCashRow,
@@ -43,6 +44,7 @@ class InMemoryPortfolioAccounting:
         self._closed: Session | None = None
         self._ledger_cash: list[LedgerCashRow] = []
         self._ledger_positions: list[LedgerPositionRow] = []
+        self._cost_lines: list[CostLineRow] = []
 
     def book_fill(self, fill: Fill) -> None:
         _check_scale(fill.fill_price, PRICE_QUANTUM, "fill price")
@@ -110,3 +112,6 @@ class InMemoryPortfolioAccounting:
 
     def ledger_positions_table(self) -> tuple[LedgerPositionRow, ...]:
         return tuple(self._ledger_positions)
+
+    def cost_lines_table(self) -> tuple[CostLineRow, ...]:
+        return tuple(self._cost_lines)

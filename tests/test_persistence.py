@@ -16,6 +16,8 @@ import pytest
 
 from windtunnel.kernel import (
     ComponentConfig,
+    CostKind,
+    CostLineRow,
     FillConvention,
     FillRow,
     InitialCapital,
@@ -64,6 +66,10 @@ CONFIG = RunConfig(
 TABLES = ResultTables(
     ledger_cash=(LedgerCashRow(S1, Decimal("1000.00")), LedgerCashRow(S2, Decimal("900.00"))),
     ledger_positions=(LedgerPositionRow(S2, AAA, 10, Decimal("10.000000"), False),),
+    cost_lines=(
+        CostLineRow(S2, AAA, CostKind.BROKERAGE, 1, Decimal("1.00")),
+        CostLineRow(S2, AAA, CostKind.BORROW, None, Decimal("0.05")),
+    ),
     orders=(OrderRow(1, S1, AAA, 10, S2, PriceField.OPEN, OrderStatus.FILLED, None),),
     fills=(FillRow(1, 1, S2, AAA, 10, Decimal("10.000000"), Decimal("10.000000")),),
 )
@@ -107,10 +113,14 @@ def test_round_trip(tmp_path: Path) -> None:
             TABLES,
             fills=(FillRow(1, 1, S2, AAA, 10, Decimal("10.0000001"), Decimal("10.000000")),),
         ),
+        replace(
+            TABLES,
+            cost_lines=(CostLineRow(S2, AAA, CostKind.CAT_FEE, 1, Decimal("0.005")),),
+        ),
         replace(TABLES, ledger_cash=(LedgerCashRow(S1, Decimal("1E+36")),)),
         replace(TABLES, ledger_cash=(LedgerCashRow(S1, Decimal("NaN")),)),
     ],
-    ids=["cash-scale-3", "price-scale-7", "over-precision", "nan"],
+    ids=["cash-scale-3", "price-scale-7", "cost-scale-3", "over-precision", "nan"],
 )
 def test_an_off_scale_decimal_writes_nothing(tmp_path: Path, tables: ResultTables) -> None:
     base = tmp_path / "runs"
