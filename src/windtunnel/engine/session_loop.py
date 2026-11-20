@@ -20,7 +20,7 @@ from windtunnel.portfolio_accounting import PortfolioAccounting
 from windtunnel.snapshot import Snapshot
 from windtunnel.strategy_interface import DataView
 
-# A backend's fill price of an order from its reference price; slippage is #57.
+# A backend's fill price of an order from its reference price, after its slippage.
 type FillPrice = Callable[[Order, Decimal], Decimal]
 
 _logger = logging.getLogger(__name__)
