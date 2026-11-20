@@ -24,6 +24,7 @@ flowchart LR
     decision_pipeline["decision_pipeline"]
     engine["engine"]
     experiments["experiments"]
+    importers["importers"]
     order_management["order_management"]
     persistence["persistence"]
     portfolio_accounting["portfolio_accounting"]
@@ -46,6 +47,7 @@ flowchart LR
     experiments --> analysis
     experiments --> persistence
     experiments --> run
+    importers --> snapshot
     order_management --> strategy_interface
     portfolio_accounting --> cost_model
     run --> analysis

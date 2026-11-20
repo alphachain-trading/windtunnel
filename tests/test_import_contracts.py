@@ -138,3 +138,50 @@ def test_windtunnel_importing_a_demo_breaks_its_contract(tmp_path: Path) -> None
     result = _lint_demos(tmp_path, {"windtunnel/leak.py": "from demos import ok\n"})
     assert result.returncode != 0
     assert "windtunnel.leak -> demos.ok" in result.stdout
+
+
+# #68, decision 3: only windtunnel.importers imports the libraries of the yfinance extra.
+ONLY_IMPORTERS = "only importers imports yfinance and exchange_calendars"
+NO_IMPORTERS = "no windtunnel package imports importers"
+
+
+def _framework_tree() -> dict[str, str]:
+    """An empty package for every source module of the two importer contracts."""
+    packages = {
+        module
+        for name in (ONLY_IMPORTERS, NO_IMPORTERS)
+        for module in _contract(name)["source_modules"]
+    }
+    tree = {"windtunnel/__init__.py": ""}
+    for module in sorted(packages | {"windtunnel.importers"}):
+        tree[module.replace(".", "/") + "/__init__.py"] = ""
+    tree["windtunnel/importers/ok.py"] = "import exchange_calendars\nimport yfinance\n"
+    return tree
+
+
+def _lint_importers(root: Path, modules: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return _lint_tree(
+        root, ["windtunnel"], [ONLY_IMPORTERS, NO_IMPORTERS], {**_framework_tree(), **modules}
+    )
+
+
+def test_the_importer_contracts_keep_a_clean_tree(tmp_path: Path) -> None:
+    result = _lint_importers(tmp_path, {})
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("library", ["yfinance", "exchange_calendars"])
+def test_a_framework_package_importing_an_importer_library_breaks_its_contract(
+    tmp_path: Path, library: str
+) -> None:
+    result = _lint_importers(tmp_path, {"windtunnel/engine/leak.py": f"import {library}\n"})
+    assert result.returncode != 0
+    assert f"windtunnel.engine.leak -> {library}" in result.stdout
+
+
+def test_a_framework_package_importing_importers_breaks_its_contract(tmp_path: Path) -> None:
+    result = _lint_importers(
+        tmp_path, {"windtunnel/run/leak.py": "from windtunnel.importers import ok\n"}
+    )
+    assert result.returncode != 0
+    assert "windtunnel.run.leak -> windtunnel.importers.ok" in result.stdout
