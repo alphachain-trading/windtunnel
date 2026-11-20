@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from windtunnel.components.borrow.flat_borrow import FlatBorrow
 from windtunnel.components.commission.ibkr_fixed import IbkrFixed
 from windtunnel.kernel import CostKind, Fill, Instrument, PriceField, Session
 
@@ -173,3 +174,57 @@ class TestIbkrFixed:
     def test_invalid_parameters_are_rejected(self, params: Any, message: str) -> None:
         with pytest.raises(ValueError, match=message):
             IbkrFixed(params)
+
+
+def flat_borrow(rate: str, day_count: str) -> FlatBorrow:
+    return FlatBorrow({"borrow_rate_annual": rate, "day_count": day_count})
+
+
+class TestFlatBorrow:
+    @pytest.mark.parametrize(
+        ("day_count", "calendar_days", "expected"),
+        [
+            # Friday to Monday, charged in arrears at Monday's mark: 3 calendar days.
+            # 100,000 * 0.003 * 3 / 360 = 2.50
+            ("ACT/360", 3, "2.50"),
+            # 100,000 * 0.003 * 3 / 365 = 2.4657... -> 2.47
+            ("ACT/365", 3, "2.47"),
+            # One night: 100,000 * 0.003 / 360 = 0.8333... -> 0.83
+            ("ACT/360", 1, "0.83"),
+            # 100,000 * 0.003 / 365 = 0.8219... -> 0.82
+            ("ACT/365", 1, "0.82"),
+        ],
+        ids=["weekend-360", "weekend-365", "night-360", "night-365"],
+    )
+    def test_charged_in_arrears_across_a_weekend_gap(
+        self, day_count: str, calendar_days: int, expected: str
+    ) -> None:
+        amount = flat_borrow("0.003", day_count).borrow(Decimal("100000.000000"), calendar_days)
+        assert amount == Decimal(expected)
+        assert amount.as_tuple().exponent == -2
+
+    def test_rounded_once_half_even(self) -> None:
+        # 1,000 * 0.003 * 3 / 360 = 0.025 -> 0.02 (half-up 0.03)
+        assert flat_borrow("0.003", "ACT/360").borrow(Decimal("1000"), 3) == Decimal("0.02")
+
+    def test_a_tie_after_division_rounds_half_even(self) -> None:
+        # 1,010 * 0.18 * 1 / 360 = 0.505 exactly -> 0.50 (half-up 0.51)
+        assert flat_borrow("0.18", "ACT/360").borrow(Decimal("1010"), 1) == Decimal("0.50")
+
+    def test_a_zero_rate_charges_nothing(self) -> None:
+        assert flat_borrow("0", "ACT/360").borrow(Decimal("100000"), 3) == Decimal("0.00")
+
+    @pytest.mark.parametrize(
+        ("params", "message"),
+        [
+            ({"borrow_rate_annual": "0.003"}, "takes exactly"),
+            ({"borrow_rate_annual": 0.003, "day_count": "ACT/360"}, "written as a str"),
+            ({"borrow_rate_annual": "-0.003", "day_count": "ACT/360"}, ">= 0"),
+            ({"borrow_rate_annual": "NaN", "day_count": "ACT/360"}, ">= 0"),
+            ({"borrow_rate_annual": "0.003", "day_count": "30/360"}, "day_count"),
+        ],
+        ids=["missing", "float", "negative", "nan", "unknown-day-count"],
+    )
+    def test_invalid_parameters_are_rejected(self, params: Any, message: str) -> None:
+        with pytest.raises(ValueError, match=message):
+            FlatBorrow(params)
