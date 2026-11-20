@@ -70,6 +70,12 @@ def write_snapshot(store: Path, request: SnapshotRequest, content: SnapshotConte
         table = table.sort_by([(key, "ascending") for key in schema.SORT_KEYS[name]])
         files[schema.file_name(name)] = _parquet_bytes(table)
 
+    library_versions = {"pyarrow": pa.__version__, "windtunnel": version("windtunnel")}
+    clashes = sorted(set(content.library_versions) & set(library_versions))
+    if clashes:
+        raise SnapshotWriteError(f"importer library versions clash with the writer's: {clashes}")
+    library_versions.update(content.library_versions)
+
     creation_nonce = uuid4()
     manifest = Manifest(
         snapshot_schema_version=schema.SNAPSHOT_SCHEMA_VERSION,
@@ -79,7 +85,7 @@ def write_snapshot(store: Path, request: SnapshotRequest, content: SnapshotConte
         snapshot_request=request,
         file_hashes={name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
         importer=content.importer,
-        library_versions={"pyarrow": pa.__version__, "windtunnel": version("windtunnel")},
+        library_versions=library_versions,
         created_at=_utc_now(),
         creation_nonce=creation_nonce,
     )

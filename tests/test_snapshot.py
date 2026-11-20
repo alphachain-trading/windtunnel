@@ -515,6 +515,26 @@ def test_guard_key_columns_not_null(store: Path) -> None:
     assert store_entries(store) == []
 
 
+def test_importer_library_versions_go_into_the_manifest(store: Path) -> None:
+    request = make_request()
+    content = replace(content_of(request), library_versions={"somelib": "1.2.3"})
+    snapshot_id = write_snapshot(store, request, content)
+    versions = read_snapshot(store, snapshot_id).manifest.library_versions
+    assert dict(versions) == {
+        "pyarrow": pa.__version__,
+        "windtunnel": versions["windtunnel"],
+        "somelib": "1.2.3",
+    }
+
+
+def test_importer_library_versions_may_not_override_the_writers(store: Path) -> None:
+    request = make_request()
+    content = replace(content_of(request), library_versions={"pyarrow": "0.0"})
+    with pytest.raises(SnapshotWriteError, match=r"clash with the writer's: \['pyarrow'\]"):
+        write_snapshot(store, request, content)
+    assert store_entries(store) == []
+
+
 def test_guard_calendar_timezone(store: Path) -> None:
     request = make_request()
     content = replace(content_of(request), calendar_timezone="Synth/Nowhere")
