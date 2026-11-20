@@ -15,6 +15,10 @@ scratch snapshot store, with `yfinance.Ticker` replaced by responses from
 `tests/yfinance_responses.py`, which fills the demo's download cache in the test's
 temporary data root. The demo runs then read only that cache. Demos without a
 preparation step stay covered without test changes.
+
+The preparation step returns the `instruments` table (with `fetched_at`) of its scratch
+snapshot. After both runs the demo's snapshot must have an equal table: the demo read
+the prepared cache entries instead of downloading, which would give new fetch times.
 """
 
 from __future__ import annotations
@@ -28,12 +32,14 @@ from datetime import date
 from pathlib import Path
 from types import ModuleType
 
+import pyarrow as pa
 import pytest
 import yfinance  # type: ignore[import-untyped]  # no stubs or py.typed
 
 from tests import yfinance_responses as yr
 from windtunnel.importers import build_yfinance_snapshot
 from windtunnel.run import resolve_data_root
+from windtunnel.snapshot import read_snapshot
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEMOS = sorted(p for p in (REPO_ROOT / "demos").glob("*.py") if p.name != "__init__.py")
@@ -50,7 +56,7 @@ def _load(demo: Path) -> ModuleType:
 
 def _prepare_yfinance_snapshot(
     demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+) -> pa.Table:
     """Fill the demo's download cache from fixture responses, through the real importer."""
     request = _load(demo).snapshot_request()
     # One price level per ticker, so the responses differ.
@@ -69,10 +75,11 @@ def _prepare_yfinance_snapshot(
     demo_root = resolve_data_root(data_root / "demo-data" / demo.stem)
     scratch_store = data_root / "scratch-snapshots"
     scratch_store.mkdir()
-    build_yfinance_snapshot(scratch_store, demo_root.download_cache, request)
+    snapshot_id = build_yfinance_snapshot(scratch_store, demo_root.download_cache, request)
+    return read_snapshot(scratch_store, snapshot_id).instruments
 
 
-PREPARATIONS: dict[str, Callable[[Path, Path, pytest.MonkeyPatch], None]] = {
+PREPARATIONS: dict[str, Callable[[Path, Path, pytest.MonkeyPatch], pa.Table]] = {
     "yfinance_snapshot": _prepare_yfinance_snapshot,
 }
 
@@ -88,8 +95,9 @@ def test_a_demo_runs_twice_in_a_row(
     data_root = tmp_path / "data"
     data_root.mkdir()
     (data_root / "demo-data" / demo.stem).mkdir(parents=True)
-    if demo.stem in PREPARATIONS:
-        PREPARATIONS[demo.stem](demo, data_root, monkeypatch)
+    prepared = (
+        PREPARATIONS[demo.stem](demo, data_root, monkeypatch) if demo.stem in PREPARATIONS else None
+    )
     env = {**os.environ, "WINDTUNNEL_DATA": str(data_root)}
     snapshot_store = data_root / "demo-data" / demo.stem / "snapshots"
     listings: list[list[str]] = []
@@ -109,3 +117,6 @@ def test_a_demo_runs_twice_in_a_row(
     first, second = listings
     assert first, f"no snapshot in {snapshot_store}"
     assert second == first
+    if prepared is not None:
+        (snapshot_id,) = second
+        assert read_snapshot(snapshot_store, snapshot_id).instruments == prepared
