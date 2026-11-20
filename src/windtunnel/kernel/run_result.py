@@ -17,10 +17,17 @@ from windtunnel.kernel.session import Session
 
 
 class OrderStatus(StrEnum):
-    """The closed set of `orders.status`; only `filled` occurs until #55."""
+    """The closed set of `orders.status`."""
 
     FILLED = "filled"
     EXPIRED = "expired"
+
+
+class ExpiryReason(StrEnum):
+    """The closed set of `orders.expiry_reason` (ADR 0001, Orders; ADR 0004, Period)."""
+
+    MISSING_PRICE = "missing price"
+    AFTER_END_OF_PERIOD = "after end of period"
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +53,8 @@ class LedgerPositionRow:
 class OrderRow:
     """One row of `orders`.
 
-    `fill_session` is None only for an order whose fill slot lies after the period end.
+    `fill_session` is None only for an order whose fill slot lies after the period end;
+    `expiry_reason` is None exactly for a filled order.
     """
 
     order_id: int
@@ -56,7 +64,7 @@ class OrderRow:
     fill_session: Session | None
     price_field: PriceField
     status: OrderStatus
-    expiry_reason: str | None
+    expiry_reason: ExpiryReason | None
 
 
 @dataclass(frozen=True, slots=True)

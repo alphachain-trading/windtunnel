@@ -25,6 +25,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from windtunnel.kernel import (
+    ExpiryReason,
     FillRow,
     Instrument,
     JsonValue,
@@ -233,7 +234,7 @@ _ROW_READERS: Final[dict[str, Callable[[dict[str, Any]], object]]] = {
         fill_session=_optional_session(r["fill_session"]),
         price_field=PriceField(r["price_field"]),
         status=OrderStatus(r["status"]),
-        expiry_reason=r["expiry_reason"],
+        expiry_reason=None if r["expiry_reason"] is None else ExpiryReason(r["expiry_reason"]),
     ),
     "fills": lambda r: FillRow(
         fill_id=r["fill_id"],
