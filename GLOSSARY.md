@@ -145,9 +145,9 @@ its previous fitted state, e.g. when an adopt condition in its parameters is not
 Later decisions use the fitted state until a refit changes it.
 
 **Refit schedule**:
-A required rule of the run config over the trading calendar that picks the
-sessions on which the strategy may refit (see Refit), e.g. the last session of each
-ISO week. Distinct
+A required rule of the run config over the snapshot's calendar that picks the sessions
+on which the strategy may refit (see Refit); the Engine calls the refit only on those
+within the run's period. E.g. the last session of each ISO week. Distinct
 from the legacy *as-of date* and *fit date*.
 
 **Snapshot**:
