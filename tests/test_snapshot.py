@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, time
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import pyarrow as pa
@@ -33,6 +34,8 @@ from windtunnel.snapshot import (
     SnapshotRequestError,
     SnapshotWriteError,
     Split,
+    SyntheticParameters,
+    YfinanceParameters,
     build_snapshot,
     find_snapshot,
     read_snapshot,
@@ -66,31 +69,31 @@ def make_request(
     splits: tuple[Split, ...] = (),
     attributes: dict[str, dict[str, str]] | None = None,
     generator: str = "explicit",
-    source: str = "synthetic",
 ) -> SnapshotRequest:
     if bars is None:
         bars = constant("AAA", SESSIONS, 10.0) + constant("BBB", SESSIONS, 20.0)
     if attributes is None:
         attributes = {"AAA": {"currency": "USD"}, "BBB": {"currency": "USD"}}
     return SnapshotRequest(
-        source=source,
         instruments=tuple(Instrument(i) for i in instruments),
         period_start=Session(period[0]),
         period_end=Session(period[1]),
         exchange="SYNTH",
-        generator=generator,
-        seed=0,
-        generator_parameters=ExplicitParameters(
-            calendar=CalendarParameters(
-                sessions=tuple(Session(d) for d in sessions),
-                open_time=time(9, 30),
-                close_time=time(16, 0),
-                timezone=TZ,
+        source_parameters=SyntheticParameters(
+            generator=generator,
+            seed=0,
+            generator_parameters=ExplicitParameters(
+                calendar=CalendarParameters(
+                    sessions=tuple(Session(d) for d in sessions),
+                    open_time=time(9, 30),
+                    close_time=time(16, 0),
+                    timezone=TZ,
+                ),
+                bars=bars,
+                dividends=dividends,
+                splits=splits,
+                instrument_attributes={Instrument(k): v for k, v in attributes.items()},
             ),
-            bars=bars,
-            dividends=dividends,
-            splits=splits,
-            instrument_attributes={Instrument(k): v for k, v in attributes.items()},
         ),
     )
 
@@ -288,10 +291,87 @@ def test_an_unknown_generator_fails(store: Path) -> None:
     assert store_entries(store) == []
 
 
-def test_an_unknown_source_fails(store: Path) -> None:
+def test_build_snapshot_refuses_a_source_with_its_own_importer(store: Path) -> None:
+    request = replace(make_request(), source_parameters=YfinanceParameters())
     with pytest.raises(SnapshotRequestError, match="unknown source 'yfinance'"):
-        build_snapshot(store, make_request(source="yfinance"))
+        build_snapshot(store, request)
     assert store_entries(store) == []
+
+
+# --- snapshot request as a tagged union over the sources (#68) ---------------------------
+
+
+def test_the_source_is_the_tag_of_the_parameter_type() -> None:
+    assert make_request().source == "synthetic"
+    assert replace(make_request(), source_parameters=YfinanceParameters()).source == "yfinance"
+
+
+def test_untyped_source_parameters_are_refused() -> None:
+    with pytest.raises(SnapshotRequestError, match="source_parameters must be one of"):
+        replace(make_request(), source_parameters={"generator": "explicit"})  # type: ignore[arg-type]  # the guard under test
+
+
+def test_a_synthetic_request_keeps_its_flat_manifest_form(store: Path) -> None:
+    # The form before the tagged union, so existing synthetic snapshots stay readable.
+    snapshot_id = build_snapshot(store, make_request())
+    raw = json.loads((store / snapshot_id / "manifest.json").read_bytes())
+    assert set(raw["snapshot_request"]) == {
+        "source",
+        "instruments",
+        "period_start",
+        "period_end",
+        "exchange",
+        "generator",
+        "seed",
+        "generator_parameters",
+    }
+    assert raw["snapshot_request"]["source"] == "synthetic"
+
+
+def _rewrite_manifest(
+    store: Path, snapshot_id: str, change: Callable[[dict[str, Any]], None]
+) -> str:
+    """Copy a snapshot under the ID of its changed manifest; returns the new ID."""
+    source = store / snapshot_id
+    raw = json.loads((source / "manifest.json").read_bytes())
+    change(raw)
+    data = canonical_bytes(raw)
+    new_id = hashlib.sha256(data).hexdigest()
+    target = store / new_id
+    target.mkdir()
+    for path in source.iterdir():
+        (target / path.name).write_bytes(path.read_bytes())
+    (target / "manifest.json").chmod(stat.S_IRUSR | stat.S_IWUSR)
+    (target / "manifest.json").write_bytes(data)
+    return new_id
+
+
+def test_a_yfinance_request_round_trips_through_the_manifest(store: Path) -> None:
+    snapshot_id = build_snapshot(store, make_request())
+
+    def to_yfinance(raw: dict[str, Any]) -> None:
+        request = raw["snapshot_request"]
+        for key in ("generator", "seed", "generator_parameters"):
+            del request[key]
+        request["source"] = "yfinance"
+        request["exchange"] = "XNYS"
+
+    new_id = _rewrite_manifest(store, snapshot_id, to_yfinance)
+    request = read_snapshot(store, new_id).manifest.snapshot_request
+    assert request.source_parameters == YfinanceParameters()
+    assert request.exchange == "XNYS"
+    assert request.instruments == (Instrument("AAA"), Instrument("BBB"))
+
+
+def test_reading_a_manifest_with_an_unknown_source_fails(store: Path) -> None:
+    snapshot_id = build_snapshot(store, make_request())
+
+    def to_unknown(raw: dict[str, Any]) -> None:
+        raw["snapshot_request"]["source"] = "nowhere"
+
+    new_id = _rewrite_manifest(store, snapshot_id, to_unknown)
+    with pytest.raises(SnapshotError, match="unknown source 'nowhere'"):
+        read_snapshot(store, new_id)
 
 
 # --- writer guards -----------------------------------------------------------------------
