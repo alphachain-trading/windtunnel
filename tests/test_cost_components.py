@@ -1,0 +1,175 @@
+"""The Stage 1 cost components, tested on the component (ADR 0007, Hand-verifiable cases).
+
+Pure formulas are tested here; booking and the run-level behaviour are in
+`tests/test_costs.py`. Every expected value is derived by hand in the comments.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+import pytest
+
+from windtunnel.components.commission.ibkr_fixed import IbkrFixed
+from windtunnel.kernel import CostKind, Fill, Instrument, PriceField, Session
+
+B, SEC, TAF, CAT = CostKind.BROKERAGE, CostKind.SEC_FEE, CostKind.FINRA_TAF, CostKind.CAT_FEE
+
+IBKR_PARAMS = {
+    "per_share": "0.005",
+    "min_per_order": "1.00",
+    "max_pct_of_trade_value": "0.01",
+    "sec_fee_rate_on_sale_value": "0",
+    "taf_rate_per_share_sold": "0",
+    "taf_max_per_trade": "0",
+    "cat_rate_per_share": "0",
+}
+
+
+def fill(quantity: int, price: str) -> Fill:
+    return Fill(
+        fill_id=1,
+        order_id=1,
+        instrument=Instrument("AAA"),
+        session=Session(date(2026, 3, 3)),
+        price_field=PriceField.OPEN,
+        quantity=quantity,
+        reference_price=Decimal(price),
+        fill_price=Decimal(price),
+    )
+
+
+def lines(params: dict[str, str], quantity: int, price: str) -> dict[CostKind, Decimal]:
+    return dict(IbkrFixed(params).commission_lines(fill(quantity, price)))
+
+
+@dataclass(frozen=True)
+class IbkrCase:
+    """One commission case with its source; real IBKR statements join as further rows."""
+
+    source: str
+    quantity: int
+    price: str
+    brokerage: str
+
+
+# ADR 0004, Consequences: IBKR's published Fixed examples, brokerage only (retrieved
+# 2026-11-10). Rows from real IBKR statements are added here with their statement source.
+IBKR_PUBLISHED = "interactivebrokers.com, Commissions, Stocks, United States (Fixed)"
+IBKR_CASES = [
+    # 100 * 0.005 = 0.50 < minimum 1.00; cap 0.01 * 2,500 = 25 -> 1.00
+    IbkrCase(IBKR_PUBLISHED, 100, "25.00", "1.00"),
+    # 1,000 * 0.005 = 5.00; cap 0.01 * 25,000 = 250 -> 5.00
+    IbkrCase(IBKR_PUBLISHED, 1000, "25.00", "5.00"),
+    # 1,000 * 0.005 = 5.00 > cap 0.01 * 250 = 2.50 -> 2.50
+    IbkrCase(IBKR_PUBLISHED, 1000, "0.25", "2.50"),
+]
+
+
+class TestIbkrFixed:
+    @pytest.mark.parametrize("case", IBKR_CASES, ids=lambda c: f"{c.quantity}@{c.price}")
+    def test_the_published_examples(self, case: IbkrCase) -> None:
+        zero = Decimal("0.00")
+        assert lines(IBKR_PARAMS, case.quantity, case.price) == {
+            B: Decimal(case.brokerage),
+            SEC: zero,
+            TAF: zero,
+            CAT: zero,
+        }
+
+    def test_the_cap_wins_over_the_minimum(self) -> None:
+        # 100 * 0.005 = 0.50 -> minimum 1.00; cap 0.01 * 50.00 = 0.50 -> 0.50
+        assert lines(IBKR_PARAMS, 100, "0.50")[B] == Decimal("0.50")
+
+    def test_regulatory_fees_on_a_sell(self) -> None:
+        params = IBKR_PARAMS | {
+            "sec_fee_rate_on_sale_value": "0.0000278",
+            "taf_rate_per_share_sold": "0.000166",
+            "taf_max_per_trade": "8.30",
+            "cat_rate_per_share": "0.000035",
+        }
+        # Sell 1,000 at 20.00, v = 20,000: brokerage 5.00; SEC 0.556 -> 0.56;
+        # TAF 0.166 -> 0.17; CAT 0.035 -> half-even 0.04 (3.5 cents, 3 odd, up).
+        assert lines(params, -1000, "20.00") == {
+            B: Decimal("5.00"),
+            SEC: Decimal("0.56"),
+            TAF: Decimal("0.17"),
+            CAT: Decimal("0.04"),
+        }
+
+    def test_the_taf_maximum_per_trade(self) -> None:
+        params = IBKR_PARAMS | {"taf_rate_per_share_sold": "0.000166", "taf_max_per_trade": "8.30"}
+        # 100,000 * 0.000166 = 16.60 > maximum 8.30
+        assert lines(params, -100_000, "1.00")[TAF] == Decimal("8.30")
+
+    def test_sec_fee_and_taf_only_on_sells(self) -> None:
+        params = IBKR_PARAMS | {
+            "sec_fee_rate_on_sale_value": "0.0000278",
+            "taf_rate_per_share_sold": "0.000166",
+            "taf_max_per_trade": "8.30",
+            "cat_rate_per_share": "0.000035",
+        }
+        # Buy 1,000 at 20.00: brokerage 5.00; no SEC fee, no TAF; CAT 0.035 -> 0.04.
+        assert lines(params, 1000, "20.00") == {
+            B: Decimal("5.00"),
+            SEC: Decimal("0.00"),
+            TAF: Decimal("0.00"),
+            CAT: Decimal("0.04"),
+        }
+
+    @pytest.mark.parametrize(
+        ("changes", "quantity", "price", "kind", "expected"),
+        [
+            # 117 * 0.005 = 0.585, no minimum, cap 100 % -> half-even 0.58 (half-up 0.59)
+            (
+                {"min_per_order": "0", "max_pct_of_trade_value": "1"},
+                117,
+                "10.00",
+                B,
+                "0.58",
+            ),
+            # Sell 100 at 10.00: 1,000 * 0.000025 = 0.025 -> 0.02 (half-up 0.03)
+            ({"sec_fee_rate_on_sale_value": "0.000025"}, -100, "10.00", SEC, "0.02"),
+            # Sell 100: 100 * 0.00045 = 0.045 -> 0.04 (half-up 0.05)
+            (
+                {"taf_rate_per_share_sold": "0.00045", "taf_max_per_trade": "8.30"},
+                -100,
+                "10.00",
+                TAF,
+                "0.04",
+            ),
+            # 100 * 0.00025 = 0.025 -> 0.02 (half-up 0.03)
+            ({"cat_rate_per_share": "0.00025"}, -100, "10.00", CAT, "0.02"),
+        ],
+        ids=["brokerage", "sec_fee", "finra_taf", "cat_fee"],
+    )
+    def test_each_line_is_rounded_to_the_cent_half_even(
+        self, changes: dict[str, str], quantity: int, price: str, kind: CostKind, expected: str
+    ) -> None:
+        assert lines(IBKR_PARAMS | changes, quantity, price)[kind] == Decimal(expected)
+
+    def test_the_fee_base_is_the_exact_trade_value(self) -> None:
+        # Decision 3 on #57: v = 200 * 5.000020 = 1,000.004, not the booked 1,000.00.
+        # SEC 1,000.004 * 0.000025 = 0.0250001 -> 0.03; on 1,000.00 it would be 0.02.
+        params = IBKR_PARAMS | {"sec_fee_rate_on_sale_value": "0.000025"}
+        assert lines(params, -200, "5.000020")[SEC] == Decimal("0.03")
+
+    @pytest.mark.parametrize(
+        ("params", "message"),
+        [
+            ({k: v for k, v in IBKR_PARAMS.items() if k != "per_share"}, "takes exactly"),
+            (IBKR_PARAMS | {"extra": "0"}, "takes exactly"),
+            (IBKR_PARAMS | {"per_share": 0.005}, "written as a str"),
+            (IBKR_PARAMS | {"per_share": "abc"}, "not a decimal number"),
+            (IBKR_PARAMS | {"per_share": "-0.005"}, ">= 0"),
+            (IBKR_PARAMS | {"per_share": "NaN"}, ">= 0"),
+            (IBKR_PARAMS | {"per_share": "Infinity"}, ">= 0"),
+        ],
+        ids=["missing", "extra", "float", "not-decimal", "negative", "nan", "infinite"],
+    )
+    def test_invalid_parameters_are_rejected(self, params: Any, message: str) -> None:
+        with pytest.raises(ValueError, match=message):
+            IbkrFixed(params)
