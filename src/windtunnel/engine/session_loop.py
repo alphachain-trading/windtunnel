@@ -1,19 +1,19 @@
-"""The reference session loop (ADR 0001, Step order; ADR 0008, Engine row).
-
-Stage 1 subset: refit schedule `never` (checked by Run; the other rules are #56).
-"""
+"""The reference session loop (ADR 0001, Step order; ADR 0008, Engine row)."""
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
+from typing import cast
 
 from windtunnel.engine.data_view import data_view, load_market_data
 from windtunnel.engine.engine import DecisionPipeline
 from windtunnel.engine.mark_price import mark_prices
 from windtunnel.engine.reference_price import fill_slot, reference_price
+from windtunnel.engine.refit_schedule import refit_sessions
 from windtunnel.kernel import ExpiryReason, FillSlot, Order, RunConfig, Session
 from windtunnel.order_management import OrderManagement
 from windtunnel.portfolio_accounting import PortfolioAccounting
@@ -130,6 +130,13 @@ def reference_session_loop(
     for name in ("history_start", "period_start", "period_end"):
         if getattr(config, name) not in sessions:
             raise SessionLoopError(f"{name} {getattr(config, name)} is not a snapshot session")
+    # Over the snapshot's whole calendar, not the period's (decision 1 on #56); the period
+    # only selects the refit sessions on which the refit is called. The snapshot schema
+    # makes the column non-null (ADR 0002).
+    calendar = cast("list[date]", snapshot.calendar.column("session").to_pylist())
+    refits = refit_sessions(
+        config.strategies[0].refit_schedule, tuple(Session(s) for s in calendar)
+    )
     settlement = _Settlement(accounting, order_management, fill_price)
     queued: list[_Queued] = []
     view: DataView | None = None
@@ -143,7 +150,10 @@ def reference_session_loop(
         settlement.close()
         # Step 2: mark-to-market at close t; the ledger rows of t stay open.
         settlement.mark(view)
-        # Step 3: the decision pipeline (refit schedule `never`, so no refit).
+        # Step 3: on a refit session the refit, then the decision pipeline, both with the
+        # same data view.
+        if session in refits:
+            pipeline.refit(session, view)
         orders = pipeline.decide(session, view, accounting.portfolio_view())
         # Step 4: queue the orders at their fill slots; None lies after the period end.
         queued.extend((o, fill_slot(session, config.fill_convention, sessions)) for o in orders)

@@ -7,15 +7,21 @@ The Scripted strategy checks the refit sessions it expects. All values are inven
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
+from numpy.typing import NDArray
 
+from tests.components.scripted_strategy import ScriptedExpectationError
 from tests.synthetic_paths import constant
 from tests.synthetic_snapshots import build_snapshot
+from windtunnel.decision_pipeline import DecisionPipeline, DecisionPipelineError
 from windtunnel.kernel import (
     ComponentConfig,
     FillConvention,
@@ -28,6 +34,7 @@ from windtunnel.kernel import (
     StrategyEntry,
 )
 from windtunnel.run import RunError, run
+from windtunnel.strategy_interface import BarField, DataView
 
 AAA = Instrument("AAA")
 FIRST = Session(date(2026, 3, 2))
@@ -88,3 +95,123 @@ def test_a_strategy_without_refit_fails_even_under_never(data_root: Path, snapsh
     with pytest.raises(RunError, match=r"lacks \['refit'\]"):
         run(config, data_root=data_root, log_file=False)
     assert not (data_root / "runs").exists() or not any((data_root / "runs").iterdir())
+
+
+def d(day: int) -> Session:
+    return Session(date(2026, 3, day))
+
+
+def scripted(expected: tuple[Session, ...]) -> dict[str, Any]:
+    return {"min_history": 1, "schedule": (), "expected_refit_sessions": expected}
+
+
+def no_run_result(data_root: Path) -> bool:
+    runs = data_root / "runs"
+    return not runs.exists() or not any(runs.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("schedule", "expected"),
+    [
+        # The refit sessions of the snapshot's calendar are 03-06, 03-13 and 03-20. 03-06
+        # lies before period_start and 03-20 after period_end, so neither is called;
+        # period_end 03-13 is, and it is a refit session only because the snapshot's
+        # calendar continues with 03-16 (decision 1 on #56).
+        pytest.param(RefitSchedule.LAST_SESSION_OF_ISO_WEEK, (d(13),), id="period-filter"),
+        pytest.param(
+            RefitSchedule.EVERY_SESSION, (d(9), d(10), d(11), d(12), d(13)), id="every-session"
+        ),
+        pytest.param(RefitSchedule.NEVER, (), id="never"),
+    ],
+)
+def test_refit_is_called_on_exactly_the_refit_sessions_of_the_period(
+    data_root: Path, snapshot_id: str, schedule: RefitSchedule, expected: tuple[Session, ...]
+) -> None:
+    # The Scripted strategy fails the run on an unexpected or a missed refit, on a refit
+    # after its session's decide and on a data view not ending at the refit session.
+    run(make_config(snapshot_id, schedule, params=scripted(expected)), data_root=data_root)
+
+
+@dataclass(frozen=True)
+class _OneSessionEarly:
+    """`view` without its last session: what the previous session's data view shows."""
+
+    view: DataView
+
+    @property
+    def sessions(self) -> tuple[Session, ...]:
+        return self.view.sessions[:-1]
+
+    @property
+    def instruments(self) -> tuple[Instrument, ...]:
+        return self.view.instruments
+
+    def bars(
+        self,
+        field: BarField,
+        instruments: Sequence[Instrument] | None = None,
+        lookback: int | None = None,
+    ) -> NDArray[np.float64]:
+        rows = self.view.bars(field, instruments)[:-1]
+        return rows if lookback is None else rows[len(rows) - lookback :]
+
+
+def test_a_refit_with_the_previous_sessions_data_view_fails(
+    data_root: Path, snapshot_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Stands in for a session loop that refits with the wrong data view: the view is cut
+    # one session early, as the previous session's view would be.
+    original = DecisionPipeline.refit
+
+    def refit_with_previous_view(self: DecisionPipeline, session: Session, view: DataView) -> None:
+        original(self, session, _OneSessionEarly(view))
+
+    monkeypatch.setattr(DecisionPipeline, "refit", refit_with_previous_view)
+    config = make_config(
+        snapshot_id, RefitSchedule.LAST_SESSION_OF_ISO_WEEK, params=scripted((d(13),))
+    )
+    with pytest.raises(ScriptedExpectationError, match="data view ending at 2026-03-12"):
+        run(config, data_root=data_root)
+    assert no_run_result(data_root)
+
+
+@pytest.mark.parametrize(
+    ("schedule", "expected", "message"),
+    [
+        pytest.param(
+            RefitSchedule.EVERY_SESSION,
+            (d(9), d(10), d(12), d(13)),
+            r"unexpected refit on 2026-03-11: expected refit sessions "
+            r"\['2026-03-09', '2026-03-10', '2026-03-12', '2026-03-13'\], "
+            r"actual \['2026-03-09', '2026-03-10', '2026-03-11'\]",
+            id="unexpected",
+        ),
+        pytest.param(
+            RefitSchedule.NEVER,
+            (d(13),),
+            r"no refit on \['2026-03-13'\] before decide on 2026-03-13: "
+            r"expected refit sessions \['2026-03-13'\], actual \[\]",
+            id="missed",
+        ),
+    ],
+)
+def test_a_refit_mismatch_fails_the_run_with_expected_and_actual(
+    data_root: Path,
+    snapshot_id: str,
+    schedule: RefitSchedule,
+    expected: tuple[Session, ...],
+    message: str,
+) -> None:
+    config = make_config(snapshot_id, schedule, params=scripted(expected))
+    with pytest.raises(ScriptedExpectationError, match=message):
+        run(config, data_root=data_root)
+    assert no_run_result(data_root)
+
+
+def test_a_refit_that_returns_a_value_fails_the_run(data_root: Path, snapshot_id: str) -> None:
+    config = make_config(
+        snapshot_id, RefitSchedule.EVERY_SESSION, f"{MISBEHAVING}:RefitReturnsIntents", {}
+    )
+    with pytest.raises(DecisionPipelineError, match="refit must return None"):
+        run(config, data_root=data_root)
+    assert no_run_result(data_root)
