@@ -1,7 +1,9 @@
-"""Isolates every test from the real data root (#86).
+"""Isolates every test from the real data root (#86) and from the network (#68).
 
 `WINDTUNNEL_DATA` is removed and the platform default (`platformdirs.user_data_path`)
 points into the test's `tmp_path`, so no test reads or creates the real data root.
+
+Tests marked `yfinance_live` download from Yahoo and run only with `--yfinance-live`.
 """
 
 from __future__ import annotations
@@ -10,6 +12,25 @@ from pathlib import Path
 
 import platformdirs
 import pytest
+
+LIVE_OPTION = "--yfinance-live"
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        LIVE_OPTION,
+        action="store_true",
+        help="run the tests marked yfinance_live, which download from Yahoo",
+    )
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if config.getoption(LIVE_OPTION):
+        return
+    skip = pytest.mark.skip(reason=f"downloads from Yahoo; run with {LIVE_OPTION}")
+    for item in items:
+        if "yfinance_live" in item.keywords:
+            item.add_marker(skip)
 
 
 @pytest.fixture

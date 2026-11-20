@@ -27,6 +27,9 @@ select = ["E", "W", "F", "I", "UP", "B", "SIM", "C4", "RET", "PTH", "N", "RUF", 
 [tool.pytest.ini_options]
 testpaths = ["tests", "scripts/tests"]
 pythonpath = ["scripts"]
+markers = [
+    "yfinance_live: downloads a real yfinance response; skipped unless --yfinance-live",
+]
 
 [tool.mypy]
 python_version = "3.12"
@@ -47,6 +50,7 @@ type = "forbidden"
 source_modules = ["windtunnel.kernel"]
 forbidden_modules = [
     "windtunnel.snapshot",
+    "windtunnel.importers",
     "windtunnel.strategy_interface",
     "windtunnel.decision_pipeline",
     "windtunnel.order_management",
@@ -67,6 +71,28 @@ allow_indirect_imports = true
 name = "snapshot imports only its allowed packages"
 type = "forbidden"
 source_modules = ["windtunnel.snapshot"]
+forbidden_modules = [
+    "windtunnel.importers",
+    "windtunnel.strategy_interface",
+    "windtunnel.decision_pipeline",
+    "windtunnel.order_management",
+    "windtunnel.engine",
+    "windtunnel.backends",
+    "windtunnel.portfolio_accounting",
+    "windtunnel.cost_model",
+    "windtunnel.run",
+    "windtunnel.persistence",
+    "windtunnel.analysis",
+    "windtunnel.experiments",
+    "windtunnel.components",
+]
+allow_indirect_imports = true
+
+# ADR 0008 dependency table, row importers.
+[[tool.importlinter.contracts]]
+name = "importers imports only its allowed packages"
+type = "forbidden"
+source_modules = ["windtunnel.importers"]
 forbidden_modules = [
     "windtunnel.strategy_interface",
     "windtunnel.decision_pipeline",
@@ -90,6 +116,7 @@ type = "forbidden"
 source_modules = ["windtunnel.strategy_interface"]
 forbidden_modules = [
     "windtunnel.snapshot",
+    "windtunnel.importers",
     "windtunnel.decision_pipeline",
     "windtunnel.order_management",
     "windtunnel.engine",
@@ -111,6 +138,7 @@ type = "forbidden"
 source_modules = ["windtunnel.decision_pipeline"]
 forbidden_modules = [
     "windtunnel.snapshot",
+    "windtunnel.importers",
     "windtunnel.engine",
     "windtunnel.backends",
     "windtunnel.portfolio_accounting",
@@ -130,6 +158,7 @@ type = "forbidden"
 source_modules = ["windtunnel.order_management"]
 forbidden_modules = [
     "windtunnel.snapshot",
+    "windtunnel.importers",
     "windtunnel.decision_pipeline",
     "windtunnel.engine",
     "windtunnel.backends",
@@ -149,6 +178,7 @@ name = "engine imports only its allowed packages"
 type = "forbidden"
 source_modules = ["windtunnel.engine"]
 forbidden_modules = [
+    "windtunnel.importers",
     "windtunnel.decision_pipeline",
     "windtunnel.backends",
     "windtunnel.cost_model",
@@ -166,6 +196,7 @@ name = "backends imports only its allowed packages"
 type = "forbidden"
 source_modules = ["windtunnel.backends"]
 forbidden_modules = [
+    "windtunnel.importers",
     "windtunnel.decision_pipeline",
     "windtunnel.run",
     "windtunnel.persistence",
@@ -182,6 +213,7 @@ type = "forbidden"
 source_modules = ["windtunnel.portfolio_accounting"]
 forbidden_modules = [
     "windtunnel.snapshot",
+    "windtunnel.importers",
     "windtunnel.strategy_interface",
     "windtunnel.decision_pipeline",
     "windtunnel.order_management",
@@ -202,6 +234,7 @@ type = "forbidden"
 source_modules = ["windtunnel.cost_model"]
 forbidden_modules = [
     "windtunnel.snapshot",
+    "windtunnel.importers",
     "windtunnel.strategy_interface",
     "windtunnel.decision_pipeline",
     "windtunnel.order_management",
@@ -222,6 +255,7 @@ name = "run imports only its allowed packages"
 type = "forbidden"
 source_modules = ["windtunnel.run"]
 forbidden_modules = [
+    "windtunnel.importers",
     "windtunnel.experiments",
     "windtunnel.components",
 ]
@@ -234,6 +268,7 @@ type = "forbidden"
 source_modules = ["windtunnel.persistence"]
 forbidden_modules = [
     "windtunnel.snapshot",
+    "windtunnel.importers",
     "windtunnel.strategy_interface",
     "windtunnel.decision_pipeline",
     "windtunnel.order_management",
@@ -255,6 +290,7 @@ type = "forbidden"
 source_modules = ["windtunnel.analysis"]
 forbidden_modules = [
     "windtunnel.snapshot",
+    "windtunnel.importers",
     "windtunnel.strategy_interface",
     "windtunnel.decision_pipeline",
     "windtunnel.order_management",
@@ -275,6 +311,7 @@ type = "forbidden"
 source_modules = ["windtunnel.experiments"]
 forbidden_modules = [
     "windtunnel.snapshot",
+    "windtunnel.importers",
     "windtunnel.strategy_interface",
     "windtunnel.decision_pipeline",
     "windtunnel.order_management",
@@ -293,6 +330,7 @@ type = "forbidden"
 source_modules = ["windtunnel.components.strategy"]
 forbidden_modules = [
     "windtunnel.snapshot",
+    "windtunnel.importers",
     "windtunnel.decision_pipeline",
     "windtunnel.order_management",
     "windtunnel.engine",
@@ -318,6 +356,7 @@ type = "forbidden"
 source_modules = ["windtunnel.components.portfolio_construction"]
 forbidden_modules = [
     "windtunnel.snapshot",
+    "windtunnel.importers",
     "windtunnel.order_management",
     "windtunnel.engine",
     "windtunnel.backends",
@@ -342,6 +381,7 @@ type = "forbidden"
 source_modules = ["windtunnel.components.risk_manager"]
 forbidden_modules = [
     "windtunnel.snapshot",
+    "windtunnel.importers",
     "windtunnel.order_management",
     "windtunnel.engine",
     "windtunnel.backends",
@@ -366,6 +406,7 @@ type = "forbidden"
 source_modules = ["windtunnel.components.commission"]
 forbidden_modules = [
     "windtunnel.snapshot",
+    "windtunnel.importers",
     "windtunnel.strategy_interface",
     "windtunnel.decision_pipeline",
     "windtunnel.order_management",
@@ -391,6 +432,7 @@ type = "forbidden"
 source_modules = ["windtunnel.components.borrow"]
 forbidden_modules = [
     "windtunnel.snapshot",
+    "windtunnel.importers",
     "windtunnel.strategy_interface",
     "windtunnel.decision_pipeline",
     "windtunnel.order_management",
@@ -416,6 +458,7 @@ type = "forbidden"
 source_modules = ["windtunnel.components.slippage"]
 forbidden_modules = [
     "windtunnel.snapshot",
+    "windtunnel.importers",
     "windtunnel.strategy_interface",
     "windtunnel.decision_pipeline",
     "windtunnel.order_management",
@@ -454,6 +497,55 @@ source_modules = [
     "windtunnel.experiments",
 ]
 forbidden_modules = ["windtunnel.components"]
+allow_indirect_imports = true
+
+# ADR 0008 (#68): no windtunnel package imports windtunnel.importers; tests, demos and
+# scripts may.
+[[tool.importlinter.contracts]]
+name = "no windtunnel package imports importers"
+type = "forbidden"
+source_modules = [
+    "windtunnel.kernel",
+    "windtunnel.snapshot",
+    "windtunnel.strategy_interface",
+    "windtunnel.decision_pipeline",
+    "windtunnel.order_management",
+    "windtunnel.engine",
+    "windtunnel.backends",
+    "windtunnel.portfolio_accounting",
+    "windtunnel.cost_model",
+    "windtunnel.run",
+    "windtunnel.persistence",
+    "windtunnel.analysis",
+    "windtunnel.experiments",
+    "windtunnel.components",
+]
+forbidden_modules = ["windtunnel.importers"]
+allow_indirect_imports = true
+
+# ADR 0008 (#68): only windtunnel.importers imports the source and calendar libraries of
+# the optional extra. tests/test_import_contracts.py shows that this contract fails on a
+# forbidden import.
+[[tool.importlinter.contracts]]
+name = "only importers imports yfinance and exchange_calendars"
+type = "forbidden"
+source_modules = [
+    "windtunnel.kernel",
+    "windtunnel.snapshot",
+    "windtunnel.strategy_interface",
+    "windtunnel.decision_pipeline",
+    "windtunnel.order_management",
+    "windtunnel.engine",
+    "windtunnel.backends",
+    "windtunnel.portfolio_accounting",
+    "windtunnel.cost_model",
+    "windtunnel.run",
+    "windtunnel.persistence",
+    "windtunnel.analysis",
+    "windtunnel.experiments",
+    "windtunnel.components",
+]
+forbidden_modules = ["yfinance", "exchange_calendars"]
 allow_indirect_imports = true
 
 # ADR 0008: backends are independent of each other. The wildcard matches every
