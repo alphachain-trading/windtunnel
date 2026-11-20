@@ -1,24 +1,24 @@
 """The reference session loop (ADR 0001, Step order; ADR 0008, Engine row).
 
-Stage 1 subset (#53): refit schedule `never` (checked by Run); a missing price at the
-fill slot or a fill slot after the period end fails the run (#55).
+Stage 1 subset: refit schedule `never` (checked by Run; the other rules are #56).
 """
 
 from __future__ import annotations
 
 import logging
-import math
 from collections.abc import Callable
+from dataclasses import dataclass
 from decimal import Decimal
 
 from windtunnel.engine.data_view import data_view, load_market_data
 from windtunnel.engine.engine import DecisionPipeline
+from windtunnel.engine.mark_price import mark_prices
 from windtunnel.engine.reference_price import fill_slot, reference_price
-from windtunnel.kernel import FillSlot, Order, RunConfig, Session, price_from_float
+from windtunnel.kernel import ExpiryReason, FillSlot, Order, RunConfig, Session
 from windtunnel.order_management import OrderManagement
 from windtunnel.portfolio_accounting import PortfolioAccounting
 from windtunnel.snapshot import Snapshot
-from windtunnel.strategy_interface import BarField
+from windtunnel.strategy_interface import DataView
 
 # A backend's fill price of an order from its reference price; slippage is #57.
 type FillPrice = Callable[[Order, Decimal], Decimal]
@@ -30,6 +30,84 @@ class SessionLoopError(RuntimeError):
     """The session loop cannot continue; the run fails."""
 
 
+# An order waiting for its fill slot; the slot is None if it lies after the period end.
+type _Queued = tuple[Order, FillSlot | None]
+
+
+@dataclass(slots=True)
+class _Counts:
+    fills: int = 0
+    expiries: int = 0
+
+
+class _Settlement:
+    """Fills or expires queued orders and closes the ledger rows in the right order.
+
+    The ledger rows of a session are closed only once every fill with a fill session at
+    or before it is booked, so a (0, close) fill of t booked in step 1 of t+1 lands in
+    the rows of t (decision 1 on #55).
+    """
+
+    def __init__(
+        self,
+        accounting: PortfolioAccounting,
+        order_management: OrderManagement,
+        fill_price: FillPrice,
+    ) -> None:
+        self._accounting = accounting
+        self._order_management = order_management
+        self._fill_price = fill_price
+        self.open: Session | None = None
+
+    def mark(self, view: DataView) -> None:
+        """Step 2: mark-to-market at the close of the view's last session."""
+        session = view.sessions[-1]
+        self._accounting.mark_to_market(session, mark_prices(view))
+        self.open = session
+
+    def close(self) -> None:
+        if self.open is not None:
+            self._accounting.close_ledger(self.open)
+            self.open = None
+
+    def settle(self, due: list[tuple[Order, FillSlot]], view: DataView, counts: _Counts) -> None:
+        """Fill each due order at its fill slot, or expire it if the price is missing."""
+        for order, slot in sorted(due, key=lambda q: q[1].session):
+            if self.open is not None and slot.session > self.open:
+                self.close()
+            reference = reference_price(order.instrument, slot, view)
+            if reference is None:
+                self._order_management.record_expiry(
+                    order.order_id, slot.session, slot.price_field, ExpiryReason.MISSING_PRICE
+                )
+                counts.expiries += 1
+                continue
+            fill = self._order_management.record_fill(
+                order.order_id,
+                slot.session,
+                slot.price_field,
+                order.quantity,
+                reference,
+                self._fill_price(order, reference),
+            )
+            self._accounting.book_fill(fill)
+            counts.fills += 1
+
+
+def _split(
+    queued: list[_Queued], session: Session
+) -> tuple[list[tuple[Order, FillSlot]], list[_Queued]]:
+    """The orders due at or before `session`, and the rest."""
+    due: list[tuple[Order, FillSlot]] = []
+    rest: list[_Queued] = []
+    for order, slot in queued:
+        if slot is not None and slot.session <= session:
+            due.append((order, slot))
+        else:
+            rest.append((order, slot))
+    return due, rest
+
+
 def reference_session_loop(
     config: RunConfig,
     snapshot: Snapshot,
@@ -38,11 +116,12 @@ def reference_session_loop(
     order_management: OrderManagement,
     fill_price: FillPrice,
 ) -> None:
-    """Run the four steps of ADR 0001 per session, then the final step.
+    """Run the four steps of ADR 0001 per session of the period, then the final step.
 
-    Each queued order fills completely at its fill slot at `fill_price(order, reference
-    price)`. A missing price at the fill slot or a fill slot after the period end fails
-    the run until #55.
+    Each order fills completely at its fill slot at `fill_price(order, reference price)`,
+    or expires unfilled: with "missing price" if the slot has no price, with "after end
+    of period" if the slot lies after `period_end`. Fills go to Order management, which
+    creates them, and then to Portfolio accounting; expiries only to Order management.
     """
     market_data = load_market_data(
         snapshot, config.instruments, config.history_start, config.period_end
@@ -51,67 +130,53 @@ def reference_session_loop(
     for name in ("history_start", "period_start", "period_end"):
         if getattr(config, name) not in sessions:
             raise SessionLoopError(f"{name} {getattr(config, name)} is not a snapshot session")
-    period = [s for s in sessions if s >= config.period_start]
-    queued: list[tuple[Order, FillSlot]] = []
-    for session in period:
+    settlement = _Settlement(accounting, order_management, fill_price)
+    queued: list[_Queued] = []
+    view: DataView | None = None
+    for session in (s for s in sessions if s >= config.period_start):
         view = data_view(market_data, session)
-        # Step 1: book the fills whose fill slot lies in or before this session.
-        due = [(order, slot) for order, slot in queued if slot.session <= session]
-        queued = [(order, slot) for order, slot in queued if slot.session > session]
-        fills = 0
-        for order, slot in due:
-            reference = reference_price(order.instrument, slot, view)
-            if reference is None:
-                raise SessionLoopError(
-                    f"order {order.order_id}: no {slot.price_field} for {order.instrument} at "
-                    f"{slot.session}; expiry is #55"
-                )
-            fill = order_management.record_fill(
-                order.order_id,
-                slot.session,
-                slot.price_field,
-                order.quantity,
-                reference,
-                fill_price(order, reference),
-            )
-            accounting.book_fill(fill)
-            fills += 1
-        # Step 2: mark-to-market at close t.
-        closes = view.bars(BarField.CLOSE, lookback=1)[-1]
-        marks = {
-            instrument: price_from_float(float(close))
-            for instrument, close in zip(view.instruments, closes, strict=True)
-            if not math.isnan(close)
-        }
-        accounting.mark_to_market(session, marks)
+        counts = _Counts()
+        # Step 1: settle the orders whose fill slot lies in or before this session; a
+        # (0, close) slot of the previous session is booked here, into its ledger rows.
+        due, queued = _split(queued, session)
+        settlement.settle(due, view, counts)
+        settlement.close()
+        # Step 2: mark-to-market at close t; the ledger rows of t stay open.
+        settlement.mark(view)
         # Step 3: the decision pipeline (refit schedule `never`, so no refit).
         orders = pipeline.decide(session, view, accounting.portfolio_view())
-        # Step 4: queue the orders at their fill slots.
-        for order in orders:
-            order_slot = fill_slot(session, config.fill_convention, sessions)
-            if order_slot is None:
-                raise SessionLoopError(
-                    f"order {order.order_id} from {session}: fill slot after the period end; "
-                    "expiry is #55"
-                )
-            queued.append((order, order_slot))
-        _log_session_summary(session, len(orders), fills, accounting)
-    if queued:
-        # The final step books remaining fills; only (0, close) leaves any (#55).
-        raise SessionLoopError(f"orders left after the final session: {[o for o, _ in queued]}")
+        # Step 4: queue the orders at their fill slots; None lies after the period end.
+        queued.extend((o, fill_slot(session, config.fill_convention, sessions)) for o in orders)
+        _log_summary(f"session {session}", len(orders), counts, accounting)
+    if view is None:
+        raise SessionLoopError("the period has no session")
+    # Final step: book the remaining (0, close) fills of `period_end`, expire the orders
+    # whose fill slot lies after it, close the ledger rows of `period_end`.
+    counts = _Counts()
+    due, after_end = _split(queued, config.period_end)
+    settlement.settle(due, view, counts)
+    for order, _ in after_end:
+        order_management.record_expiry(
+            order.order_id,
+            None,
+            config.fill_convention.price_field,
+            ExpiryReason.AFTER_END_OF_PERIOD,
+        )
+        counts.expiries += 1
+    settlement.close()
+    _log_summary("final step", 0, counts, accounting)
 
 
-def _log_session_summary(
-    session: Session, orders: int, fills: int, accounting: PortfolioAccounting
-) -> None:
-    # The one log call per session (#83): what this session booked. Statuses and fates
-    # of later issues (#55, #59) join this summary, not new log calls.
+def _log_summary(step: str, orders: int, counts: _Counts, accounting: PortfolioAccounting) -> None:
+    # The one log call per session (#83), plus one for the final step: what it booked.
+    # Statuses and fates of later issues (#59) join this summary, not new log calls.
     portfolio = accounting.portfolio_view()
     _logger.info(
-        "session %s: %d orders placed, %d fills, cash %s, %d positions",
-        session,
+        "%s: %d orders placed, %d fills, %d expiries, cash %s, %d positions",
+        step,
         orders,
-        fills,
+        counts.fills,
+        counts.expiries,
         portfolio.cash,
         len(portfolio.positions),
     )

@@ -1,7 +1,6 @@
 """The in-memory Portfolio accounting of one run (ADR 0001, ADR 0003, Money; ADR 0006).
 
-Stage 1 subset (#53): fills and close marks; commission, borrow and dividends are #57
-and #58, the stale mark is #55.
+Stage 1 subset: fills and marks; commission, borrow and dividends are #57 and #58.
 """
 
 from __future__ import annotations
@@ -16,6 +15,7 @@ from windtunnel.kernel import (
     Instrument,
     LedgerCashRow,
     LedgerPositionRow,
+    MarkPrice,
     PortfolioView,
     Session,
 )
@@ -37,15 +37,24 @@ class InMemoryPortfolioAccounting:
         _check_scale(initial_capital, CASH_QUANTUM, "initial capital")
         self._cash = initial_capital
         self._positions: dict[Instrument, int] = {}
-        self._last_mark: Session | None = None
+        # The marked session whose ledger rows are open, its marks, the last closed one.
+        self._open: Session | None = None
+        self._marks: dict[Instrument, MarkPrice] = {}
+        self._closed: Session | None = None
         self._ledger_cash: list[LedgerCashRow] = []
         self._ledger_positions: list[LedgerPositionRow] = []
 
     def book_fill(self, fill: Fill) -> None:
         _check_scale(fill.fill_price, PRICE_QUANTUM, "fill price")
-        if self._last_mark is not None and fill.session <= self._last_mark:
+        if self._closed is not None and fill.session <= self._closed:
             raise PortfolioAccountingError(
-                f"fill {fill.fill_id} in session {fill.session} after the mark of {self._last_mark}"
+                f"fill {fill.fill_id} in session {fill.session} after the ledger rows of "
+                f"{self._closed} are closed"
+            )
+        if self._open is not None and fill.session > self._open:
+            raise PortfolioAccountingError(
+                f"fill {fill.fill_id} in session {fill.session} while the ledger rows of "
+                f"{self._open} are open"
             )
         # The trade value is a cash amount: quantized to scale 2 before booking (ADR 0006).
         value = (fill.fill_price * fill.quantity).quantize(CASH_QUANTUM, rounding=ROUND_HALF_EVEN)
@@ -56,29 +65,42 @@ class InMemoryPortfolioAccounting:
         else:
             self._positions[fill.instrument] = quantity
 
-    def mark_to_market(self, session: Session, marks: Mapping[Instrument, Decimal]) -> None:
-        if self._last_mark is not None and session <= self._last_mark:
-            raise PortfolioAccountingError(f"mark of {session} after the mark of {self._last_mark}")
+    def mark_to_market(self, session: Session, marks: Mapping[Instrument, MarkPrice]) -> None:
+        if self._open is not None:
+            raise PortfolioAccountingError(
+                f"mark of {session} while the ledger rows of {self._open} are open"
+            )
+        if self._closed is not None and session <= self._closed:
+            raise PortfolioAccountingError(f"mark of {session} after the mark of {self._closed}")
+        for instrument, mark in marks.items():
+            _check_scale(mark.price, PRICE_QUANTUM, f"mark of {instrument}")
+        self._open = session
+        self._marks = dict(marks)
+
+    def close_ledger(self, session: Session) -> None:
+        if session != self._open:
+            raise PortfolioAccountingError(
+                f"closing the ledger rows of {session}, but the open session is {self._open}"
+            )
         rows = []
         for instrument in sorted(self._positions):
-            mark = marks.get(instrument)
+            mark = self._marks.get(instrument)
             if mark is None:
                 raise PortfolioAccountingError(
-                    f"no close for {instrument} at {session}; the stale mark is #55"
+                    f"position in {instrument} at {session} has no close at or before it"
                 )
-            _check_scale(mark, PRICE_QUANTUM, f"mark of {instrument}")
             rows.append(
                 LedgerPositionRow(
                     session=session,
                     instrument=instrument,
                     quantity=self._positions[instrument],
-                    mark_price=mark,
-                    mark_stale=False,
+                    mark_price=mark.price,
+                    mark_stale=mark.stale,
                 )
             )
-        self._last_mark = session
         self._ledger_cash.append(LedgerCashRow(session=session, cash=self._cash))
         self._ledger_positions.extend(rows)
+        self._closed, self._open, self._marks = session, None, {}
 
     def portfolio_view(self) -> PortfolioView:
         return PortfolioView(cash=self._cash, positions=dict(self._positions))

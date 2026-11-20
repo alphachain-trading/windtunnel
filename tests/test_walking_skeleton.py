@@ -18,6 +18,7 @@ import pytest
 
 from tests.synthetic_paths import constant
 from tests.synthetic_snapshots import build_snapshot
+from windtunnel.backends.native import NativeBackend
 from windtunnel.kernel import (
     ComponentConfig,
     FillConvention,
@@ -223,9 +224,9 @@ def test_moving_prices_long_and_short_match_the_hand_derived_tables(data_root: P
 def test_a_run_failing_after_the_first_step_leaves_nothing(
     data_root: Path, snapshot_id: str
 ) -> None:
-    # An open on the period end has its (1, open) fill slot after the period end (#55).
-    schedule = ({"session": S4, "intents": (open_intent("late", "AAA", 1.0),)},)
-    with pytest.raises(RuntimeError, match="after the period end"):
+    # An intent outside the universe on the period end fails the run after S3.
+    schedule = ({"session": S4, "intents": (open_intent("late", "CCC", 1.0),)},)
+    with pytest.raises(RuntimeError, match="outside the universe"):
         run(make_config(snapshot_id, schedule), data_root=data_root)
     assert visible_entries(data_root / "runs") == []
 
@@ -273,7 +274,6 @@ def test_reusing_an_intent_id_fails_the_run(data_root: Path, snapshot_id: str) -
     ("changes", "message"),
     [
         ({"backend": "nautilus"}, "unknown backend"),
-        ({"fill_convention": FillConvention(1, PriceField.CLOSE)}, "fill convention"),
     ],
 )
 def test_unsupported_settings_fail_before_the_first_step(
@@ -281,6 +281,20 @@ def test_unsupported_settings_fail_before_the_first_step(
 ) -> None:
     with pytest.raises(RunError, match=message):
         run(make_config(snapshot_id, LONG_AND_SHORT, **changes), data_root=data_root)
+
+
+def test_a_fill_convention_the_backend_does_not_declare_fails_before_the_first_step(
+    data_root: Path, snapshot_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The native backend declares all three conventions; one declaring fewer stands in.
+    only_open = frozenset({FillConvention(1, PriceField.OPEN)})
+    monkeypatch.setattr(NativeBackend, "fill_conventions", property(lambda self: only_open))
+    config = make_config(
+        snapshot_id, LONG_AND_SHORT, fill_convention=FillConvention(1, PriceField.CLOSE)
+    )
+    with pytest.raises(RunError, match="does not support fill convention"):
+        run(config, data_root=data_root)
+    assert visible_entries(data_root / "runs") == []
 
 
 def test_a_refit_schedule_other_than_never_fails(data_root: Path, snapshot_id: str) -> None:

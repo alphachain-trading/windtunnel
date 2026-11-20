@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from decimal import Decimal
 from typing import Protocol
 
 from windtunnel.kernel import (
@@ -11,6 +10,7 @@ from windtunnel.kernel import (
     Instrument,
     LedgerCashRow,
     LedgerPositionRow,
+    MarkPrice,
     PortfolioView,
     Session,
 )
@@ -23,18 +23,27 @@ class PortfolioAccounting(Protocol):
     """
 
     def book_fill(self, fill: Fill) -> None:
-        """Step 1: book a fill into positions and cash."""
-        ...
+        """Step 1 or the final step: book a fill into positions and cash.
 
-    def mark_to_market(self, session: Session, marks: Mapping[Instrument, Decimal]) -> None:
-        """Step 2: mark positions at close `session` and append the ledger rows.
-
-        `marks` holds the close of each instrument at scale 6.
+        A fill of session t is accepted after the mark of t while the ledger rows of t
+        are open: a (0, close) fill is booked in step 1 of t+1 (ADR 0001, Step order).
         """
         ...
 
+    def mark_to_market(self, session: Session, marks: Mapping[Instrument, MarkPrice]) -> None:
+        """Step 2: mark positions at close `session`; opens the ledger rows of `session`.
+
+        `marks` holds the mark price of every instrument with an available close.
+        """
+        ...
+
+    def close_ledger(self, session: Session) -> None:
+        """Append the ledger rows of the marked `session`, once every fill with a fill
+        session at or before it is booked; a held position without a mark fails."""
+        ...
+
     def portfolio_view(self) -> PortfolioView:
-        """Step 3: the immutable state after the last mark-to-market."""
+        """Step 3: the immutable state after the last mark-to-market and every fill so far."""
         ...
 
     def ledger_cash_table(self) -> tuple[LedgerCashRow, ...]:
