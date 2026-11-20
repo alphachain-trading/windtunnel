@@ -1,4 +1,4 @@
-"""Strategy protocol (ADR 0005, Shape of a strategy). `refit` is #56."""
+"""Strategy protocol (ADR 0005, Shape of a strategy)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from typing import Protocol
 from windtunnel.strategy_interface.decision_context import DecisionContext
 from windtunnel.strategy_interface.intent import Intent
 from windtunnel.strategy_interface.price_basis import PriceBasis
+from windtunnel.strategy_interface.refit_context import RefitContext
 
 
 class Strategy(Protocol):
@@ -25,6 +26,15 @@ class Strategy(Protocol):
     @property
     def min_history(self) -> int:
         """Minimum history in sessions, computed from the parameters; checked by Run (#54)."""
+        ...
+
+    def refit(self, ctx: RefitContext) -> None:
+        """Recompute fitted state, or keep it, on a session the refit schedule picks.
+
+        Called before that session's `decide`, never under the schedule `never`. Required
+        of every strategy; one without fitted state implements it empty and states
+        `refit_schedule = "never"` (decision A on #56).
+        """
         ...
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:

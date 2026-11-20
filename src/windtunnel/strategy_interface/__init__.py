@@ -8,6 +8,7 @@ from windtunnel.strategy_interface.decision_context import DecisionContext
 from windtunnel.strategy_interface.fate import Fate, Passed, RejectedUnsizable, Scaled, Vetoed
 from windtunnel.strategy_interface.intent import Intent, IntentKey, Leg, Lifecycle
 from windtunnel.strategy_interface.price_basis import PriceBasis
+from windtunnel.strategy_interface.refit_context import RefitContext
 from windtunnel.strategy_interface.strategy import Strategy
 
 __all__ = [
@@ -21,6 +22,7 @@ __all__ = [
     "Lifecycle",
     "Passed",
     "PriceBasis",
+    "RefitContext",
     "RejectedUnsizable",
     "Scaled",
     "Strategy",

@@ -48,7 +48,14 @@ from windtunnel.snapshot import (
     build_snapshot,
     find_snapshot,
 )
-from windtunnel.strategy_interface import DecisionContext, Intent, Leg, Lifecycle, PriceBasis
+from windtunnel.strategy_interface import (
+    DecisionContext,
+    Intent,
+    Leg,
+    Lifecycle,
+    PriceBasis,
+    RefitContext,
+)
 
 DEMO = Path(__file__).stem
 
@@ -83,6 +90,9 @@ class LongShortStrategy:
     @property
     def min_history(self) -> int:
         return 1
+
+    def refit(self, ctx: RefitContext) -> None:
+        """No fitted state, so nothing to refit; the run config states `never`."""
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
         if self._opened:
