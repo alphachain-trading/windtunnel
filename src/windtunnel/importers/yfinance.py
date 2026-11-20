@@ -15,9 +15,10 @@
   session in the requested period where no instrument has a bar is logged as one
   warning listing those sessions, not a failure.
 - **fetched_at.** Each instrument's response is fetched once and its fetch time is
-  recorded as `fetched_at`. The import fails unless the last requested session closed
-  before now; every response is fetched after that check (a cached one at its own
-  import), so the snapshot ends before the earliest `fetched_at`.
+  recorded as `fetched_at`. The snapshot ends before the earliest `fetched_at`: the
+  import fails unless the last requested session closed before now (checked before
+  downloading) and before the earliest `fetched_at` of all responses, cached ones
+  included (checked before writing; `refresh=True` downloads again).
 - **Download cache.** Raw responses are kept in the download cache under
   `yfinance/<instrument>/<period start>_<period end>.parquet`, with their fetch time.
   An import reuses a cached response unless `refresh` is set. No run reads the cache.
@@ -113,6 +114,18 @@ def build_yfinance_snapshot(
         bars += mapped.bars
         dividends += mapped.dividends
         splits += mapped.splits
+
+    # ADR 0002, Price basis: the snapshot ends before the earliest fetched_at. Enforced
+    # here, not only by the check before downloading, because a cached response may come
+    # from any earlier fetch: the download cache is mutable.
+    earliest = min(fetched.values())
+    if not calendar.closes[last] < earliest:
+        stale = sorted(i for i, at in fetched.items() if at <= calendar.closes[last])
+        raise SnapshotRequestError(
+            f"the requested period ends with session {last}, which closes at "
+            f"{calendar.closes[last].isoformat()}, not before the earliest fetched_at "
+            f"({earliest.isoformat()}) of {stale}; build with refresh=True to download again"
+        )
 
     _warn_sessions_without_bars(request, calendar, bars)
     content = SnapshotContent(
