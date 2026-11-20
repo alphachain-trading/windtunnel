@@ -1,4 +1,8 @@
-"""Snapshot request and the generator parameters of the synthetic source (ADR 0002).
+"""Snapshot request and the request parameters of each source (ADR 0002, #68).
+
+The snapshot request is a tagged union over the sources: each source has its own typed
+parameter type, and `SnapshotRequest.source` is the tag of that type. There is no
+untyped parameter dict.
 
 Instruments are `Instrument` and sessions `Session` (kernel types, #53). Both are
 validated here, at the entry point, not by a constructor.
@@ -11,6 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from types import MappingProxyType
+from typing import ClassVar
 
 from windtunnel.kernel import Instrument, Session
 from windtunnel.snapshot.errors import SnapshotRequestError
@@ -147,22 +152,69 @@ class ExplicitParameters:
 
 
 @dataclass(frozen=True)
+class SyntheticParameters:
+    """Request parameters of the source `synthetic` (ADR 0002, Synthetic snapshots).
+
+    Stage 1 knows only the generator `explicit`; any other generator fails when the
+    snapshot is built. `seed` is required although the `explicit` generator draws no
+    random numbers.
+    """
+
+    SOURCE: ClassVar[str] = "synthetic"
+
+    generator: str
+    seed: int
+    generator_parameters: ExplicitParameters
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.generator, str) or not self.generator:
+            raise SnapshotRequestError("generator must be a non-empty str")
+        if isinstance(self.seed, bool) or not isinstance(self.seed, int):
+            raise SnapshotRequestError(f"seed must be an int, got {self.seed!r}")
+        if not isinstance(self.generator_parameters, ExplicitParameters):
+            raise SnapshotRequestError(
+                "generator_parameters must be ExplicitParameters, "
+                f"got {self.generator_parameters!r}"
+            )
+
+
+@dataclass(frozen=True)
+class YfinanceParameters:
+    """Request parameters of the source `yfinance` (#68).
+
+    Stage 1 has none: the importer fixes daily bars, split-adjusted prices and corporate
+    actions. The snapshot request's `exchange` is the exchange's ISO 10383 MIC.
+    """
+
+    SOURCE: ClassVar[str] = "yfinance"
+
+
+type SourceParameters = SyntheticParameters | YfinanceParameters
+
+SOURCE_PARAMETER_TYPES: tuple[type[SyntheticParameters] | type[YfinanceParameters], ...] = (
+    SyntheticParameters,
+    YfinanceParameters,
+)
+
+
+@dataclass(frozen=True)
 class SnapshotRequest:
     """The specification a snapshot is built from (glossary: Snapshot request).
 
-    Stage 1 knows only the source `synthetic` with the generator `explicit`; any other
-    source or generator fails when the snapshot is built. `seed` is required although
-    the `explicit` generator draws no random numbers. Instruments are stored sorted.
+    `source_parameters` holds the source's own typed parameters; its type is the tag that
+    gives `source`. Instruments are stored sorted.
     """
 
-    source: str
     instruments: tuple[Instrument, ...]
     period_start: Session
     period_end: Session
     exchange: str
-    generator: str
-    seed: int
-    generator_parameters: ExplicitParameters
+    source_parameters: SourceParameters
+
+    @property
+    def source(self) -> str:
+        """The source this request is for, the tag of its parameter type."""
+        return self.source_parameters.SOURCE
 
     def __post_init__(self) -> None:
         instruments = tuple(self.instruments)
@@ -178,9 +230,10 @@ class SnapshotRequest:
         _check_session(self.period_end, "period_end")
         if self.period_start > self.period_end:
             raise SnapshotRequestError("period_start must not be after period_end")
-        for name in ("source", "exchange", "generator"):
-            value = getattr(self, name)
-            if not isinstance(value, str) or not value:
-                raise SnapshotRequestError(f"{name} must be a non-empty str")
-        if isinstance(self.seed, bool) or not isinstance(self.seed, int):
-            raise SnapshotRequestError(f"seed must be an int, got {self.seed!r}")
+        if not isinstance(self.exchange, str) or not self.exchange:
+            raise SnapshotRequestError("exchange must be a non-empty str")
+        if not isinstance(self.source_parameters, SOURCE_PARAMETER_TYPES):
+            raise SnapshotRequestError(
+                f"source_parameters must be one of "
+                f"{[t.__name__ for t in SOURCE_PARAMETER_TYPES]}, got {self.source_parameters!r}"
+            )

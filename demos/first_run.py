@@ -44,6 +44,7 @@ from windtunnel.snapshot import (
     CalendarParameters,
     ExplicitParameters,
     SnapshotRequest,
+    SyntheticParameters,
     build_snapshot,
     find_snapshot,
 )
@@ -108,24 +109,25 @@ def snapshot_request() -> SnapshotRequest:
         for session, (open_, close) in zip(SESSIONS, path, strict=True)
     )
     return SnapshotRequest(
-        source="synthetic",
         instruments=(AAA, BBB),
         period_start=SESSIONS[0],
         period_end=SESSIONS[-1],
         exchange="SYNTH",
-        generator="explicit",
-        seed=0,
-        generator_parameters=ExplicitParameters(
-            calendar=CalendarParameters(
-                sessions=SESSIONS,
-                open_time=time(9, 30),
-                close_time=time(16, 0),
-                timezone="America/New_York",
+        source_parameters=SyntheticParameters(
+            generator="explicit",
+            seed=0,
+            generator_parameters=ExplicitParameters(
+                calendar=CalendarParameters(
+                    sessions=SESSIONS,
+                    open_time=time(9, 30),
+                    close_time=time(16, 0),
+                    timezone="America/New_York",
+                ),
+                bars=bars,
+                dividends=(),
+                splits=(),
+                instrument_attributes={AAA: {"currency": "USD"}, BBB: {"currency": "USD"}},
             ),
-            bars=bars,
-            dividends=(),
-            splits=(),
-            instrument_attributes={AAA: {"currency": "USD"}, BBB: {"currency": "USD"}},
         ),
     )
 

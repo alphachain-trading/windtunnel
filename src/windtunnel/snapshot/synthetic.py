@@ -17,9 +17,9 @@ import pyarrow as pa
 from windtunnel.snapshot import schema
 from windtunnel.snapshot.content import SnapshotContent
 from windtunnel.snapshot.errors import SnapshotRequestError
-from windtunnel.snapshot.request import SnapshotRequest
+from windtunnel.snapshot.request import SnapshotRequest, SyntheticParameters
 
-SOURCE = "synthetic"
+SOURCE = SyntheticParameters.SOURCE
 GENERATORS = ("explicit",)
 
 
@@ -29,17 +29,18 @@ def _utc_now() -> datetime:
 
 def generate(request: SnapshotRequest) -> SnapshotContent:
     """Build the snapshot content of a synthetic snapshot request."""
-    if request.source != SOURCE:
+    parameters = request.source_parameters
+    if not isinstance(parameters, SyntheticParameters):
         raise SnapshotRequestError(f"not a synthetic snapshot request: source {request.source!r}")
-    if request.generator not in GENERATORS:
+    if parameters.generator not in GENERATORS:
         raise SnapshotRequestError(
-            f"unknown synthetic generator {request.generator!r}; known: {list(GENERATORS)}"
+            f"unknown synthetic generator {parameters.generator!r}; known: {list(GENERATORS)}"
         )
-    return _explicit(request)
+    return _explicit(parameters)
 
 
-def _explicit(request: SnapshotRequest) -> SnapshotContent:
-    params = request.generator_parameters
+def _explicit(parameters: SyntheticParameters) -> SnapshotContent:
+    params = parameters.generator_parameters
     calendar = params.calendar
     try:
         zone = ZoneInfo(calendar.timezone)
@@ -120,5 +121,5 @@ def _explicit(request: SnapshotRequest) -> SnapshotContent:
         instruments=instruments_table,
         calendar=calendar_table,
         calendar_timezone=calendar.timezone,
-        importer=f"{SOURCE}.{request.generator}",
+        importer=f"{SOURCE}.{parameters.generator}",
     )

@@ -18,13 +18,17 @@ from typing import Any
 from uuid import UUID
 
 from windtunnel.kernel import Instrument, Session
+from windtunnel.snapshot.errors import SnapshotError
 from windtunnel.snapshot.request import (
     Bar,
     CalendarParameters,
     Dividend,
     ExplicitParameters,
     SnapshotRequest,
+    SourceParameters,
     Split,
+    SyntheticParameters,
+    YfinanceParameters,
 )
 
 type JsonValue = bool | int | float | str | list[JsonValue] | dict[str, JsonValue] | None
@@ -108,17 +112,37 @@ def _manifest_to_json(manifest: Manifest) -> JsonValue:
 
 
 def request_to_json(request: SnapshotRequest) -> JsonValue:
-    """The snapshot request as a JSON value, recorded in full in the manifest."""
-    params = request.generator_parameters
-    calendar = params.calendar
-    return {
+    """The snapshot request as a JSON value, recorded in full in the manifest.
+
+    The JSON is flat: the common fields, `source` as the tag, and the source's own
+    parameters as further keys. A synthetic request keeps the form it had before the
+    tagged union (#68), so the manifests and snapshot IDs of existing synthetic snapshots
+    stay valid.
+    """
+    common: dict[str, JsonValue] = {
         "source": request.source,
         "instruments": list(request.instruments),
         "period_start": request.period_start.isoformat(),
         "period_end": request.period_end.isoformat(),
         "exchange": request.exchange,
-        "generator": request.generator,
-        "seed": request.seed,
+    }
+    return {**common, **_source_parameters_to_json(request.source_parameters)}
+
+
+def _source_parameters_to_json(parameters: SourceParameters) -> dict[str, JsonValue]:
+    match parameters:
+        case SyntheticParameters():
+            return _synthetic_to_json(parameters)
+        case YfinanceParameters():
+            return {}
+
+
+def _synthetic_to_json(parameters: SyntheticParameters) -> dict[str, JsonValue]:
+    params = parameters.generator_parameters
+    calendar = params.calendar
+    return {
+        "generator": parameters.generator,
+        "seed": parameters.seed,
         "generator_parameters": {
             "calendar": {
                 "sessions": [s.isoformat() for s in calendar.sessions],
@@ -163,14 +187,28 @@ def request_to_json(request: SnapshotRequest) -> JsonValue:
 
 
 def _request_from_json(raw: Any) -> SnapshotRequest:
-    params = raw["generator_parameters"]
-    calendar = params["calendar"]
     return SnapshotRequest(
-        source=raw["source"],
         instruments=tuple(Instrument(i) for i in raw["instruments"]),
         period_start=Session(date.fromisoformat(raw["period_start"])),
         period_end=Session(date.fromisoformat(raw["period_end"])),
         exchange=raw["exchange"],
+        source_parameters=_source_parameters_from_json(raw),
+    )
+
+
+def _source_parameters_from_json(raw: Any) -> SourceParameters:
+    source = raw["source"]
+    if source == SyntheticParameters.SOURCE:
+        return _synthetic_from_json(raw)
+    if source == YfinanceParameters.SOURCE:
+        return YfinanceParameters()
+    raise SnapshotError(f"manifest names an unknown source {source!r}")
+
+
+def _synthetic_from_json(raw: Any) -> SyntheticParameters:
+    params = raw["generator_parameters"]
+    calendar = params["calendar"]
+    return SyntheticParameters(
         generator=raw["generator"],
         seed=raw["seed"],
         generator_parameters=ExplicitParameters(

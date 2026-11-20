@@ -21,7 +21,10 @@ from windtunnel.snapshot.request import (
     Dividend,
     ExplicitParameters,
     SnapshotRequest,
+    SourceParameters,
     Split,
+    SyntheticParameters,
+    YfinanceParameters,
 )
 from windtunnel.snapshot.writer import build_snapshot, write_snapshot
 
@@ -39,7 +42,10 @@ __all__ = [
     "SnapshotRequest",
     "SnapshotRequestError",
     "SnapshotWriteError",
+    "SourceParameters",
     "Split",
+    "SyntheticParameters",
+    "YfinanceParameters",
     "build_snapshot",
     "find_snapshot",
     "read_snapshot",
