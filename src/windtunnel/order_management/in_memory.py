@@ -1,7 +1,7 @@
 """The in-memory Order management of one run (ADR 0003, Order management).
 
-Stage 1 subset (#53): market allocations, one complete fill per order; expiries are
-#55, crosses #61, the audit trail #59.
+Stage 1 subset: market allocations, one complete fill per order; crosses are #61, the
+audit trail #59, allocation outcomes and feedback #60.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from windtunnel.kernel import (
+    ExpiryReason,
     Fill,
     FillRow,
     Instrument,
@@ -33,6 +34,13 @@ class _Entry:
     allocations: tuple[Allocation, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _Expiry:
+    fill_session: Session | None
+    price_field: PriceField
+    reason: ExpiryReason
+
+
 class InMemoryOrderManagement:
     """Implements `OrderManagement`. Order and fill IDs count up from 1 in creation order."""
 
@@ -40,6 +48,7 @@ class InMemoryOrderManagement:
         self._entries: dict[int, _Entry] = {}
         self._fills: dict[int, Fill] = {}
         self._fill_of_order: dict[int, int] = {}
+        self._expiries: dict[int, _Expiry] = {}
 
     def place_order(
         self, decision_session: Session, instrument: Instrument, allocations: Sequence[Allocation]
@@ -70,11 +79,7 @@ class InMemoryOrderManagement:
         reference_price: Decimal,
         fill_price: Decimal,
     ) -> Fill:
-        entry = self._entries.get(order_id)
-        if entry is None:
-            raise OrderManagementError(f"fill for unknown order {order_id}")
-        if order_id in self._fill_of_order:
-            raise OrderManagementError(f"order {order_id} is already filled")
+        entry = self._open_entry(order_id, "fill")
         if quantity != entry.order.quantity:
             raise OrderManagementError(
                 f"order {order_id}: fill quantity {quantity} != order quantity "
@@ -94,6 +99,26 @@ class InMemoryOrderManagement:
         self._fill_of_order[order_id] = fill.fill_id
         return fill
 
+    def record_expiry(
+        self,
+        order_id: int,
+        fill_session: Session | None,
+        price_field: PriceField,
+        reason: ExpiryReason,
+    ) -> None:
+        self._open_entry(order_id, "expiry")
+        self._expiries[order_id] = _Expiry(fill_session, price_field, ExpiryReason(reason))
+
+    def _open_entry(self, order_id: int, what: str) -> _Entry:
+        entry = self._entries.get(order_id)
+        if entry is None:
+            raise OrderManagementError(f"{what} for unknown order {order_id}")
+        if order_id in self._fill_of_order:
+            raise OrderManagementError(f"{what} for order {order_id}, which is already filled")
+        if order_id in self._expiries:
+            raise OrderManagementError(f"{what} for order {order_id}, which has already expired")
+        return entry
+
     def allocations_of(self, order_id: int) -> tuple[Allocation, ...]:
         """The market allocations an order carries (the mapping order → allocation → intent)."""
         return self._entries[order_id].allocations
@@ -102,19 +127,28 @@ class InMemoryOrderManagement:
         rows = []
         for order_id, entry in self._entries.items():
             fill_id = self._fill_of_order.get(order_id)
-            if fill_id is None:
+            expiry = self._expiries.get(order_id)
+            fill_session: Session | None
+            reason: ExpiryReason | None
+            if fill_id is not None:
+                fill = self._fills[fill_id]
+                fill_session, price_field = fill.session, fill.price_field
+                status, reason = OrderStatus.FILLED, None
+            elif expiry is not None:
+                fill_session, price_field = expiry.fill_session, expiry.price_field
+                status, reason = OrderStatus.EXPIRED, expiry.reason
+            else:
                 raise OrderManagementError(f"order {order_id} has neither a fill nor an expiry")
-            fill = self._fills[fill_id]
             rows.append(
                 OrderRow(
                     order_id=order_id,
                     decision_session=entry.order.decision_session,
                     instrument=entry.order.instrument,
                     quantity=entry.order.quantity,
-                    fill_session=fill.session,
-                    price_field=fill.price_field,
-                    status=OrderStatus.FILLED,
-                    expiry_reason=None,
+                    fill_session=fill_session,
+                    price_field=price_field,
+                    status=status,
+                    expiry_reason=reason,
                 )
             )
         return tuple(rows)
