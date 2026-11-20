@@ -169,6 +169,7 @@ def test_the_public_layout_is_where_run_reads_and_writes(argument_root: Path) ->
     assert resolved.snapshot_store == argument_root / "snapshots"
     assert resolved.runs_dir == argument_root / "runs"
     assert resolved.logs_dir == argument_root / "logs"
+    assert resolved.download_cache == argument_root / "download_cache"
 
     resolved.snapshot_store.mkdir()
     bars = constant("AAA", SESSIONS, 10.0) + constant("BBB", SESSIONS, 20.0)

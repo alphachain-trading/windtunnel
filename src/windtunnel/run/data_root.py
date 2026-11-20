@@ -25,6 +25,7 @@ APP_NAME: Final = "windtunnel"
 SNAPSHOTS_DIR: Final = "snapshots"
 RUNS_DIR: Final = "runs"
 LOGS_DIR: Final = "logs"
+DOWNLOAD_CACHE_DIR: Final = "download_cache"
 
 
 class DataRootSource(StrEnum):
@@ -60,6 +61,11 @@ class ResolvedDataRoot:
     def logs_dir(self) -> Path:
         """The directory of the per-run log files, `<data root>/logs/`."""
         return self.path / LOGS_DIR
+
+    @property
+    def download_cache(self) -> Path:
+        """The download cache, `<data root>/download_cache/`; never read by a run."""
+        return self.path / DOWNLOAD_CACHE_DIR
 
     def __str__(self) -> str:
         return f"{self.path} ({self.source})"
