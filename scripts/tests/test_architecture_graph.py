@@ -243,6 +243,34 @@ def test_contracts_outside_the_root_package_are_ignored(tmp_path: Path) -> None:
     assert (tmp_path / "docs" / "architecture.md").read_text("utf-8") == expected
 
 
+def test_an_external_library_in_a_row_contract_is_ignored(tmp_path: Path) -> None:
+    make_project(tmp_path)
+    run("write", tmp_path)
+    expected = (tmp_path / "docs" / "architecture.md").read_text("utf-8")
+    old = 'forbidden_modules = ["windtunnel.backends", "windtunnel.components"]\n'
+    assert PYPROJECT.count(old) == 1
+    pyproject = PYPROJECT.replace(
+        old, 'forbidden_modules = ["windtunnel.backends", "windtunnel.components", "yfinance"]\n'
+    )
+    make_project(tmp_path, pyproject)
+    assert run("check", tmp_path) == 0
+    assert (tmp_path / "docs" / "architecture.md").read_text("utf-8") == expected
+
+
+def test_a_contract_on_external_libraries_changes_nothing(tmp_path: Path) -> None:
+    make_project(tmp_path)
+    run("write", tmp_path)
+    expected = (tmp_path / "docs" / "architecture.md").read_text("utf-8")
+    make_project(
+        tmp_path,
+        PYPROJECT + '\n[[tool.importlinter.contracts]]\nname = "external"\ntype = "forbidden"\n'
+        'source_modules = ["windtunnel.kernel", "windtunnel.engine"]\n'
+        'forbidden_modules = ["yfinance", "exchange_calendars"]\n',
+    )
+    assert run("check", tmp_path) == 0
+    assert (tmp_path / "docs" / "architecture.md").read_text("utf-8") == expected
+
+
 def test_missing_contracts_fail(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     make_project(tmp_path, pyproject='[project]\nname = "x"\n')
     assert run("check", tmp_path) == 1
