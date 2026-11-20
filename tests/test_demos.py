@@ -8,19 +8,73 @@ module importable for Run. A new demo is covered without test changes.
 The snapshot store of the demo's data root (`<data root>/demo-data/<demo>/snapshots/`,
 ADR 0002) must be the same after both runs: a demo reuses its snapshot instead of
 building a new one on every run.
+
+A demo that needs data from the network has a preparation step (`PREPARATIONS`, by demo
+name), run before its two runs. It builds the demo's own request in-process into a
+scratch snapshot store, with `yfinance.Ticker` replaced by responses from
+`tests/yfinance_responses.py`, which fills the demo's download cache in the test's
+temporary data root. The demo runs then read only that cache. Demos without a
+preparation step stay covered without test changes.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import subprocess
 import sys
+from collections.abc import Callable
+from datetime import date
 from pathlib import Path
+from types import ModuleType
 
 import pytest
+import yfinance  # type: ignore[import-untyped]  # no stubs or py.typed
+
+from tests import yfinance_responses as yr
+from windtunnel.importers import build_yfinance_snapshot
+from windtunnel.run import resolve_data_root
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEMOS = sorted(p for p in (REPO_ROOT / "demos").glob("*.py") if p.name != "__init__.py")
+
+
+def _load(demo: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(f"_demo_{demo.stem}", demo)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _prepare_yfinance_snapshot(
+    demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fill the demo's download cache from fixture responses, through the real importer."""
+    request = _load(demo).snapshot_request()
+    # One price level per ticker, so the responses differ.
+    bases = {ticker: 25.0 + 10.0 * n for n, ticker in enumerate(request.instruments)}
+
+    class FixtureTicker:
+        def __init__(self, ticker: str) -> None:
+            self._ticker = ticker
+
+        def history(self, *, start: str, end: str, **_: object) -> object:
+            last = date.fromisoformat(end).toordinal() - 1
+            dates = yr.sessions(date.fromisoformat(start), date.fromordinal(last))
+            return yr.response(bases[self._ticker], dates)
+
+    monkeypatch.setattr(yfinance, "Ticker", FixtureTicker)
+    demo_root = resolve_data_root(data_root / "demo-data" / demo.stem)
+    scratch_store = data_root / "scratch-snapshots"
+    scratch_store.mkdir()
+    build_yfinance_snapshot(scratch_store, demo_root.download_cache, request)
+
+
+PREPARATIONS: dict[str, Callable[[Path, Path, pytest.MonkeyPatch], None]] = {
+    "yfinance_snapshot": _prepare_yfinance_snapshot,
+}
 
 
 def test_demos_are_found() -> None:
@@ -28,9 +82,14 @@ def test_demos_are_found() -> None:
 
 
 @pytest.mark.parametrize("demo", DEMOS, ids=lambda path: path.stem)
-def test_a_demo_runs_twice_in_a_row(demo: Path, tmp_path: Path) -> None:
+def test_a_demo_runs_twice_in_a_row(
+    demo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     data_root = tmp_path / "data"
     data_root.mkdir()
+    (data_root / "demo-data" / demo.stem).mkdir(parents=True)
+    if demo.stem in PREPARATIONS:
+        PREPARATIONS[demo.stem](demo, data_root, monkeypatch)
     env = {**os.environ, "WINDTUNNEL_DATA": str(data_root)}
     snapshot_store = data_root / "demo-data" / demo.stem / "snapshots"
     listings: list[list[str]] = []
