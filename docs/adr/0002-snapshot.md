@@ -35,6 +35,8 @@ the data root and its source; the resolution is public API.
 
 Amended: 2026-11-19 ([#84](https://github.com/alphachain-trading/windtunnel/issues/84)): the data root layout (`snapshots/`, `runs/`, `logs/`) is public through `ResolvedDataRoot`. Until repeat runs ([#64](https://github.com/alphachain-trading/windtunnel/issues/64)), each demo uses its own nested data root `demo-data/<demo>/` and clears its `runs/` and `logs/` at start; afterwards demos use the normal data root.
 
+Amended: 2026-11-20 ([#68](https://github.com/alphachain-trading/windtunnel/issues/68)): `splits.ratio` is the number of new shares per old share: a 2-for-1 split has ratio 2, a 1-for-10 reverse split has ratio 0.1. Every importer maps its source to this meaning.
+
 ## Context
 
 Every run is bound to a frozen market-data snapshot, and no live data enters a run or a
@@ -80,7 +82,7 @@ Parquet tables plus a manifest:
 | `manifest.json` | file hashes, snapshot request, `source`, `price_basis`, `snapshot_schema_version`, `calendar_timezone`, importer and library versions, creation metadata: creation time and `creation_nonce` (a random UUID4) |
 | `bars` | instrument, session (`date32`), available_at (`timestamp[ns, UTC]`), open, high, low, close, volume (in the price basis) |
 | `dividends` | instrument, ex_session (`date32`), available_at (`timestamp[ns, UTC]`), cash_per_share (in the price basis) |
-| `splits` | instrument, ex_session (`date32`), available_at (`timestamp[ns, UTC]`), ratio |
+| `splits` | instrument, ex_session (`date32`), available_at (`timestamp[ns, UTC]`), ratio (new shares per old share) |
 | `instruments` | instrument, fetched_at and per-instrument attributes |
 | `calendar` | sessions (`date32`) with open and close times (`timestamp[ns, UTC]`) |
 
