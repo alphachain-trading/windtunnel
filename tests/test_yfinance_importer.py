@@ -387,6 +387,31 @@ def test_a_period_whose_last_session_has_not_closed_fails_before_downloading(
     assert yahoo.calls == []
 
 
+def test_a_response_fetched_before_the_last_close_fails_unless_refreshed(
+    store: Path, cache: Path, yahoo: FakeYahoo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The check before downloading sees the real clock; the fetch is stamped 20:59 UTC,
+    # before the last session's close at 21:00 UTC, so the response may hold a partial bar.
+    clock = iter([datetime.now(UTC), utc(2024, 12, 6, 20, 59)])
+    monkeypatch.setattr(importer, "_utc_now", lambda: next(clock))
+    message = "not before the earliest fetched_at .* build with refresh=True"
+    with pytest.raises(SnapshotRequestError, match=message):
+        build_yfinance_snapshot(store, cache, make_request())
+    assert list(store.iterdir()) == []
+
+    # The early response stays in the download cache and is refused again.
+    monkeypatch.setattr(importer, "_utc_now", lambda: datetime.now(UTC))
+    with pytest.raises(SnapshotRequestError, match=message):
+        build_yfinance_snapshot(store, cache, make_request())
+    assert list(store.iterdir()) == []
+    assert len(yahoo.calls) == 1
+
+    snapshot = build(store, cache, make_request(), refresh=True)
+    assert len(yahoo.calls) == 2
+    [instrument] = rows(snapshot, "instruments")
+    assert instrument["fetched_at"] > utc(2024, 12, 6, 21)
+
+
 def test_a_requested_instrument_without_a_bar_is_refused_by_the_writer(
     store: Path, cache: Path, yahoo: FakeYahoo
 ) -> None:
