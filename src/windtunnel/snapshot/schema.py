@@ -37,6 +37,9 @@ DIVIDENDS: Final = _schema(
         ("cash_per_share", pa.float64()),
     ]
 )
+# `ratio` is the number of new shares per old share: a 2-for-1 split has ratio 2, a
+# 1-for-10 reverse split has ratio 0.1 (ADR 0002, amended for #68). Every importer maps
+# its source to this meaning.
 SPLITS: Final = _schema(
     [
         ("instrument", pa.string()),
