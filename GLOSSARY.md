@@ -172,14 +172,20 @@ The local directory holding snapshots by snapshot ID, shared by all runs on a
 machine. Its location is environment configuration, never part of a run config.
 
 **Snapshot request**:
-The specification a snapshot is built from: source, instruments, period, exchange
-(plus generator parameters and seed for the synthetic source). Recorded in full in
-the manifest.
+The specification a snapshot is built from: source, instruments, period, exchange,
+plus the source's own typed parameters (for the synthetic source: generator, generator
+parameters and seed). For a real source, the exchange is its ISO 10383 MIC (e.g.
+`XNYS`). Recorded in full in the manifest.
 
 **Source**:
 A data vendor a snapshot is imported from, such as yfinance. Each source has its own
 importer into the one snapshot format.
 _Avoid_: provider, feed
+
+**Importer**:
+The code that builds a snapshot from one source: it fetches the source's responses
+through the download cache, maps them to the snapshot format and hands them to the
+snapshot writer. One per source.
 
 **Download cache**:
 Raw source responses kept to avoid repeated downloads. Mutable and refreshable; no
