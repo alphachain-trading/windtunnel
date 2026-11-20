@@ -25,6 +25,11 @@ the refit schedule is evaluated over the snapshot's whole calendar, not over the
 limited by the run's period; the period only selects the refit sessions on which the
 Engine calls the refit (`period_start` to `period_end`, inclusive).
 
+Amended: 2026-11-20 ([#57](https://github.com/alphachain-trading/windtunnel/issues/57)):
+borrow accrues up to close `period_end` and the interval after it is not charged; the net
+short position at the end of session t excludes the fills of session t+1 and is valued at
+the mark price of t, the stale mark if close t is missing.
+
 ## Context
 
 windtunnel must compare strategies without look-ahead bias, and results must not depend
@@ -103,11 +108,15 @@ After the last session, a final step books the remaining fills and runs a final
 mark-to-market.
 
 **Mark price and borrow.** The mark price is the close of the session, independent of
-the fill convention. Borrow is charged on the net short position at the end of session t
-(after all fills of t, including a (0, close) fill), valued at close t, for the calendar
-days until the next session, and booked in arrears at the next mark-to-market. Day-count
-base and rate belong to the Cost model. A missing close is marked with the last
-available close and flagged stale in the run result.
+the fill convention. A missing close is marked with the last available close and flagged
+stale in the run result. Borrow is charged on the net short position at the end of
+session t (after all fills of t, including a (0, close) fill, and before any fill of
+session t+1), valued at the mark price of t, for the calendar days until the next
+session, and booked in arrears at that session's mark-to-market. Borrow accrues up to
+close `period_end`: the mark-to-market of `period_end` books the last borrow, and the
+interval after close `period_end` lies outside the period and is not charged, so a short
+opened by a (0, close) fill at `period_end` pays no borrow. Day-count base and rate
+belong to the Cost model.
 
 **Dividends.** With the snapshot's `split_adjusted` price basis
 ([ADR 0002](0002-snapshot.md)), accounting books a cash dividend at the mark-to-market of
