@@ -15,6 +15,7 @@ import pytest
 
 from windtunnel.components.borrow.flat_borrow import FlatBorrow
 from windtunnel.components.commission.ibkr_fixed import IbkrFixed
+from windtunnel.components.slippage.fixed_bps import FixedBpsSlippage
 from windtunnel.kernel import CostKind, Fill, Instrument, PriceField, Session
 
 B, SEC, TAF, CAT = CostKind.BROKERAGE, CostKind.SEC_FEE, CostKind.FINRA_TAF, CostKind.CAT_FEE
@@ -228,3 +229,44 @@ class TestFlatBorrow:
     def test_invalid_parameters_are_rejected(self, params: Any, message: str) -> None:
         with pytest.raises(ValueError, match=message):
             FlatBorrow(params)
+
+
+class TestFixedBpsSlippage:
+    @pytest.mark.parametrize(
+        ("bps", "quantity", "reference", "expected"),
+        [
+            # 10.00 * 1.0002 = 10.002; 10.00 * 0.9998 = 9.998
+            ("2", 100, "10.000000", "10.002000"),
+            ("2", -100, "10.000000", "9.998000"),
+            # 12.345678 * 1.00025 = 12.3487644195 -> 12.348764
+            ("2.5", 1, "12.345678", "12.348764"),
+            # 12.345678 * 0.99975 = 12.3425915805 -> 12.342592
+            ("2.5", -1, "12.345678", "12.342592"),
+            # 1.000000 * 1.0000005 = 1.0000005 -> half-even 1.000000 (half-up 1.000001)
+            ("0.005", 1, "1.000000", "1.000000"),
+            # bps 0: the fill price is the reference price
+            ("0", -7, "3.141593", "3.141593"),
+        ],
+        ids=["buy", "sell", "buy-quantized", "sell-quantized", "tie-half-even", "zero"],
+    )
+    def test_always_adverse_and_quantized_to_scale_6(
+        self, bps: str, quantity: int, reference: str, expected: str
+    ) -> None:
+        price = FixedBpsSlippage({"bps": bps}).fill_price(quantity, Decimal(reference))
+        assert price == Decimal(expected)
+        assert price.as_tuple().exponent == -6
+
+    @pytest.mark.parametrize(
+        ("params", "message"),
+        [
+            ({}, "takes exactly"),
+            ({"bps": 2}, "written as a str"),
+            ({"bps": "-1"}, "0 <= bps"),
+            ({"bps": "10000"}, "0 <= bps"),
+            ({"bps": "NaN"}, "0 <= bps"),
+        ],
+        ids=["missing", "int", "negative", "whole-price", "nan"],
+    )
+    def test_invalid_parameters_are_rejected(self, params: Any, message: str) -> None:
+        with pytest.raises(ValueError, match=message):
+            FixedBpsSlippage(params)
