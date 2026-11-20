@@ -20,6 +20,11 @@ Amended: 2026-11-15 ([#16](https://github.com/alphachain-trading/windtunnel/issu
 NautilusTrader checks are starting material for a re-evaluation, not the first, hard
 check of a spike.
 
+Amended: 2026-11-20 ([#56](https://github.com/alphachain-trading/windtunnel/issues/56)):
+the refit schedule is evaluated over the snapshot's whole calendar, not over the calendar
+limited by the run's period; the period only selects the refit sessions on which the
+Engine calls the refit (`period_start` to `period_end`, inclusive).
+
 ## Context
 
 windtunnel must compare strategies without look-ahead bias, and results must not depend
@@ -111,8 +116,9 @@ credited to longs and debited to shorts. Split events are not booked, because
 quantities are already in the split-adjusted basis.
 
 **Refit schedule.** There is one session loop. The refit schedule is a required rule of the run config over the
-trading calendar (e.g. last session of each ISO week), so holiday weeks need no special
-case. A refit runs at the decision time of its session, with the same data view as that
+snapshot's calendar (e.g. last session of each ISO week), so holiday weeks need no special
+case; the run's period only selects the sessions on which the refit is called
+(`period_start` to `period_end`, inclusive). A refit runs at the decision time of its session, with the same data view as that
 session's daily decision and before it, and without a portfolio view, intent book or
 feedback. There is no
 decision time between bars.
