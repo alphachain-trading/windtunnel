@@ -21,6 +21,7 @@ import windtunnel
 from windtunnel.analysis import PerformanceMetrics, performance_metrics
 from windtunnel.backends.native import NAME as NATIVE
 from windtunnel.backends.native import NativeBackend
+from windtunnel.cost_model import Borrow, Commission
 from windtunnel.decision_pipeline import DecisionPipeline, PortfolioConstruction, RiskManager
 from windtunnel.engine import Engine
 from windtunnel.kernel import (
@@ -179,7 +180,13 @@ def _execute(
     _require(risk_manager, config.risk_manager.component, "review")
 
     order_management = InMemoryOrderManagement()
-    accounting = InMemoryPortfolioAccounting(config.initial_capital.amount)
+    commission = _load_component(*_spec(config.commission))
+    _require(commission, config.commission.component, "commission_lines")
+    borrow = _load_component(*_spec(config.borrow))
+    _require(borrow, config.borrow.component, "borrow")
+    accounting = InMemoryPortfolioAccounting(
+        config.initial_capital.amount, cast(Commission, commission), cast(Borrow, borrow)
+    )
     pipeline = DecisionPipeline(
         strategy_id=entry.id,
         strategy=cast(Strategy, strategy),

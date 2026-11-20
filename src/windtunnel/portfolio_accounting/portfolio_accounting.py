@@ -24,7 +24,8 @@ class PortfolioAccounting(Protocol):
     """
 
     def book_fill(self, fill: Fill) -> None:
-        """Step 1 or the final step: book a fill into positions and cash.
+        """Step 1 or the final step: book a fill into positions and cash, and its
+        commission lines into cash and the cost lines.
 
         A fill of session t is accepted after the mark of t while the ledger rows of t
         are open: a (0, close) fill is booked in step 1 of t+1 (ADR 0001, Step order).
@@ -33,6 +34,9 @@ class PortfolioAccounting(Protocol):
 
     def mark_to_market(self, session: Session, marks: Mapping[Instrument, MarkPrice]) -> None:
         """Step 2: mark positions at close `session`; opens the ledger rows of `session`.
+
+        Books borrow in arrears on the net short positions of the last closed ledger
+        rows, valued at their mark price, for the calendar days since that session.
 
         `marks` holds the mark price of every instrument with an available close.
         """
