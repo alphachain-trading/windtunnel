@@ -94,15 +94,15 @@ def test_the_run_log_is_written_by_default_and_holds_the_session_summaries(
 
 
 def test_the_run_log_is_kept_when_the_run_fails(data_root: Path, snapshot_id: str) -> None:
-    # An open on the period end has its (1, open) fill slot after the period end (#55).
-    schedule = ({"session": S4, "intents": (open_intent("late", "AAA", 1.0),)},)
-    with pytest.raises(RuntimeError, match="after the period end"):
+    # An intent outside the universe on the period end fails the run after S3.
+    schedule = ({"session": S4, "intents": (open_intent("late", "CCC", 1.0),)},)
+    with pytest.raises(RuntimeError, match="outside the universe"):
         run(make_config(snapshot_id, schedule), data_root=data_root)
 
     [log] = log_files(data_root)
     text = log.read_text(encoding="utf-8")
     assert "session 2026-03-05" in text
-    assert "ERROR" in text and "run failed" in text and "after the period end" in text
+    assert "ERROR" in text and "run failed" in text and "outside the universe" in text
 
 
 def test_the_run_log_is_kept_when_the_run_fails_at_run_start(
@@ -129,14 +129,14 @@ def test_a_failed_run_prints_no_traceback_on_the_console_and_keeps_it_in_the_run
     caller = logging.StreamHandler(io.StringIO())
     LOGGER.addHandler(caller)
     configure_console_logging()
-    late = ({"session": S4, "intents": (open_intent("late", "AAA", 1.0),)},)
-    with pytest.raises(RuntimeError, match="after the period end"):
+    late = ({"session": S4, "intents": (open_intent("late", "CCC", 1.0),)},)
+    with pytest.raises(RuntimeError, match="outside the universe"):
         run(make_config(snapshot_id, late), data_root=data_root)
 
     err = capsys.readouterr().err
     [failed] = [line for line in err.splitlines() if "run failed" in line]
-    assert " ERROR windtunnel.run.runner: run failed: order 1 from 2026-03-06: " in failed
-    assert failed.endswith("fill slot after the period end; expiry is #55")
+    assert " ERROR windtunnel.run.runner: run failed: intent ('scripted', 'late') " in failed
+    assert failed.endswith("has legs outside the universe: ['CCC']")
     assert "Traceback" not in err
     assert "Traceback" in caller.stream.getvalue()
     [log] = log_files(data_root)
@@ -154,7 +154,7 @@ def test_the_runs_handler_is_removed_after_the_run(
 ) -> None:
     config = make_config(snapshot_id, LONG_AND_SHORT)
     if outcome == "failure":
-        late = ({"session": S4, "intents": (open_intent("late", "AAA", 1.0),)},)
+        late = ({"session": S4, "intents": (open_intent("late", "CCC", 1.0),)},)
         config = make_config(snapshot_id, late)
     if outcome == "failure-at-run-start":
         run(config, data_root=data_root)

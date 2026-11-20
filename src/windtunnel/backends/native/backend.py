@@ -21,11 +21,17 @@ def _fill_at_reference_price(order: Order, reference_price: Decimal) -> Decimal:
 
 class NativeBackend:
     """Implements `Engine`. One complete fill per order at the reference price; commission
-    zero; no own rejections. Declares (1, open) only until #55."""
+    zero; no own rejections. Declares all three fill conventions."""
 
     @property
     def fill_conventions(self) -> frozenset[FillConvention]:
-        return frozenset({FillConvention(1, PriceField.OPEN)})
+        return frozenset(
+            {
+                FillConvention(0, PriceField.CLOSE),
+                FillConvention(1, PriceField.OPEN),
+                FillConvention(1, PriceField.CLOSE),
+            }
+        )
 
     def run(
         self,
