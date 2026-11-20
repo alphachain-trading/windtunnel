@@ -25,6 +25,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from windtunnel.kernel import (
+    CostKind,
+    CostLineRow,
     ExpiryReason,
     FillRow,
     Instrument,
@@ -66,6 +68,15 @@ SCHEMAS: Final = {
             ("quantity", pa.int64()),
             ("mark_price", _PRICE),
             ("mark_stale", pa.bool_()),
+        ]
+    ),
+    "cost_lines": _schema(
+        [
+            ("session", pa.date32()),
+            ("instrument", pa.string()),
+            ("kind", pa.string()),
+            ("fill_id", pa.int64()),
+            ("amount", _CASH),
         ]
     ),
     "orders": _schema(
@@ -154,6 +165,7 @@ def _arrow_tables(tables: ResultTables) -> dict[str, pa.Table]:
     rows: dict[str, Sequence[object]] = {
         "ledger_cash": tables.ledger_cash,
         "ledger_positions": tables.ledger_positions,
+        "cost_lines": tables.cost_lines,
         "orders": tables.orders,
         "fills": tables.fills,
     }
@@ -226,6 +238,13 @@ _ROW_READERS: Final[dict[str, Callable[[dict[str, Any]], object]]] = {
         mark_price=r["mark_price"],
         mark_stale=r["mark_stale"],
     ),
+    "cost_lines": lambda r: CostLineRow(
+        session=_session(r["session"]),
+        instrument=Instrument(r["instrument"]),
+        kind=CostKind(r["kind"]),
+        fill_id=r["fill_id"],
+        amount=r["amount"],
+    ),
     "orders": lambda r: OrderRow(
         order_id=r["order_id"],
         decision_session=_session(r["decision_session"]),
@@ -270,6 +289,7 @@ def read_run_result(run_dir: Path) -> StoredRunResult:
         tables=ResultTables(
             ledger_cash=_read_rows(run_dir, "ledger_cash"),
             ledger_positions=_read_rows(run_dir, "ledger_positions"),
+            cost_lines=_read_rows(run_dir, "cost_lines"),
             orders=_read_rows(run_dir, "orders"),
             fills=_read_rows(run_dir, "fills"),
         ),

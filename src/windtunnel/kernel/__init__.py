@@ -23,6 +23,8 @@ from windtunnel.kernel.run_config import (
     canonical_run_config,
 )
 from windtunnel.kernel.run_result import (
+    CostKind,
+    CostLineRow,
     ExpiryReason,
     FillRow,
     LedgerCashRow,
@@ -40,6 +42,8 @@ __all__ = [
     "CONFIG_SCHEMA_VERSION",
     "PRICE_QUANTUM",
     "ComponentConfig",
+    "CostKind",
+    "CostLineRow",
     "ExpiryReason",
     "Fill",
     "FillConvention",

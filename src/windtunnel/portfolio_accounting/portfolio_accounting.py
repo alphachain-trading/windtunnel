@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Protocol
 
 from windtunnel.kernel import (
+    CostLineRow,
     Fill,
     Instrument,
     LedgerCashRow,
@@ -52,4 +53,8 @@ class PortfolioAccounting(Protocol):
 
     def ledger_positions_table(self) -> tuple[LedgerPositionRow, ...]:
         """The `ledger_positions` result table."""
+        ...
+
+    def cost_lines_table(self) -> tuple[CostLineRow, ...]:
+        """The `cost_lines` result table: commission lines per fill and borrow."""
         ...

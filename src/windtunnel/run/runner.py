@@ -198,6 +198,7 @@ def _execute(
         tables=ResultTables(
             ledger_cash=accounting.ledger_cash_table(),
             ledger_positions=accounting.ledger_positions_table(),
+            cost_lines=accounting.cost_lines_table(),
             orders=order_management.orders_table(),
             fills=order_management.fills_table(),
         ),

@@ -1,7 +1,8 @@
 """The run result and its result tables in memory (ADR 0006; decision 2 on #53).
 
 One tuple of frozen row dataclasses per result table; only Persistence knows the Arrow
-schema. Stage 1 subset (#53): `ledger_cash`, `ledger_positions`, `orders`, `fills`.
+schema. Stage 1 subset (#53): `ledger_cash`, `ledger_positions`, `cost_lines`, `orders`,
+`fills`.
 """
 
 from __future__ import annotations
@@ -30,6 +31,20 @@ class ExpiryReason(StrEnum):
     AFTER_END_OF_PERIOD = "after end of period"
 
 
+class CostKind(StrEnum):
+    """The closed set of `cost_lines.kind` (ADR 0006, Cost lines and dividend lines).
+
+    The first four are commission lines per fill, `borrow` is booked per instrument at
+    the mark-to-market.
+    """
+
+    BROKERAGE = "brokerage"
+    SEC_FEE = "sec_fee"
+    FINRA_TAF = "finra_taf"
+    CAT_FEE = "cat_fee"
+    BORROW = "borrow"
+
+
 @dataclass(frozen=True, slots=True)
 class LedgerCashRow:
     """One row of `ledger_cash`: end-of-session cash, scale 2."""
@@ -47,6 +62,20 @@ class LedgerPositionRow:
     quantity: int
     mark_price: Decimal
     mark_stale: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CostLineRow:
+    """One row of `cost_lines`: a positive cost at scale 2.
+
+    `fill_id` is the fill of a commission line and None exactly for borrow.
+    """
+
+    session: Session
+    instrument: Instrument
+    kind: CostKind
+    fill_id: int | None
+    amount: Decimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +115,7 @@ class ResultTables:
 
     ledger_cash: tuple[LedgerCashRow, ...]
     ledger_positions: tuple[LedgerPositionRow, ...]
+    cost_lines: tuple[CostLineRow, ...]
     orders: tuple[OrderRow, ...]
     fills: tuple[FillRow, ...]
 
