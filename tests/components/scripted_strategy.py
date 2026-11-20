@@ -1,7 +1,7 @@
 """The Scripted strategy (glossary: Scripted strategy; ADR 0007, Test components).
 
-Stage 1 subset (#53): `open` records only; expectations on feedback, intent book and
-refit sessions are #56 and #60.
+Stage 1 subset (#53): `open` records only; expectations on feedback and intent book are
+#60.
 """
 
 from __future__ import annotations
@@ -44,6 +44,16 @@ def _string(value: ParamValue, where: str) -> str:
     return value
 
 
+class ScriptedExpectationError(AssertionError):
+    """The run did not call the Scripted strategy as its parameters expect."""
+
+
+def _session(value: ParamValue, where: str) -> Session:
+    if not isinstance(value, date) or isinstance(value, datetime):
+        raise ValueError(f"{where} must be a date, got {value!r}")
+    return Session(value)
+
+
 def _intent(entry: Mapping[str, ParamValue], where: str) -> Intent:
     legs = tuple(
         Leg(
@@ -66,21 +76,32 @@ def _intent(entry: Mapping[str, ParamValue], where: str) -> Intent:
 class ScriptedStrategy:
     """Emits intents from a per-session schedule in its parameters; ignores its data view.
 
-    Parameters, all required:
+    Parameters, required:
 
     - `min_history`: int, the minimum history it declares;
     - `schedule`: array of tables `{session, intents}`, one per session at most, where
       each intent is `{intent_id, lifecycle, legs, strength, strategy_reference}`,
       `legs` an array of `{instrument, weight}` and `strategy_reference` "" for none.
 
+    Optional:
+
+    - `expected_refit_sessions`: array of distinct dates, the sessions on which `refit`
+      must be called. A refit on another session, a refit whose data view does not end at
+      its session, or a `decide` at t with an expected refit session at or before t not
+      yet refitted raises `ScriptedExpectationError`, naming expected and actual sessions.
+      The last check also catches a refit called after its session's `decide`. Without
+      the parameter, `refit` checks nothing.
+
     The price basis is `split_adjusted`, the only one a snapshot has today. Intents are
     emitted as scheduled, valid or not, so tests can drive the pipeline's checks.
     """
 
     def __init__(self, params: Mapping[str, ParamValue]) -> None:
-        if set(params) != {"min_history", "schedule"}:
+        required, optional = {"min_history", "schedule"}, {"expected_refit_sessions"}
+        if not required <= set(params) <= required | optional:
             raise ValueError(
-                f"ScriptedStrategy takes min_history and schedule, got {sorted(params)}"
+                "ScriptedStrategy takes min_history and schedule, optionally "
+                f"expected_refit_sessions, got {sorted(params)}"
             )
         min_history = params["min_history"]
         if isinstance(min_history, bool) or not isinstance(min_history, int) or min_history < 0:
@@ -89,17 +110,25 @@ class ScriptedStrategy:
         self._schedule: dict[Session, tuple[Intent, ...]] = {}
         for i, raw in enumerate(_sequence(params["schedule"], "schedule")):
             entry = _mapping(raw, f"schedule[{i}]", {"session", "intents"})
-            session = entry["session"]
-            if not isinstance(session, date) or isinstance(session, datetime):
-                raise ValueError(f"schedule[{i}].session must be a date, got {session!r}")
-            if Session(session) in self._schedule:
+            session = _session(entry["session"], f"schedule[{i}].session")
+            if session in self._schedule:
                 raise ValueError(f"schedule has two entries for {session}")
             intents = _sequence(entry["intents"], f"schedule[{i}].intents")
             keys = {"intent_id", "lifecycle", "legs", "strength", "strategy_reference"}
-            self._schedule[Session(session)] = tuple(
+            self._schedule[session] = tuple(
                 _intent(_mapping(x, f"schedule[{i}].intents[{j}]", keys), f"schedule[{i}][{j}]")
                 for j, x in enumerate(intents)
             )
+        self._expected_refits: tuple[Session, ...] | None = None
+        if "expected_refit_sessions" in params:
+            raw_refits = _sequence(params["expected_refit_sessions"], "expected_refit_sessions")
+            refits = tuple(
+                _session(r, f"expected_refit_sessions[{i}]") for i, r in enumerate(raw_refits)
+            )
+            if len(set(refits)) != len(refits):
+                raise ValueError(f"expected_refit_sessions has duplicates: {refits}")
+            self._expected_refits = tuple(sorted(refits))
+        self._actual_refits: list[Session] = []
 
     @property
     def price_basis(self) -> PriceBasis:
@@ -110,7 +139,31 @@ class ScriptedStrategy:
         return self._min_history
 
     def refit(self, ctx: RefitContext) -> None:
-        pass
+        self._actual_refits.append(ctx.session)
+        if self._expected_refits is None:
+            return
+        if ctx.session not in self._expected_refits:
+            self._mismatch(f"unexpected refit on {ctx.session}")
+        last = ctx.data_view.sessions[-1] if ctx.data_view.sessions else None
+        if last != ctx.session:
+            raise ScriptedExpectationError(
+                f"refit on {ctx.session} got a data view ending at {last}, expected {ctx.session}"
+            )
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
+        if self._expected_refits is not None:
+            missed = [
+                str(s)
+                for s in self._expected_refits
+                if s <= ctx.session and s not in self._actual_refits
+            ]
+            if missed:
+                self._mismatch(f"no refit on {missed} before decide on {ctx.session}")
         return self._schedule.get(ctx.session, ())
+
+    def _mismatch(self, what: str) -> None:
+        expected = [str(s) for s in self._expected_refits or ()]
+        actual = [str(s) for s in self._actual_refits]
+        raise ScriptedExpectationError(
+            f"{what}: expected refit sessions {expected}, actual {actual}"
+        )

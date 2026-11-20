@@ -297,13 +297,6 @@ def test_a_fill_convention_the_backend_does_not_declare_fails_before_the_first_s
     assert visible_entries(data_root / "runs") == []
 
 
-def test_a_refit_schedule_other_than_never_fails(data_root: Path, snapshot_id: str) -> None:
-    config = make_config(snapshot_id, LONG_AND_SHORT)
-    entry = replace(config.strategies[0], refit_schedule=RefitSchedule.EVERY_SESSION)
-    with pytest.raises(RunError, match="#56"):
-        run(replace(config, strategies=(entry,)), data_root=data_root)
-
-
 MISBEHAVING = "tests.components.misbehaving"
 EQUAL_SIZE = ComponentConfig(
     "windtunnel.components.portfolio_construction.equal_size:EqualSize",

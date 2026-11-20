@@ -27,7 +27,6 @@ from windtunnel.kernel import (
     ComponentConfig,
     ParamValue,
     Provenance,
-    RefitSchedule,
     ResultTables,
     RunConfig,
     RunResult,
@@ -103,9 +102,6 @@ def _require(component: object, import_path: str, *members: str) -> None:
 
 
 def _check_stage_1(config: RunConfig, backend: Engine) -> None:
-    entry = config.strategies[0]
-    if entry.refit_schedule is not RefitSchedule.NEVER:
-        raise RunError(f"refit_schedule {entry.refit_schedule!r}: only 'never' until #56")
     if config.fill_convention not in backend.fill_conventions:
         raise RunError(
             f"backend {config.backend!r} does not support fill convention "

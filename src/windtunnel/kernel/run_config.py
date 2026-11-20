@@ -1,9 +1,8 @@
 """The run config model and its canonical form (ADR 0004, Run config; ADR 0008, kernel row).
 
-Stage 1 subset (#53): no `commission`, `borrow` or `slippage` (#57); `refit_schedule`
-accepts only `never` (#56, checked by Run); one strategy; `backend = "native"` (checked
-by Run). Component parameters are canonicalized as given; normalizing them through each
-component's own validation is #62.
+Stage 1 subset (#53): no `commission`, `borrow` or `slippage` (#57); one strategy;
+`backend = "native"` (checked by Run). Component parameters are canonicalized as given;
+normalizing them through each component's own validation is #62.
 """
 
 from __future__ import annotations
@@ -45,7 +44,7 @@ class RunConfigError(ValueError):
 
 
 class RefitSchedule(StrEnum):
-    """The refit rules of ADR 0004; Run fails on every rule but `never` until #56."""
+    """The refit rules of ADR 0004 (Refit schedule); the Engine evaluates them."""
 
     EVERY_SESSION = "every_session"
     LAST_SESSION_OF_ISO_WEEK = "last_session_of_iso_week"
