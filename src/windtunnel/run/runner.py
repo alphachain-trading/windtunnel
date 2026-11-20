@@ -176,7 +176,7 @@ def _execute(
     snapshot = read_snapshot(root.snapshot_store, config.snapshot_id)
     entry = config.strategies[0]
     strategy = _load_component(entry.component, entry.params)
-    _require(strategy, entry.component, "price_basis", "min_history", "decide")
+    _require(strategy, entry.component, "price_basis", "min_history", "refit", "decide")
     portfolio_construction = _load_component(*_spec(config.portfolio_construction))
     _require(portfolio_construction, config.portfolio_construction.component, "size")
     risk_manager = _load_component(*_spec(config.risk_manager))

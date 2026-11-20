@@ -21,6 +21,7 @@ from windtunnel.strategy_interface import (
     IntentKey,
     Lifecycle,
     Passed,
+    RefitContext,
     RejectedUnsizable,
     Strategy,
 )
@@ -49,6 +50,13 @@ class DecisionPipeline:
         self._risk_manager = risk_manager
         self._order_management = order_management
         self._used_keys: set[IntentKey] = set()
+
+    def refit(self, session: Session, data_view: DataView) -> None:
+        ctx = RefitContext(session=session, universe=self._universe, data_view=data_view)
+        # A refit never produces intents (ADR 0005); anything returned is a strategy bug.
+        returned = self._strategy.refit(ctx)  # type: ignore[func-returns-value]  # checked
+        if returned is not None:
+            raise DecisionPipelineError(f"refit must return None, got {returned!r}")
 
     def decide(
         self, session: Session, data_view: DataView, portfolio_view: PortfolioView

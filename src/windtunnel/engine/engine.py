@@ -15,6 +15,10 @@ from windtunnel.strategy_interface import DataView
 class DecisionPipeline(Protocol):
     """What the Engine calls at decision time; it receives orders and knows no intents."""
 
+    def refit(self, session: Session, data_view: DataView) -> None:
+        """Call the strategy's refit on a refit session, with that session's data view."""
+        ...
+
     def decide(
         self, session: Session, data_view: DataView, portfolio_view: PortfolioView
     ) -> Sequence[Order]:

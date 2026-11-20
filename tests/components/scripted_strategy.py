@@ -16,6 +16,7 @@ from windtunnel.strategy_interface import (
     Leg,
     Lifecycle,
     PriceBasis,
+    RefitContext,
 )
 
 
@@ -107,6 +108,9 @@ class ScriptedStrategy:
     @property
     def min_history(self) -> int:
         return self._min_history
+
+    def refit(self, ctx: RefitContext) -> None:
+        pass
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
         return self._schedule.get(ctx.session, ())
