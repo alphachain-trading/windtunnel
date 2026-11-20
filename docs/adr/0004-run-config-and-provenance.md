@@ -35,6 +35,11 @@ Amended: 2026-11-20 ([#56](https://github.com/alphachain-trading/windtunnel/issu
 the refit schedule rules are over the snapshot's calendar, not the trading calendar; the
 run's period only selects the sessions on which the refit is called.
 
+Amended: 2026-11-20 ([#57](https://github.com/alphachain-trading/windtunnel/issues/57),
+[ADR 0001](0001-causality-contract.md)): the borrow basis is the net short position at the
+end of the previous session valued at its mark price, not the short market value at the
+previous mark-to-market.
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -163,11 +168,13 @@ after slippage:
 **Borrow, Stage 1: `FlatBorrow`**, with `borrow_rate_annual` (a fraction, e.g. `0.003`)
 and `day_count` (`ACT/360` or `ACT/365`). Per instrument with a net short position:
 
-borrow = |short market value at the previous mark-to-market| · `borrow_rate_annual` ·
-calendar days since the previous mark-to-market / day-count denominator,
+borrow = |net short position at the end of the previous session| · its mark price ·
+`borrow_rate_annual` · calendar days since the previous session / day-count denominator,
 
 booked in arrears at the mark-to-market (ADR 0001), rounded to the cent with
-`ROUND_HALF_EVEN`. Weekends and holidays count through the calendar days.
+`ROUND_HALF_EVEN`. The position at the end of the previous session includes its
+(0, close) fills; its mark price is the stale mark if its close is missing. Weekends and
+holidays count through the calendar days.
 
 **Slippage, Stage 1: `FixedBpsSlippage`**, with `bps`. It always works against the
 trade: a buy fills at reference price · (1 + bps / 10⁴), a sell at reference price ·
