@@ -21,6 +21,12 @@ the glossary term in snake_case (`strategy`, `portfolio_construction`, `risk_man
 `windtunnel.components.strategy.statarb` instead of
 `windtunnel.components.strategies.statarb`.
 
+Amended: 2026-11-20 ([#68](https://github.com/alphachain-trading/windtunnel/issues/68)): new
+top-level package `windtunnel.importers` for the importers of real sources; it may import
+only `kernel` and `snapshot`, no framework package imports it, and only it imports
+`yfinance` and `exchange_calendars`. Data acquisition no longer lives in or below
+`windtunnel.snapshot`.
+
 ## Context
 
 [#4](https://github.com/alphachain-trading/windtunnel/issues/4) decided windtunnel's
@@ -62,7 +68,8 @@ domain term.
 | Layer or module | Package | Placement | What crosses the seam |
 | --- | --- | --- | --- |
 | Kernel | `windtunnel.kernel` | Bottom. Plain value types shared by several layers (e.g. Instrument, Session, Fill convention, Order, Fill, the portfolio view, the run config, the run result), with no logic beyond validation. One narrow exception: pure, I/O-free functions that define a value type's canonical form or construction. Exactly two exist: the run config's canonical form (ADR 0004), and the conversion of a float to a price ([ADR 0006](0006-run-result-contract.md)), which components such as Portfolio construction need and may import only from the kernel. Named after the shared kernel of domain-driven design. | Value types. |
-| Data (snapshots) | `windtunnel.snapshot` | Read only by the Run layer and by the Engine and its backends; strategies never read it. Data acquisition (Source, Snapshot request, Download cache) lives in or below this package. | Snapshot by snapshot ID (ADR 0002). |
+| Data (snapshots) | `windtunnel.snapshot` | Read only by the Run layer and by the Engine and its backends; strategies never read it. The snapshot request, the writer and the synthetic source live here; the importers of real sources live in `windtunnel.importers`. | Snapshot by snapshot ID (ADR 0002). |
+| Importers | `windtunnel.importers`, e.g. `windtunnel.importers.yfinance` | One module per real source: fetches the source's responses through the download cache, maps them to the snapshot format and hands them to the snapshot writer. Called by scripts, demos and tests; no framework package imports it. | Snapshot request in; snapshot ID out (ADR 0002). |
 | Strategy interface | `windtunnel.strategy_interface` | Own small module: the Strategy protocol, intents, the data view protocol, the intent book and feedback. | ADR 0005. |
 | Decision pipeline | `windtunnel.decision_pipeline` | Between the strategies and the Engine: the Portfolio construction and Risk manager interfaces and netting. The Run layer assembles strategy, Portfolio construction, Risk manager and netting, with Order management bound in. | Data view and portfolio view in; orders with order IDs out. The Engine never sees intents (ADR 0003). |
 | Order management | `windtunnel.order_management` | Outside the Engine: blotter, audit trail, the mapping from orders to allocations and intents, settlement of internal crosses, and the intent book and feedback built from allocation outcomes. | Records, targets, fates and allocations from the pipeline; orders, fills and expiries by order ID from the Engine (ADR 0003). |
@@ -91,6 +98,7 @@ A package may import only the packages listed for it:
 | --- | --- |
 | `kernel` | no other windtunnel package |
 | `snapshot` | `kernel` |
+| `importers` | `kernel`, `snapshot` |
 | `strategy_interface` | `kernel` |
 | `cost_model` | `kernel` |
 | `portfolio_accounting` | `kernel`, `cost_model` |
@@ -100,7 +108,7 @@ A package may import only the packages listed for it:
 | `backends.<name>` | `engine`, `kernel`, `snapshot`, `strategy_interface`, `portfolio_accounting`, `order_management`, `cost_model` (the slippage interface); never another backend |
 | `persistence` | `kernel` |
 | `analysis` | `kernel`, `persistence` |
-| `run` | every framework package except `experiments` |
+| `run` | every framework package except `experiments` and `importers` |
 | `experiments` | `run`, `persistence`, `analysis`, `kernel` |
 
 Rules behind the table:
@@ -113,6 +121,9 @@ Rules behind the table:
   construction and the Risk manager the Decision pipeline interface and the Strategy
   interface types (intents, intent book, data view; ADR 0003); commission, borrow and
   slippage the Cost model interface.
+- No framework package imports `windtunnel.importers`; scripts, demos and tests may. Only
+  `windtunnel.importers` imports `yfinance` and `exchange_calendars`, which are an
+  optional extra.
 - Order management does not import the Engine. The Run layer wires the Engine's
   reference-price function into it, because internal crosses settle at the reference
   price (ADR 0003).
