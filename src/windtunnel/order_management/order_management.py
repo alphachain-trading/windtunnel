@@ -6,7 +6,16 @@ from collections.abc import Sequence
 from decimal import Decimal
 from typing import Protocol
 
-from windtunnel.kernel import Fill, FillRow, Instrument, Order, OrderRow, PriceField, Session
+from windtunnel.kernel import (
+    ExpiryReason,
+    Fill,
+    FillRow,
+    Instrument,
+    Order,
+    OrderRow,
+    PriceField,
+    Session,
+)
 from windtunnel.order_management.allocation import Allocation
 
 
@@ -34,11 +43,28 @@ class OrderManagement(Protocol):
         reference_price: Decimal,
         fill_price: Decimal,
     ) -> Fill:
-        """Engine, step 1: record a fill by order ID and assign its fill ID."""
+        """Engine, step 1: record a fill by order ID and assign its fill ID.
+
+        The Engine passes the returned fill to Portfolio accounting.
+        """
+        ...
+
+    def record_expiry(
+        self,
+        order_id: int,
+        fill_session: Session | None,
+        price_field: PriceField,
+        reason: ExpiryReason,
+    ) -> None:
+        """Engine, step 1 or the final step: record that an order expired unfilled.
+
+        `fill_session` and `price_field` are its fill slot; `fill_session` is None if the
+        slot lies after the period end. An expiry reaches only Order management.
+        """
         ...
 
     def orders_table(self) -> tuple[OrderRow, ...]:
-        """The `orders` result table."""
+        """The `orders` result table; every order is filled or expired."""
         ...
 
     def fills_table(self) -> tuple[FillRow, ...]:
