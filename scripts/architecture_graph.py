@@ -4,7 +4,9 @@ The single source are the import-linter contracts in `pyproject.toml`, read with
 `tomllib`; no import-linter internals are used. The diagram shows the allowed
 dependencies derived from the contracts, not the actual imports: every `forbidden`
 contract with exactly one source module is one row of the ADR 0008 dependency table,
-and the packages it does not forbid are the ones that source may import. Targets that every
+and the packages it does not forbid are the ones that source may import. Forbidden
+modules outside the root package (external libraries such as `yfinance`) are not
+packages of the diagram and are ignored. Targets that every
 other package may import are not drawn; they are derived from the contracts and stated
 once in text. Two diagrams are written: the framework packages, and the component kinds
 with the packages they may import.
@@ -46,7 +48,8 @@ The layers and dependency direction are decided in
 [ADR 0008](/docs/adr/0008-architecture.md). An arrow `A --> B` means that `A` may import `B`.
 The diagrams show the dependencies the contracts allow, not the imports that exist.
 Besides the arrows, the contracts forbid backends importing each other and component
-kinds importing each other; the framework never imports a component.
+kinds importing each other; the framework never imports a component. Contracts on
+external libraries (e.g. only `importers` imports `yfinance`) are not drawn.
 """
 
 
@@ -65,16 +68,23 @@ def _local(module: str) -> str:
     return module[len(prefix) :]
 
 
+def _in_root(module: str) -> bool:
+    return module.startswith(ROOT_PACKAGE + ".")
+
+
 def _names(contract: dict[str, Any]) -> list[str]:
-    """Every module a contract names, without the root prefix and without wildcards."""
-    keys = ("source_modules", "forbidden_modules", "modules")
-    modules = [m for key in keys for m in contract.get(key, [])]
-    return [_local(m).removesuffix(".*") for m in modules]
+    """Every module below the root a contract names, without prefix and wildcards.
+
+    Forbidden modules outside the root package (external libraries) are skipped.
+    """
+    sources = [*contract.get("source_modules", []), *contract.get("modules", [])]
+    forbidden = [m for m in contract.get("forbidden_modules", []) if _in_root(m)]
+    return [_local(m).removesuffix(".*") for m in [*sources, *forbidden]]
 
 
 def _below_root(contract: dict[str, Any]) -> bool:
     sources = [*contract.get("source_modules", []), *contract.get("modules", [])]
-    return all(m.startswith(ROOT_PACKAGE + ".") for m in sources)
+    return all(_in_root(m) for m in sources)
 
 
 def parse_contracts(pyproject: dict[str, Any]) -> list[dict[str, Any]]:
@@ -96,7 +106,8 @@ def parse_contracts(pyproject: dict[str, Any]) -> list[dict[str, Any]]:
 def rows(contracts: list[dict[str, Any]]) -> dict[str, set[str]]:
     """Source module (without root prefix) -> modules it must not import, per row contract.
 
-    A row contract is a `forbidden` contract with exactly one source module.
+    A row contract is a `forbidden` contract with exactly one source module. Forbidden
+    modules outside the root package are skipped.
     """
     result: dict[str, set[str]] = {}
     for contract in contracts:
@@ -106,7 +117,7 @@ def rows(contracts: list[dict[str, Any]]) -> dict[str, set[str]]:
         source = _local(sources[0])
         if source in result:
             raise ArchitectureError(f"several row contracts for {source!r}")
-        result[source] = {_local(m) for m in contract.get("forbidden_modules", [])}
+        result[source] = {_local(m) for m in contract.get("forbidden_modules", []) if _in_root(m)}
     return result
 
 

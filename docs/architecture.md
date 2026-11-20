@@ -9,7 +9,8 @@ The layers and dependency direction are decided in
 [ADR 0008](/docs/adr/0008-architecture.md). An arrow `A --> B` means that `A` may import `B`.
 The diagrams show the dependencies the contracts allow, not the imports that exist.
 Besides the arrows, the contracts forbid backends importing each other and component
-kinds importing each other; the framework never imports a component.
+kinds importing each other; the framework never imports a component. Contracts on
+external libraries (e.g. only `importers` imports `yfinance`) are not drawn.
 
 Every package may import `kernel`; these edges are omitted from the diagrams.
 
