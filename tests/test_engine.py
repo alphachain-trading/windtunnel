@@ -1,7 +1,8 @@
-"""The shared Engine functions: data view, fill slot, reference price (ADR 0001, 0003, 0005).
+"""The shared Engine functions (ADR 0001, 0003, 0005).
 
-They are the public interface every backend adapter calls (ADR 0008), so they are
-tested here directly; everything they feed into is tested through Run.
+Data view, fill slot, reference price and mark prices are the public interface every
+backend adapter calls (ADR 0008), so they are tested here directly; everything they
+feed into is tested through Run.
 """
 
 from __future__ import annotations
@@ -15,8 +16,15 @@ import pytest
 
 from tests.synthetic_paths import constant, gap
 from tests.synthetic_snapshots import build_snapshot
-from windtunnel.engine import MarketData, data_view, fill_slot, load_market_data, reference_price
-from windtunnel.kernel import FillConvention, FillSlot, Instrument, PriceField, Session
+from windtunnel.engine import (
+    MarketData,
+    data_view,
+    fill_slot,
+    load_market_data,
+    mark_prices,
+    reference_price,
+)
+from windtunnel.kernel import FillConvention, FillSlot, Instrument, MarkPrice, PriceField, Session
 from windtunnel.snapshot import Bar, read_snapshot
 from windtunnel.strategy_interface import BarField
 
@@ -107,3 +115,22 @@ def test_reference_price(market_data: MarketData) -> None:
     assert reference_price(BBB, FillSlot(S3, PriceField.CLOSE), view) is None
     with pytest.raises(ValueError, match="ends before"):
         reference_price(AAA, FillSlot(S4, PriceField.OPEN), data_view(market_data, S3))
+
+
+def test_mark_prices_fall_back_to_the_last_available_close_and_flag_it_stale(
+    market_data: MarketData,
+) -> None:
+    # BBB has no bar at S3: marked at its S2 close, stale; fresh again at S4.
+    assert mark_prices(data_view(market_data, S3)) == {
+        AAA: MarkPrice(Decimal("15.000000"), stale=False),
+        BBB: MarkPrice(Decimal("20.000000"), stale=True),
+    }
+    assert mark_prices(data_view(market_data, S4))[BBB] == MarkPrice(Decimal("20.000000"), False)
+
+
+def test_an_instrument_without_any_close_has_no_mark_price(tmp_path: Path) -> None:
+    bars = (*constant("AAA", SESSIONS, 10.0), Bar(BBB, S1, 5.0, None, None, None, None))
+    store = tmp_path / "snapshots"
+    snapshot = read_snapshot(store, build_snapshot(store, SESSIONS, bars))
+    market_data = load_market_data(snapshot, (AAA, BBB), history_start=S1, period_end=S4)
+    assert mark_prices(data_view(market_data, S4)) == {AAA: MarkPrice(Decimal("10.000000"), False)}
