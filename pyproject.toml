@@ -9,6 +9,10 @@ description = "Framework for repeatable testing and comparison of trading strate
 requires-python = ">=3.12"
 dependencies = ["numpy>=2.4", "platformdirs>=4", "pyarrow>=26.0"]
 
+[project.optional-dependencies]
+# The yfinance importer (windtunnel.importers.yfinance, #68).
+yfinance = ["exchange_calendars>=4.13", "pandas>=3.1", "yfinance>=1.8"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
