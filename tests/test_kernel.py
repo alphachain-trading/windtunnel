@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from tests.cost_configs import ZERO_BORROW, ZERO_COMMISSION, ZERO_SLIPPAGE, slippage
 from windtunnel.kernel import (
     ComponentConfig,
     FillConvention,
@@ -58,6 +59,9 @@ def make_config(**changes: Any) -> RunConfig:
         risk_manager=ComponentConfig(
             "windtunnel.components.risk_manager.pass_through:PassThrough", {}
         ),
+        commission=ZERO_COMMISSION,
+        borrow=ZERO_BORROW,
+        slippage=ZERO_SLIPPAGE,
     )
     return replace(config, **changes) if changes else config
 
@@ -97,6 +101,11 @@ class TestCanonicalForm:
             "schedule": [{"session": "2026-03-03", "weight": 0.5}]
         }
         assert decoded["config_schema_version"] == 1
+        assert decoded["borrow"] == {
+            "component": "windtunnel.components.borrow.flat_borrow:FlatBorrow",
+            "params": {"borrow_rate_annual": "0", "day_count": "ACT/360"},
+        }
+        assert {"commission", "slippage"} <= decoded.keys()
 
     def test_equal_configs_written_differently_have_equal_ids(self) -> None:
         a = make_config()
@@ -112,6 +121,11 @@ class TestCanonicalForm:
     def test_a_result_affecting_change_changes_the_form(self) -> None:
         a = make_config()
         b = make_config(fill_convention=FillConvention(1, PriceField.CLOSE))
+        assert canonical_run_config(a) != canonical_run_config(b)
+
+    def test_a_cost_change_changes_the_form(self) -> None:
+        a = make_config()
+        b = make_config(slippage=slippage("2"))
         assert canonical_run_config(a) != canonical_run_config(b)
 
 
@@ -130,6 +144,9 @@ class TestRunConfigValidation:
             ({"history_start": datetime(2026, 3, 2)}, "datetime.date"),  # noqa: DTZ001  # a naive datetime is the case under test
             ({"backend": ""}, "backend"),
             ({"strategies": ()}, "exactly one strategy"),
+            ({"commission": None}, "commission must be a ComponentConfig"),
+            ({"borrow": {"component": "a.b:C", "params": {}}}, "borrow must be a ComponentConfig"),
+            ({"slippage": "a.b:C"}, "slippage must be a ComponentConfig"),
         ],
     )
     def test_invalid_fields_are_rejected(self, changes: dict[str, Any], message: str) -> None:

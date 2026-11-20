@@ -170,6 +170,28 @@ def run_config(snapshot_id: str) -> RunConfig:
         risk_manager=ComponentConfig(
             "windtunnel.components.risk_manager.pass_through:PassThrough", {}
         ),
+        # The cost values of the example run config in ADR 0004, Costs (decision 6 on
+        # #57). Regulatory fees are 0 on purpose: versioned fee schedules are an open
+        # point of ADR 0004, so no current rates are written here.
+        commission=ComponentConfig(
+            "windtunnel.components.commission.ibkr_fixed:IbkrFixed",
+            {
+                "per_share": "0.005",
+                "min_per_order": "1.00",
+                "max_pct_of_trade_value": "0.01",
+                "sec_fee_rate_on_sale_value": "0",
+                "taf_rate_per_share_sold": "0",
+                "taf_max_per_trade": "0",
+                "cat_rate_per_share": "0",
+            },
+        ),
+        borrow=ComponentConfig(
+            "windtunnel.components.borrow.flat_borrow:FlatBorrow",
+            {"borrow_rate_annual": "0.003", "day_count": "ACT/360"},
+        ),
+        slippage=ComponentConfig(
+            "windtunnel.components.slippage.fixed_bps:FixedBpsSlippage", {"bps": "2"}
+        ),
     )
 
 

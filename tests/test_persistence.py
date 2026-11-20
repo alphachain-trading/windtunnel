@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.cost_configs import ZERO_BORROW, ZERO_COMMISSION, ZERO_SLIPPAGE
 from windtunnel.kernel import (
     ComponentConfig,
     CostKind,
@@ -61,6 +62,9 @@ CONFIG = RunConfig(
     strategies=(StrategyEntry("s", "a.b:C", RefitSchedule.NEVER, {"day": date(2026, 3, 2)}),),
     portfolio_construction=ComponentConfig("a.b:D", {}),
     risk_manager=ComponentConfig("a.b:E", {}),
+    commission=ZERO_COMMISSION,
+    borrow=ZERO_BORROW,
+    slippage=ZERO_SLIPPAGE,
 )
 
 TABLES = ResultTables(

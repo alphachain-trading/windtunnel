@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from tests.cost_configs import ZERO_BORROW, ZERO_COMMISSION, ZERO_SLIPPAGE
 from tests.synthetic_paths import constant
 from tests.synthetic_snapshots import build_snapshot
 from windtunnel.backends.native import NativeBackend
@@ -82,6 +83,9 @@ def make_config(snapshot_id: str, schedule: tuple[Any, ...], **changes: Any) -> 
         risk_manager=ComponentConfig(
             "windtunnel.components.risk_manager.pass_through:PassThrough", {}
         ),
+        commission=ZERO_COMMISSION,
+        borrow=ZERO_BORROW,
+        slippage=ZERO_SLIPPAGE,
     )
     return replace(config, **changes) if changes else config
 
