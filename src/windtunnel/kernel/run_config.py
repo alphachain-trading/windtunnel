@@ -1,8 +1,8 @@
 """The run config model and its canonical form (ADR 0004, Run config; ADR 0008, kernel row).
 
-Stage 1 subset (#53): no `commission`, `borrow` or `slippage` (#57); one strategy;
-`backend = "native"` (checked by Run). Component parameters are canonicalized as given;
-normalizing them through each component's own validation is #62.
+Stage 1 subset (#53): one strategy; `backend = "native"` (checked by Run). Component
+parameters are canonicalized as given; normalizing them through each component's own
+validation is #62.
 """
 
 from __future__ import annotations
@@ -162,6 +162,9 @@ class RunConfig:
     strategies: tuple[StrategyEntry, ...]
     portfolio_construction: ComponentConfig
     risk_manager: ComponentConfig
+    commission: ComponentConfig
+    borrow: ComponentConfig
+    slippage: ComponentConfig
 
     def __post_init__(self) -> None:
         if self.config_schema_version != CONFIG_SCHEMA_VERSION or isinstance(
@@ -185,6 +188,9 @@ class RunConfig:
             ("initial_capital", InitialCapital),
             ("portfolio_construction", ComponentConfig),
             ("risk_manager", ComponentConfig),
+            ("commission", ComponentConfig),
+            ("borrow", ComponentConfig),
+            ("slippage", ComponentConfig),
         ):
             if not isinstance(getattr(self, name), kind):
                 raise RunConfigError(f"{name} must be a {kind.__name__}")
@@ -250,6 +256,9 @@ def _run_config_json(config: RunConfig) -> JsonValue:
         ],
         "portfolio_construction": _component_json(config.portfolio_construction),
         "risk_manager": _component_json(config.risk_manager),
+        "commission": _component_json(config.commission),
+        "borrow": _component_json(config.borrow),
+        "slippage": _component_json(config.slippage),
     }
 
 

@@ -19,6 +19,7 @@ import pytest
 from numpy.typing import NDArray
 
 from tests.components.scripted_strategy import ScriptedExpectationError
+from tests.cost_configs import ZERO_BORROW, ZERO_COMMISSION, ZERO_SLIPPAGE
 from tests.synthetic_paths import constant
 from tests.synthetic_snapshots import build_snapshot
 from windtunnel.decision_pipeline import DecisionPipeline, DecisionPipelineError
@@ -87,6 +88,9 @@ def make_config(
         risk_manager=ComponentConfig(
             "windtunnel.components.risk_manager.pass_through:PassThrough", {}
         ),
+        commission=ZERO_COMMISSION,
+        borrow=ZERO_BORROW,
+        slippage=ZERO_SLIPPAGE,
     )
 
 
