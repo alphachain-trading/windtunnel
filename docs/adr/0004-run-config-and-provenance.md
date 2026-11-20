@@ -31,6 +31,10 @@ Amended: 2026-11-18 ([#86](https://github.com/alphachain-trading/windtunnel/issu
 the run options paragraph refers to the data root of ADR 0002 instead of `WINDTUNNEL_DATA`,
 because the data root now has a default.
 
+Amended: 2026-11-20 ([#56](https://github.com/alphachain-trading/windtunnel/issues/56)):
+the refit schedule rules are over the snapshot's calendar, not the trading calendar; the
+run's period only selects the sessions on which the refit is called.
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -107,9 +111,9 @@ the run config, not embedded in the ID.
 
 **Refit schedule.** Each strategy entry has a required `refit_schedule`. It is not a
 strategy parameter, because the Engine evaluates the refit schedule (ADR 0001). Stage 1 rules
-over the trading calendar: `every_session`, `last_session_of_iso_week`,
+over the snapshot's calendar: `every_session`, `last_session_of_iso_week`,
 `last_session_of_month` and `never`, which a strategy without fitted state states
-explicitly.
+explicitly. The run's period only selects the sessions on which the refit is called.
 
 **Period.** `history_start`, `period_start` and `period_end` are sessions of the
 snapshot's calendar; Run fails on any other date, so two spellings of one period cannot
