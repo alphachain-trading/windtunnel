@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 import tests.components.barrier_strategy as barrier_strategy
+from tests.cost_configs import slippage
 from tests.synthetic_paths import constant
 from tests.synthetic_snapshots import build_snapshot
 from tests.test_walking_skeleton import (
@@ -119,6 +120,22 @@ def test_the_run_log_is_kept_when_the_run_fails_at_run_start(
     assert len(failed) == 1
     assert "already exists" in failed[0].read_text(encoding="utf-8")
     assert "session" not in failed[0].read_text(encoding="utf-8")
+
+
+def test_a_bad_slippage_parameter_fails_the_run_and_is_written_to_the_run_log(
+    data_root: Path, snapshot_id: str
+) -> None:
+    # Decision 2 on #57: the slippage component is loaded with the other components,
+    # after the run ID is known, so its failure is logged like theirs.
+    config = make_config(snapshot_id, LONG_AND_SHORT, slippage=slippage("-1"))
+    with pytest.raises(RunError, match=r"invalid parameters for .*FixedBpsSlippage"):
+        run(config, data_root=data_root, log_file=True)
+
+    [log] = log_files(data_root)
+    text = log.read_text(encoding="utf-8")
+    assert "run failed" in text and "0 <= bps < 10000" in text
+    assert "session" not in text
+    assert not (data_root / "runs").exists() or list((data_root / "runs").iterdir()) == []
 
 
 def test_a_failed_run_prints_no_traceback_on_the_console_and_keeps_it_in_the_run_log(

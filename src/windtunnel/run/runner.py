@@ -11,7 +11,7 @@ import importlib
 import json
 import logging
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,7 +21,7 @@ import windtunnel
 from windtunnel.analysis import PerformanceMetrics, performance_metrics
 from windtunnel.backends.native import NAME as NATIVE
 from windtunnel.backends.native import NativeBackend
-from windtunnel.cost_model import Borrow, Commission
+from windtunnel.cost_model import Borrow, Commission, Slippage
 from windtunnel.decision_pipeline import DecisionPipeline, PortfolioConstruction, RiskManager
 from windtunnel.engine import Engine
 from windtunnel.kernel import (
@@ -47,7 +47,8 @@ _logger = logging.getLogger(__name__)
 # The repo root, resolved from the package location (src/windtunnel/__init__.py).
 _REPO_ROOT: Final = Path(windtunnel.__file__).resolve().parents[2]
 
-_BACKENDS: Final[Mapping[str, type[Engine]]] = {NATIVE: NativeBackend}
+# Each backend is constructed with the run's slippage component (ADR 0008).
+_BACKENDS: Final[Mapping[str, Callable[[Slippage], Engine]]] = {NATIVE: NativeBackend}
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,15 +122,14 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
 
     `log_file` (a run option, ADR 0004) writes the run log to
     `<data root>/logs/<run ID>-<started at>.log` from the moment the run ID is known; it
-    is kept when the run fails. Failures before the run ID is known (data root, backend,
-    Stage 1 checks, provenance) produce no run log. Logging never affects the run result.
+    is kept when the run fails. Failures before the run ID is known (data root, an
+    unknown backend, provenance) produce no run log; every component, parameter and
+    fill-convention error is written to it. Logging never affects the run result.
     """
     resolved = resolve_data_root(data_root)
-    backend_class = _BACKENDS.get(config.backend)
-    if backend_class is None:
+    backend_factory = _BACKENDS.get(config.backend)
+    if backend_factory is None:
         raise RunError(f"unknown backend {config.backend!r}; Stage 1 has {sorted(_BACKENDS)}")
-    backend = backend_class()
-    _check_stage_1(config, backend)
 
     run_config_id = hashlib.sha256(canonical_run_config(config)).hexdigest()
     provenance = _provenance()
@@ -150,7 +150,9 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
         )
         _logger.info("data root %s", resolved)
         try:
-            completed = _execute(config, resolved, backend, run_config_id, run_id, provenance)
+            completed = _execute(
+                config, resolved, backend_factory, run_config_id, run_id, provenance
+            )
         except BaseException as error:
             _logger.error("run failed: %s", error, exc_info=True)
             raise
@@ -161,7 +163,7 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
 def _execute(
     config: RunConfig,
     root: ResolvedDataRoot,
-    backend: Engine,
+    backend_factory: Callable[[Slippage], Engine],
     run_config_id: str,
     run_id: str,
     provenance: Provenance,
@@ -178,6 +180,10 @@ def _execute(
     _require(portfolio_construction, config.portfolio_construction.component, "size")
     risk_manager = _load_component(*_spec(config.risk_manager))
     _require(risk_manager, config.risk_manager.component, "review")
+    slippage = _load_component(*_spec(config.slippage))
+    _require(slippage, config.slippage.component, "fill_price")
+    backend = backend_factory(cast(Slippage, slippage))
+    _check_stage_1(config, backend)
 
     order_management = InMemoryOrderManagement()
     commission = _load_component(*_spec(config.commission))
