@@ -253,8 +253,19 @@ def test_the_same_run_id_twice_fails_before_the_first_step(
         ((open_intent("x", "AAA", 0.0),), "all-zero"),
         ((open_intent("x", "AAA", 1.0), open_intent("x", "BBB", 1.0)), "more than one record"),
         ((open_intent("x", "AAA", 1.0), open_intent("y", "AAA", -1.0)), "internal cross"),
+        (
+            (open_intent("x", "AAA", 1.0), open_intent("y", "AAA", 1.0)),
+            "the commission split is #61",
+        ),
     ],
-    ids=["unknown-instrument", "strength", "zero-weights", "duplicate", "cross"],
+    ids=[
+        "unknown-instrument",
+        "strength",
+        "zero-weights",
+        "duplicate",
+        "cross",
+        "two-market-allocations",
+    ],
 )
 def test_invalid_or_unsupported_intents_fail_the_run(
     data_root: Path, snapshot_id: str, intents: tuple[Any, ...], message: str

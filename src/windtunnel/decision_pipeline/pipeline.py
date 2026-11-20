@@ -2,7 +2,8 @@
 
 Strategy → intents → Portfolio construction → proposed orders → Risk manager → netting
 → orders. Stage 1 subset (#53): `open` only; a rejection, a scale or a veto fails the
-run (#59); opposite allocations on one instrument fail the run (#61).
+run (#59); opposite allocations on one instrument, and any order with more than one
+market allocation, fail the run (#61).
 """
 
 from __future__ import annotations
@@ -169,6 +170,13 @@ class DecisionPipeline:
             if len({a.quantity > 0 for a in allocations}) > 1:
                 raise DecisionPipelineError(
                     f"opposite allocations on {instrument} need an internal cross (#61)"
+                )
+            if len(allocations) > 1:
+                # Until #61 an order has exactly one market allocation, which takes all
+                # commission lines; the pro-rata commission split is #61.
+                raise DecisionPipelineError(
+                    f"{len(allocations)} market allocations on {instrument} in one order: "
+                    "the commission split is #61"
                 )
             orders.append(self._order_management.place_order(session, instrument, allocations))
         return orders
