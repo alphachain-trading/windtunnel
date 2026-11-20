@@ -3,8 +3,8 @@
 Run it directly (`python demos/first_run.py`, or Ctrl+F5 in PyCharm). It builds a
 synthetic snapshot with moving prices (open != close) once and keeps it, runs a
 strategy defined in this file through the native backend with EqualSize and
-PassThrough, and prints the result tables, the total net PnL and where the run result
-and the run log are.
+PassThrough and the cost values of ADR 0004's example, and prints the result tables,
+the total net PnL and where the run result and the run log are.
 
 All tickers and prices are invented; the exchange is the fictitious `SYNTH`.
 
@@ -232,6 +232,7 @@ def main() -> None:
     print_table("fills", tables.fills)
     print_table("ledger_cash", tables.ledger_cash)
     print_table("ledger_positions", tables.ledger_positions)
+    print_table("cost_lines", tables.cost_lines)
     print(f"\ntotal net PnL: {completed.performance_metrics.total_net_pnl}")
     print(f"run directory: {completed.run_dir}")
     for log in sorted(demo_root.logs_dir.glob(f"{completed.run_id}-*.log")):
