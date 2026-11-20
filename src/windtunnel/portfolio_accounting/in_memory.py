@@ -1,6 +1,6 @@
 """The in-memory Portfolio accounting of one run (ADR 0001, ADR 0003, Money; ADR 0006).
 
-Stage 1 subset: fills and marks; commission, borrow and dividends are #57 and #58.
+Stage 1 subset: fills, marks, commission lines and borrow; dividends are #58.
 """
 
 from __future__ import annotations
@@ -8,9 +8,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from decimal import ROUND_HALF_EVEN, Decimal
 
+from windtunnel.cost_model import Borrow, Commission
 from windtunnel.kernel import (
     CASH_QUANTUM,
     PRICE_QUANTUM,
+    CostKind,
     CostLineRow,
     Fill,
     Instrument,
@@ -31,17 +33,31 @@ def _check_scale(value: Decimal, quantum: Decimal, name: str) -> None:
         raise PortfolioAccountingError(f"{name} {value} is not a multiple of {quantum}")
 
 
-class InMemoryPortfolioAccounting:
-    """Implements `PortfolioAccounting`: `Decimal` cash and integer positions."""
+# The commission line kinds in booking order; borrow is booked at the mark-to-market.
+_COMMISSION_KINDS = (CostKind.BROKERAGE, CostKind.SEC_FEE, CostKind.FINRA_TAF, CostKind.CAT_FEE)
 
-    def __init__(self, initial_capital: Decimal) -> None:
+
+class InMemoryPortfolioAccounting:
+    """Implements `PortfolioAccounting`: `Decimal` cash and integer positions.
+
+    Commission lines are booked with their fill; borrow at the mark-to-market of t+1 on
+    the net short positions of the closed ledger rows of t, valued at their mark price,
+    for the calendar days from t to t+1 (ADR 0001, Mark price and borrow; decisions 1
+    and 2 on #57). A cost line of amount 0 is not booked (decision 4 on #57).
+    """
+
+    def __init__(self, initial_capital: Decimal, commission: Commission, borrow: Borrow) -> None:
         _check_scale(initial_capital, CASH_QUANTUM, "initial capital")
+        self._commission = commission
+        self._borrow = borrow
         self._cash = initial_capital
         self._positions: dict[Instrument, int] = {}
         # The marked session whose ledger rows are open, its marks, the last closed one.
         self._open: Session | None = None
         self._marks: dict[Instrument, MarkPrice] = {}
         self._closed: Session | None = None
+        # The borrow basis: net short positions and mark prices of the closed ledger rows.
+        self._shorts: list[LedgerPositionRow] = []
         self._ledger_cash: list[LedgerCashRow] = []
         self._ledger_positions: list[LedgerPositionRow] = []
         self._cost_lines: list[CostLineRow] = []
@@ -66,6 +82,15 @@ class InMemoryPortfolioAccounting:
             self._positions.pop(fill.instrument, None)
         else:
             self._positions[fill.instrument] = quantity
+        lines = self._commission.commission_lines(fill)
+        unknown = sorted(set(lines) - set(_COMMISSION_KINDS))
+        if unknown:
+            raise PortfolioAccountingError(
+                f"fill {fill.fill_id}: {unknown} are no commission lines"
+            )
+        for kind in _COMMISSION_KINDS:
+            if kind in lines:
+                self._book_cost(fill.session, fill.instrument, kind, fill.fill_id, lines[kind])
 
     def mark_to_market(self, session: Session, marks: Mapping[Instrument, MarkPrice]) -> None:
         if self._open is not None:
@@ -78,6 +103,11 @@ class InMemoryPortfolioAccounting:
             _check_scale(mark.price, PRICE_QUANTUM, f"mark of {instrument}")
         self._open = session
         self._marks = dict(marks)
+        if self._closed is not None:
+            days = (session - self._closed).days
+            for short in self._shorts:
+                amount = self._borrow.borrow(-short.quantity * short.mark_price, days)
+                self._book_cost(session, short.instrument, CostKind.BORROW, None, amount)
 
     def close_ledger(self, session: Session) -> None:
         if session != self._open:
@@ -102,7 +132,28 @@ class InMemoryPortfolioAccounting:
             )
         self._ledger_cash.append(LedgerCashRow(session=session, cash=self._cash))
         self._ledger_positions.extend(rows)
+        # Borrow accrues only up to the next mark-to-market of the period; after the last
+        # one (`period_end`) nothing reads this basis (decision 1 on #57).
+        self._shorts = [row for row in rows if row.quantity < 0]
         self._closed, self._open, self._marks = session, None, {}
+
+    def _book_cost(
+        self,
+        session: Session,
+        instrument: Instrument,
+        kind: CostKind,
+        fill_id: int | None,
+        amount: Decimal,
+    ) -> None:
+        if not isinstance(amount, Decimal):
+            raise PortfolioAccountingError(f"{kind} of {instrument} in {session} is no Decimal")
+        _check_scale(amount, CASH_QUANTUM, f"{kind} of {instrument} in {session}")
+        if amount < 0:
+            raise PortfolioAccountingError(f"{kind} of {instrument} in {session} is negative")
+        if amount == 0:
+            return
+        self._cash -= amount
+        self._cost_lines.append(CostLineRow(session, instrument, kind, fill_id, amount))
 
     def portfolio_view(self) -> PortfolioView:
         return PortfolioView(cash=self._cash, positions=dict(self._positions))
