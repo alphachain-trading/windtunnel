@@ -33,6 +33,7 @@ from windtunnel.kernel import (
     PriceField,
     RefitSchedule,
     RunConfig,
+    RunConfigError,
     Session,
     StrategyEntry,
 )
@@ -285,20 +286,19 @@ def test_reusing_an_intent_id_fails_the_run(data_root: Path, snapshot_id: str) -
         run(make_config(snapshot_id, schedule), data_root=data_root)
 
 
-@pytest.mark.parametrize(
-    ("changes", "message"),
-    [
-        ({"backend": "nautilus"}, "unknown backend"),
-    ],
-)
-def test_unsupported_settings_fail_before_the_first_step(
-    data_root: Path, snapshot_id: str, changes: dict[str, Any], message: str
-) -> None:
-    with pytest.raises(RunError, match=message):
-        run(make_config(snapshot_id, LONG_AND_SHORT, **changes), data_root=data_root)
+def run_leaves_nothing(data_root: Path) -> bool:
+    """No run log and no run result under `data_root`."""
+    return visible_entries(data_root / "logs") == [] and visible_entries(data_root / "runs") == []
 
 
-def test_a_fill_convention_the_backend_does_not_declare_fails_before_the_first_step(
+def test_an_unknown_backend_fails_before_the_run_id(data_root: Path, snapshot_id: str) -> None:
+    config = make_config(snapshot_id, LONG_AND_SHORT, backend="nautilus")
+    with pytest.raises(RunConfigError, match="unknown backend 'nautilus'"):
+        run(config, data_root=data_root, log_file=True)
+    assert run_leaves_nothing(data_root)
+
+
+def test_a_fill_convention_the_backend_does_not_declare_fails_before_the_run_id(
     data_root: Path, snapshot_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The native backend declares all three conventions; one declaring fewer stands in.
@@ -307,9 +307,9 @@ def test_a_fill_convention_the_backend_does_not_declare_fails_before_the_first_s
     config = make_config(
         snapshot_id, LONG_AND_SHORT, fill_convention=FillConvention(1, PriceField.CLOSE)
     )
-    with pytest.raises(RunError, match="does not support fill convention"):
-        run(config, data_root=data_root)
-    assert visible_entries(data_root / "runs") == []
+    with pytest.raises(RunConfigError, match="'native' does not support fill convention"):
+        run(config, data_root=data_root, log_file=True)
+    assert run_leaves_nothing(data_root)
 
 
 MISBEHAVING = "tests.components.misbehaving"

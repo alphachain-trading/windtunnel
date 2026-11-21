@@ -14,7 +14,6 @@ import hashlib
 import json
 import logging
 import subprocess
-from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,11 +21,8 @@ from typing import Final, cast
 
 import windtunnel
 from windtunnel.analysis import PerformanceMetrics, performance_metrics
-from windtunnel.backends.native import NAME as NATIVE
-from windtunnel.backends.native import NativeBackend
 from windtunnel.cost_model import Borrow, Commission, Slippage
 from windtunnel.decision_pipeline import DecisionPipeline, PortfolioConstruction, RiskManager
-from windtunnel.engine import Engine
 from windtunnel.kernel import (
     ComponentConfig,
     Provenance,
@@ -39,6 +35,7 @@ from windtunnel.kernel import (
 from windtunnel.order_management import InMemoryOrderManagement
 from windtunnel.persistence import write_run_result
 from windtunnel.portfolio_accounting import InMemoryPortfolioAccounting
+from windtunnel.run.backend_registry import BACKENDS, BackendClass
 from windtunnel.run.data_root import ResolvedDataRoot, resolve_data_root
 from windtunnel.run.errors import RunError
 from windtunnel.run.logs import run_logging
@@ -50,9 +47,6 @@ _logger = logging.getLogger(__name__)
 
 # The repo root, resolved from the package location (src/windtunnel/__init__.py).
 _REPO_ROOT: Final = Path(windtunnel.__file__).resolve().parents[2]
-
-# Each backend is constructed with the run's slippage component (ADR 0008).
-_BACKENDS: Final[Mapping[str, Callable[[Slippage], Engine]]] = {NATIVE: NativeBackend}
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,20 +90,13 @@ def _construct(config: ComponentConfig | StrategyEntry) -> object:
         raise RunError(f"cannot construct {config.component!r}: {error}") from error
 
 
-def _check_stage_1(config: RunConfig, backend: Engine) -> None:
-    if config.fill_convention not in backend.fill_conventions:
-        raise RunError(
-            f"backend {config.backend!r} does not support fill convention "
-            f"({config.fill_convention.bar_offset}, {config.fill_convention.price_field})"
-        )
-
-
 def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = True) -> CompletedRun:
     """Execute one run config and store its run result under `<data root>/runs/`.
 
     The data root comes from `resolve_data_root(data_root)`: the argument, then
     `WINDTUNNEL_DATA`, then the platform default (ADR 0002, Data root); Run logs it and
     its source at the start. Run normalizes the run config first (`normalize_run_config`):
+    the backend is checked on its class (known, and supporting the fill convention),
     components are loaded by import path, their interface members checked on the class
     and their parameters normalized; the run config ID is computed from the normalized
     form, which the run result stores. Components are constructed as
@@ -117,19 +104,17 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
 
     `log_file` (a run option, ADR 0004) writes the run log to
     `<data root>/logs/<run ID>-<started at>.log` from the moment the run ID is known; it
-    is kept when the run fails. An invalid run config (an unknown backend, raised as
-    `RunError`; a component that cannot be loaded or lacks an interface member, or
-    invalid parameters, raised as `RunConfigError`) and failures of the data root or
-    provenance happen before the run ID and produce no run log. Failures during the run
-    are written to it, including an unsupported fill convention, which needs the
-    constructed backend. Logging never affects the run result.
+    is kept when the run fails. An invalid run config (an unknown backend, a fill
+    convention the backend does not support, a component that cannot be loaded or lacks
+    an interface member, or invalid parameters, all raised as `RunConfigError`) and
+    failures of the data root or provenance happen before the run ID and produce no run
+    log. Failures during the run are written to it (ADR 0004, Checks before and after
+    the run ID). Logging never affects the run result.
     """
     resolved = resolve_data_root(data_root)
-    backend_factory = _BACKENDS.get(config.backend)
-    if backend_factory is None:
-        raise RunError(f"unknown backend {config.backend!r}; Stage 1 has {sorted(_BACKENDS)}")
-
     config = normalize_run_config(config)
+    # normalize_run_config checked the backend, so the lookup cannot fail.
+    backend = BACKENDS[config.backend]
     run_config_id = hashlib.sha256(canonical_run_config(config)).hexdigest()
     provenance = _provenance()
     run_id = _sha256_json(
@@ -149,9 +134,7 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
         )
         _logger.info("data root %s", resolved)
         try:
-            completed = _execute(
-                config, resolved, backend_factory, run_config_id, run_id, provenance
-            )
+            completed = _execute(config, resolved, backend, run_config_id, run_id, provenance)
         except BaseException as error:
             _logger.error("run failed: %s", error, exc_info=True)
             raise
@@ -162,7 +145,7 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
 def _execute(
     config: RunConfig,
     root: ResolvedDataRoot,
-    backend_factory: Callable[[Slippage], Engine],
+    backend_class: BackendClass,
     run_config_id: str,
     run_id: str,
     provenance: Provenance,
@@ -177,8 +160,7 @@ def _execute(
     portfolio_construction = _construct(config.portfolio_construction)
     risk_manager = _construct(config.risk_manager)
     slippage = _construct(config.slippage)
-    backend = backend_factory(cast(Slippage, slippage))
-    _check_stage_1(config, backend)
+    backend = backend_class(cast(Slippage, slippage))
 
     order_management = InMemoryOrderManagement()
     commission = _construct(config.commission)
