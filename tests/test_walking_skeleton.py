@@ -303,7 +303,7 @@ def test_a_fill_convention_the_backend_does_not_declare_fails_before_the_first_s
 ) -> None:
     # The native backend declares all three conventions; one declaring fewer stands in.
     only_open = frozenset({FillConvention(1, PriceField.OPEN)})
-    monkeypatch.setattr(NativeBackend, "fill_conventions", property(lambda self: only_open))
+    monkeypatch.setattr(NativeBackend, "fill_conventions", only_open)
     config = make_config(
         snapshot_id, LONG_AND_SHORT, fill_convention=FillConvention(1, PriceField.CLOSE)
     )

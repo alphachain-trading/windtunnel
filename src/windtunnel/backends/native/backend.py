@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Final
+from typing import ClassVar, Final
 
 from windtunnel.cost_model import Slippage
 from windtunnel.engine import DecisionPipeline, SessionLoopError, reference_session_loop
@@ -18,20 +18,18 @@ NAME: Final = "native"
 class NativeBackend:
     """Implements `Engine`. One complete fill per order at the reference price after the
     run's slippage; commission zero; no own rejections. Declares all three fill
-    conventions."""
+    conventions on the class."""
+
+    fill_conventions: ClassVar[frozenset[FillConvention]] = frozenset(
+        {
+            FillConvention(0, PriceField.CLOSE),
+            FillConvention(1, PriceField.OPEN),
+            FillConvention(1, PriceField.CLOSE),
+        }
+    )
 
     def __init__(self, slippage: Slippage) -> None:
         self._slippage = slippage
-
-    @property
-    def fill_conventions(self) -> frozenset[FillConvention]:
-        return frozenset(
-            {
-                FillConvention(0, PriceField.CLOSE),
-                FillConvention(1, PriceField.OPEN),
-                FillConvention(1, PriceField.CLOSE),
-            }
-        )
 
     def run(
         self,
