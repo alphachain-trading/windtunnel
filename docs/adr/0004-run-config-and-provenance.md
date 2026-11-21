@@ -228,10 +228,15 @@ params = { bps = "2" }
 
 **Canonical form.** The run config ID is computed from the validated, normalized model,
 not from the file's bytes: JSON with sorted keys, no whitespace, UTF-8; `Decimal` as a
-normalized string (`"1E+6"` and `"1000000"` give the same ID); dates in ISO format;
-floats in their shortest round-trip form; instruments sorted; `config_schema_version`
-included. Each component's parameters are normalized by its own validation before
-hashing. The run result stores this canonical JSON.
+normalized string, normalized exactly and never rounded (`"1E+6"` and `"1000000"` give
+the same ID); dates in ISO format; floats in their shortest round-trip form; instruments
+sorted; `config_schema_version` included. Run normalizes each component's parameters
+through the component's own validation before hashing, so a run config read from TOML
+and one built in Python give the same ID. The canonical form is compositional: each
+component config (import path and parameters) has its own canonical form, and the run
+config's canonical form nests them, one per component kind. In a strategy entry, the
+strategy's configuration (import path, parameters and refit schedule) is one such unit,
+with the strategy ID beside it. The run result stores this canonical JSON.
 
 **Run config ID.** SHA-256 of the canonical form, analogous to the snapshot ID. The same
 run config always gives the same ID.
