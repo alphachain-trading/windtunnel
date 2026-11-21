@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import errno
+import functools
 import json
 import logging
 import os
@@ -126,6 +127,26 @@ KEYS: Final[dict[str, tuple[str, ...]]] = {
     "fills": ("fill_id",),
 }
 
+# The keys of `manifest.json`; the writer writes exactly these.
+MANIFEST_KEYS: Final = (
+    "result_schema_version",
+    "run_id",
+    "run_config_id",
+    "snapshot_id",
+    "reproducible",
+    "fingerprint",
+    "table_digests",
+)
+
+# The files of a run directory, relative to it, in writing order: the manifest last.
+RUN_DIR_FILES: Final = (
+    *(f"{TABLES_DIR}/{name}.parquet" for name in SCHEMAS),
+    RUN_CONFIG_FILE,
+    PROVENANCE_FILE,
+    RUN_METADATA_FILE,
+    MANIFEST_FILE,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class StoredRun:
@@ -211,6 +232,14 @@ def _canonical_json(value: JsonValue) -> bytes:
     ).encode("utf-8")
 
 
+def _write_table(table: pa.Table, path: Path) -> None:
+    pq.write_table(table, path)
+
+
+def _bytes_writer(content: bytes) -> Callable[[Path], object]:
+    return lambda path: path.write_bytes(content)
+
+
 def stored_run_dir(base: Path, run_id: str) -> Path | None:
     """The directory of the stored run result of `run_id` under `base`, if there is one."""
     run_dir = base / run_id
@@ -237,7 +266,7 @@ def write_run_result(base: Path, result: RunResult) -> StoredRun:
         name: table_digest(name, table, KEYS[name]) for name, table in arrow_tables.items()
     }
     new_fingerprint = fingerprint(RESULT_SCHEMA_VERSION, table_digests)
-    manifest: JsonValue = {
+    manifest_values: dict[str, JsonValue] = {
         "result_schema_version": RESULT_SCHEMA_VERSION,
         "run_id": result.run_id,
         "run_config_id": result.run_config_id,
@@ -246,21 +275,29 @@ def write_run_result(base: Path, result: RunResult) -> StoredRun:
         "fingerprint": new_fingerprint,
         "table_digests": cast(JsonValue, table_digests),
     }
+    manifest: JsonValue = {key: manifest_values[key] for key in MANIFEST_KEYS}
     # asdict keeps enums as str subclasses and tuples, which encode as JSON lists.
     provenance = cast(JsonValue, dataclasses.asdict(result.provenance))
     run_metadata = cast(JsonValue, dataclasses.asdict(result.run_metadata))
+    writers: dict[str, Callable[[Path], object]] = {
+        **{
+            f"{TABLES_DIR}/{name}.parquet": functools.partial(_write_table, table)
+            for name, table in arrow_tables.items()
+        },
+        RUN_CONFIG_FILE: _bytes_writer(canonical_run_config(result.run_config)),
+        PROVENANCE_FILE: _bytes_writer(_canonical_json(provenance)),
+        RUN_METADATA_FILE: _bytes_writer(_canonical_json(run_metadata)),
+        MANIFEST_FILE: _bytes_writer(_canonical_json(manifest)),
+    }
     final = base / result.run_id
     base.mkdir(parents=True, exist_ok=True)
     temporary = base / f".tmp-{result.run_id}-{os.getpid()}"
     temporary.mkdir()
     try:
-        (temporary / TABLES_DIR).mkdir()
-        for name, table in arrow_tables.items():
-            pq.write_table(table, temporary / TABLES_DIR / f"{name}.parquet")
-        (temporary / RUN_CONFIG_FILE).write_bytes(canonical_run_config(result.run_config))
-        (temporary / PROVENANCE_FILE).write_bytes(_canonical_json(provenance))
-        (temporary / RUN_METADATA_FILE).write_bytes(_canonical_json(run_metadata))
-        (temporary / MANIFEST_FILE).write_bytes(_canonical_json(manifest))
+        for relative in RUN_DIR_FILES:
+            path = temporary / relative
+            path.parent.mkdir(exist_ok=True)
+            writers[relative](path)
         try:
             temporary.rename(final)
         except OSError as error:

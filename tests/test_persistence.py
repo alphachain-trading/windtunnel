@@ -25,6 +25,7 @@ from windtunnel.kernel import (
     CostLineRow,
     Distribution,
     Environment,
+    ExpiryReason,
     FillConvention,
     FillRow,
     InitialCapital,
@@ -51,6 +52,7 @@ from windtunnel.kernel import (
     canonical_run_config,
 )
 from windtunnel.persistence import (
+    RESULT_SCHEMA_VERSION,
     DuplicateKeyError,
     FingerprintMismatchError,
     OffScaleDecimalError,
@@ -59,6 +61,12 @@ from windtunnel.persistence import (
     write_run_result,
 )
 from windtunnel.persistence.fingerprint import table_digest
+from windtunnel.persistence.run_result_store import (
+    KEYS,
+    MANIFEST_KEYS,
+    RUN_DIR_FILES,
+    SCHEMAS,
+)
 
 AAA = Instrument("AAA")
 S1, S2 = Session(date(2026, 3, 2)), Session(date(2026, 3, 3))
@@ -406,3 +414,67 @@ def test_a_column_type_without_an_encoding_fails() -> None:
     table = pa.table({"x": pa.array([1.5], pa.float64())})
     with pytest.raises(PersistenceError, match="has no canonical encoding"):
         table_digest("t", table, ("x",))
+
+
+# --- result schema pin (ADR 0006, Result schema and versioning) --------------------------
+
+
+def schema_digest() -> str:
+    """SHA-256 of the declarative result schema: tables, keys, manifest keys, files."""
+    declared = {
+        "tables": {
+            name: [
+                [
+                    field.name,
+                    str(field.type),
+                    getattr(field.type, "precision", None),
+                    getattr(field.type, "scale", None),
+                    field.nullable,
+                ]
+                for field in schema
+            ]
+            for name, schema in SCHEMAS.items()
+        },
+        "keys": {name: list(key) for name, key in KEYS.items()},
+        "manifest_keys": list(MANIFEST_KEYS),
+        "run_dir_files": list(RUN_DIR_FILES),
+    }
+    return sha256(json.dumps(declared, sort_keys=True, separators=(",", ":")))
+
+
+# Every column type with a non-null and, where nullable in practice, a null value;
+# both decimal scales, negative amounts, both booleans.
+REFERENCE_TABLES = ResultTables(
+    ledger_cash=(
+        LedgerCashRow(S1, Decimal("1000.00")),
+        LedgerCashRow(S2, Decimal("-12.34")),
+    ),
+    ledger_positions=(
+        LedgerPositionRow(S2, AAA, 10, Decimal("10.123456"), False),
+        LedgerPositionRow(S2, Instrument("BBB"), -5, Decimal("0.000001"), True),
+    ),
+    cost_lines=(
+        CostLineRow(S2, AAA, CostKind.BROKERAGE, 1, Decimal("1.00")),
+        CostLineRow(S2, AAA, CostKind.BORROW, None, Decimal("0.05")),
+    ),
+    orders=(
+        OrderRow(1, S1, AAA, 10, S2, PriceField.OPEN, OrderStatus.FILLED, None),
+        OrderRow(
+            2, S2, AAA, -3, None, PriceField.OPEN, OrderStatus.EXPIRED, ExpiryReason.MISSING_PRICE
+        ),
+    ),
+    fills=(FillRow(1, 1, S2, AAA, 10, Decimal("10.000000"), Decimal("10.010000")),),
+)
+
+
+def test_the_result_schema_is_pinned_to_its_version(tmp_path: Path) -> None:
+    stored = write_run_result(tmp_path / "runs", replace(RESULT, tables=REFERENCE_TABLES))
+
+    assert (RESULT_SCHEMA_VERSION, schema_digest(), stored.fingerprint) == (
+        2,
+        "c94d995c48aeaca0af340bd85c960f0c8b7c8a4d52a9c698e46600ed8daac880",
+        "ad1baad3c1767946e37bbb08f57c52c4dc5397873ac59f3ed651462029537a6d",
+    ), (
+        "result schema changed: bump RESULT_SCHEMA_VERSION (ADR 0006, Result schema and "
+        "versioning) and update the pins"
+    )
