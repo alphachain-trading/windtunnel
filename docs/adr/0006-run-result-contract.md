@@ -17,6 +17,13 @@ Amended: 2026-11-21 ([#63](https://github.com/alphachain-trading/windtunnel/issu
 `reproducible` means retrievable (ADR 0004); run IDs differ across code changes, not
 across commits.
 
+Amended: 2026-11-21 ([#64](https://github.com/alphachain-trading/windtunnel/issues/64)):
+run metadata adds the OS kernel release; started at has one format; the canonical
+encoding names every column type and refuses duplicate keys; the run option
+`on_existing_run` decides repeat runs; a mismatch goes to
+`<base>/.mismatch/<run ID>-<started at>/`; no copy of the run log enters the run
+directory.
+
 ## Context
 
 [#10](https://github.com/alphachain-trading/windtunnel/issues/10) asks what a run result
@@ -64,8 +71,9 @@ is regenerable and never part of the fingerprint.
 - a deterministic part: identity (run config, run config ID, run ID, snapshot ID,
   provenance), and the **result tables**: ledger, cost lines, dividend lines, blotter
   and audit trail;
-- run metadata: started at, duration, hostname. It is documentary and not part of any
-  ID or of the fingerprint.
+- run metadata: started at, duration, hostname and the OS kernel release
+  (`platform.release()`, for diagnosis only). It is documentary and not part of any ID,
+  of the provenance or of the fingerprint.
 
 Stage 1 delivers the whole deterministic part and the run metadata. Only the trace
 section ([#41](https://github.com/alphachain-trading/windtunnel/issues/41)) is left out.
@@ -163,12 +171,22 @@ environment configuration (ADR 0004):
 | `manifest.json` | `result_schema_version`, run ID, run config ID, snapshot ID, `reproducible`, the fingerprint and the per-table digests; fully deterministic |
 | `run_config.json` | the canonical run config |
 | `provenance.json` | the provenance |
-| `run_metadata.json` | started at, duration, hostname |
+| `run_metadata.json` | `started_at`, `duration_seconds`, `hostname`, `os_kernel_release` |
 | `tables/<name>.parquet` | one file per result table |
 | `artifacts/` | created later by Analysis |
 
 JSON holds config, provenance, manifest and metadata; Parquet holds the tables. There is
 no database; later cross-run queries can run DuckDB over the Parquet files.
+
+**Started at.** One value per run, taken when the run ID is known: the UTC instant in
+compact form with microseconds, `%Y%m%dT%H%M%S.%fZ` (e.g. `20261121T101500.123456Z`).
+The same string names the run log (`<run ID>-<started at>.log`, ADR 0004) and the
+mismatch directory and is stored in `run_metadata.json`, so the run metadata leads to the
+run log.
+
+**No run log in the run directory.** The run directory is deterministic apart from
+`run_metadata.json`; the run log is never copied into it. The run logs of a run ID are
+`<data root>/logs/<run ID>-*.log`, which is also the execution history of that run ID.
 
 **Atomic write.** Persistence writes to `<base>/.tmp-<run ID>-<pid>/` and renames it to
 `<run ID>/` when complete; the manifest is written last. A run that fails leaves no run
@@ -192,11 +210,16 @@ purpose.
 **Computation.** Parquet bytes are not stable across library versions, so the fingerprint
 is a canonical content hash:
 
-- per table: rows sorted by the table's key; columns in result schema order; decimals as
-  fixed-scale strings; integers as decimal strings; floats in their shortest round-trip
-  form; nulls explicit and sorting first; encoded as UTF-8 canonical JSON lines; digest SHA-256;
-- overall: SHA-256 over the sorted pairs of table name and table digest, plus the
-  `result_schema_version`.
+- per table: rows sorted by the table's key, which must be unique (Persistence refuses a
+  duplicate key, because the row order would otherwise depend on creation order); each
+  row a JSON array of its columns in result schema order; decimals as fixed-scale
+  strings; integers as decimal strings; floats as strings in their shortest round-trip
+  form, NaN and infinity refused; dates as ISO strings; strings as JSON strings; booleans
+  as `true` and `false`; nulls as `null`, sorting first; one canonical JSON line per row,
+  ended by `\n`, UTF-8; digest SHA-256;
+- overall: SHA-256 of the canonical JSON
+  `{"result_schema_version": <n>, "tables": [[<name>, <digest>], …]}`, pairs sorted by
+  table name.
 
 The manifest stores the fingerprint and the per-table digests, so a mismatch names the
 differing tables.
@@ -209,17 +232,38 @@ table-wise comparison within tolerance.
 
 ### Repeat runs
 
-When `<run ID>/` already exists, Persistence compares fingerprints; this refines ADR
-0004's "compares results and fails on any difference".
+A repeat run is a run whose run ID already has a run result `<base>/<run ID>/`. The run
+option `on_existing_run` (ADR 0004, Run options) decides what happens; its default is
+`verify`:
 
-- If they match, the new result is discarded and the run is reported as reproduced. The
-  existing result and its run metadata stay.
-- If they differ, the run fails and the existing result stays untouched. The new result is
-  not discarded but moved to `<base>/.rejected-<run ID>-<started at>/`, with started at in compact UTC form without
-  colons, e.g. `20261113T115700Z`. It is not a valid
-  run result and Analysis never reads it, but it stays available to diff against the
-  existing one. The error names the differing tables and the quarantine path.
-- Two processes racing on one run ID: the loser of the rename compares as above.
+- `fail`: Run fails after the run ID is known and before the first step; the failure is
+  written to the run log.
+- `skip`: Run returns the stored run result without running.
+- `verify`: Run runs in full and Persistence compares fingerprints; this refines ADR
+  0004's "compares results and fails on any difference".
+
+Only `fail` and `skip` check for an existing run result up front. `verify` does not:
+Persistence always writes to `.tmp-<run ID>-<pid>/`, and a rename that fails because
+`<run ID>/` exists leads to the comparison. One path thus covers a repeat run and the
+loser of two processes racing on one run ID. The comparison takes the new fingerprint and
+per-table digests against those in the stored `manifest.json`; the stored tables are not
+re-hashed.
+
+- If they match, the new result and its run metadata are discarded and the run is
+  reported as reproduced; the existing result stays byte-identical.
+- If they differ, the run fails; the existing `<run ID>/` stays untouched and readable by
+  Analysis. The new result goes complete (tables, manifest, run config, provenance, run
+  metadata) to `<base>/.mismatch/<run ID>-<started at>/`. It is not a valid run result
+  and Analysis never reads it, but it stays available to diff against the existing one.
+  The error states that the results under this run ID are non-deterministic and that
+  neither can be trusted, and names the differing tables, both paths and the run log;
+  the run log records the same message.
+
+The result Run returns carries a run outcome: `new`, `reproduced` or `skipped`; for
+`reproduced` and `skipped` its run directory is the existing one. The run log records the
+run outcome, the fingerprint and the run directory. There is no `overwrite`: under one
+run ID a different result is a determinism bug, and overwriting would destroy the
+evidence.
 
 ### Result schema and versioning
 
