@@ -30,6 +30,10 @@ borrow accrues up to close `period_end` and the interval after it is not charged
 short position at the end of session t excludes the fills of session t+1 and is valued at
 the mark price of t, the stale mark if close t is missing.
 
+Amended: 2026-11-21 ([#100](https://github.com/alphachain-trading/windtunnel/issues/100),
+[ADR 0004](0004-run-config-and-provenance.md)): Run rejects an unsupported fill convention
+before the run ID, not before the first step.
+
 ## Context
 
 windtunnel must compare strategies without look-ahead bias, and results must not depend
@@ -133,7 +137,8 @@ feedback. There is no
 decision time between bars.
 
 **Backends.** Each backend declares which fill conventions it supports. Run fails before
-the first step if the run config's convention is unsupported.
+the run ID if the run config's convention is unsupported
+([ADR 0004](0004-run-config-and-provenance.md)).
 
 **Check against an event-driven backend (NautilusTrader v2, from documentation).** The
 contract does not assume batch access to future bars:
