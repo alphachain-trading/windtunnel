@@ -18,6 +18,7 @@ from windtunnel.strategy_interface.intent import (
 )
 from windtunnel.strategy_interface.price_basis import PriceBasis
 from windtunnel.strategy_interface.refit_context import RefitContext
+from windtunnel.strategy_interface.status import IntentStatus
 from windtunnel.strategy_interface.strategy import Strategy
 from windtunnel.strategy_interface.trace import NoOpTraceSink, TraceScalar, TraceSink
 
@@ -30,6 +31,7 @@ __all__ = [
     "Fate",
     "Intent",
     "IntentKey",
+    "IntentStatus",
     "Leg",
     "Lifecycle",
     "NoOpTraceSink",

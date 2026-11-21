@@ -10,7 +10,7 @@ from windtunnel.strategy_interface import DataView, IntentKey, Passed, Scaled, V
 
 
 class PassThrough:
-    """Passes every intent. It has no parameters."""
+    """Passes every proposed order that needs a decision. It has no parameters."""
 
     @classmethod
     def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
@@ -27,5 +27,10 @@ class PassThrough:
         data_view: DataView,
         portfolio_view: PortfolioView,
     ) -> Mapping[IntentKey, Passed | Scaled | Vetoed]:
-        # Stage 1 has `open` records only; #59 restricts this to opens and non-reducing updates.
-        return {(p.strategy_id, p.intent.intent_id): Passed() for p in proposed_orders}
+        # Opens and non-reducing updates only; closes and reducing updates get no
+        # decision (ADR 0003).
+        return {
+            (p.strategy_id, p.intent.intent_id): Passed()
+            for p in proposed_orders
+            if p.needs_decision
+        }

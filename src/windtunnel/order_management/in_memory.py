@@ -1,20 +1,27 @@
 """The in-memory Order management of one run (ADR 0003, Order management).
 
-Stage 1 subset: market allocations, one complete fill per order; crosses are #61, the
-audit trail #59, allocation outcomes and feedback #60.
+Stage 1 subset: market allocations, one complete fill per order; crosses are #61,
+feedback #60. Filled quantities and statuses are derived here from allocation outcomes
+and the audit trail (decision 2 on #59), so the pipeline and the intent book share one
+count.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from types import MappingProxyType
 
 from windtunnel.kernel import (
+    AuditLegRow,
+    AuditRecordRow,
     ExpiryReason,
+    FateKind,
     Fill,
     FillRow,
     Instrument,
+    Lifecycle,
     Order,
     OrderRow,
     OrderStatus,
@@ -22,6 +29,7 @@ from windtunnel.kernel import (
     Session,
 )
 from windtunnel.order_management.allocation import Allocation
+from windtunnel.strategy_interface import IntentKey, IntentStatus
 
 
 class OrderManagementError(RuntimeError):
@@ -49,6 +57,51 @@ class InMemoryOrderManagement:
         self._fills: dict[int, Fill] = {}
         self._fill_of_order: dict[int, int] = {}
         self._expiries: dict[int, _Expiry] = {}
+        # The audit trail, and per intent its records in session order, its orders and
+        # its nonzero filled quantities per leg.
+        self._audit_records: list[AuditRecordRow] = []
+        self._audit_legs: list[AuditLegRow] = []
+        self._records_of: dict[IntentKey, list[AuditRecordRow]] = {}
+        self._orders_of: dict[IntentKey, list[int]] = {}
+        self._filled: dict[IntentKey, dict[Instrument, int]] = {}
+
+    def record_audit(self, records: Sequence[AuditRecordRow], legs: Sequence[AuditLegRow]) -> None:
+        for record in records:
+            key = (record.strategy_id, record.intent_id)
+            history = self._records_of.setdefault(key, [])
+            if history and history[-1].session >= record.session:
+                raise OrderManagementError(
+                    f"record of {key} on {record.session} after one on {history[-1].session}"
+                )
+            if not history and record.lifecycle is not Lifecycle.OPEN:
+                raise OrderManagementError(f"first record of {key} is not an open")
+            history.append(record)
+            self._audit_records.append(record)
+        self._audit_legs.extend(legs)
+
+    def filled_quantities(self, key: IntentKey) -> Mapping[Instrument, int]:
+        return MappingProxyType(dict(self._filled.get(key, {})))
+
+    def intent_status(self, key: IntentKey) -> IntentStatus | None:
+        records = self._records_of.get(key)
+        if not records:
+            return None
+        if records[0].fate is FateKind.VETOED:
+            return IntentStatus.VETOED
+        if records[0].fate is FateKind.REJECTED_UNSIZABLE:
+            return IntentStatus.REJECTED
+        orders = self._orders_of.get(key, [])
+        unsettled = [o for o in orders if o not in self._fill_of_order and o not in self._expiries]
+        if unsettled:
+            raise OrderManagementError(f"status of {key} asked with unsettled orders {unsettled}")
+        if records[-1].lifecycle is Lifecycle.CLOSE and not self._filled.get(key):
+            return IntentStatus.CLOSED
+        if any(o in self._fill_of_order for o in orders):
+            return IntentStatus.ACTIVE
+        if not orders:
+            # A passed `open` always has allocations (decision D4 on #59).
+            raise OrderManagementError(f"intent {key} passed its open without allocations")
+        return IntentStatus.EXPIRED
 
     def place_order(
         self, decision_session: Session, instrument: Instrument, allocations: Sequence[Allocation]
@@ -68,6 +121,11 @@ class InMemoryOrderManagement:
             quantity=sum(a.quantity for a in allocations),
         )
         self._entries[order.order_id] = _Entry(order, allocations)
+        for allocation in allocations:
+            key = (allocation.strategy_id, allocation.intent_id)
+            if key not in self._records_of:
+                raise OrderManagementError(f"allocation of {key}, which has no audit record")
+            self._orders_of.setdefault(key, []).append(order.order_id)
         return order
 
     def record_fill(
@@ -97,6 +155,13 @@ class InMemoryOrderManagement:
         )
         self._fills[fill.fill_id] = fill
         self._fill_of_order[order_id] = fill.fill_id
+        for allocation in entry.allocations:
+            filled = self._filled.setdefault((allocation.strategy_id, allocation.intent_id), {})
+            quantity = filled.get(allocation.instrument, 0) + allocation.quantity
+            if quantity:
+                filled[allocation.instrument] = quantity
+            else:
+                del filled[allocation.instrument]
         return fill
 
     def record_expiry(
@@ -122,6 +187,12 @@ class InMemoryOrderManagement:
     def allocations_of(self, order_id: int) -> tuple[Allocation, ...]:
         """The market allocations an order carries (the mapping order → allocation → intent)."""
         return self._entries[order_id].allocations
+
+    def audit_records_table(self) -> tuple[AuditRecordRow, ...]:
+        return tuple(self._audit_records)
+
+    def audit_legs_table(self) -> tuple[AuditLegRow, ...]:
+        return tuple(self._audit_legs)
 
     def orders_table(self) -> tuple[OrderRow, ...]:
         rows = []

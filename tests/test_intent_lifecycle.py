@@ -1,0 +1,374 @@
+"""The intent lifecycle and the Risk manager paths through Run (#59; ADR 0003, ADR 0005).
+
+Constant prices AAA 10, BBB 20, CCC 25 on sessions S0 (history) to S4, fill convention
+(1, open), zero costs, EqualSize with N = 1000 and PassThrough unless a test says
+otherwise. All values are invented.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.cost_configs import ZERO_BORROW, ZERO_COMMISSION, ZERO_SLIPPAGE
+from tests.synthetic_paths import constant, gap
+from tests.synthetic_snapshots import build_snapshot
+from windtunnel.kernel import (
+    ComponentConfig,
+    FillConvention,
+    InitialCapital,
+    Instrument,
+    LedgerPositionRow,
+    OrderRow,
+    OrderStatus,
+    PriceField,
+    RefitSchedule,
+    ResultTables,
+    RunConfig,
+    Session,
+    StrategyEntry,
+)
+from windtunnel.persistence import read_run_result
+from windtunnel.run import run
+from windtunnel.snapshot import Bar
+
+AAA, BBB, CCC = Instrument("AAA"), Instrument("BBB"), Instrument("CCC")
+S0, S1, S2, S3, S4 = (Session(date(2026, 3, d)) for d in (2, 3, 4, 5, 6))
+SESSIONS = (S0, S1, S2, S3, S4)
+PRICES = {"AAA": 10.0, "BBB": 20.0, "CCC": 25.0}
+FILLED, OPEN = OrderStatus.FILLED, PriceField.OPEN
+
+EQUAL_SIZE = ComponentConfig(
+    "windtunnel.components.portfolio_construction.equal_size:EqualSize",
+    {"gross_notional": "1000"},
+)
+PASS_THROUGH = ComponentConfig("windtunnel.components.risk_manager.pass_through:PassThrough", {})
+ONE_SHARE = ComponentConfig("tests.components.one_share:OneShare", {})
+
+
+def legs(*pairs: tuple[str, float]) -> tuple[Any, ...]:
+    return tuple({"instrument": i, "weight": w} for i, w in pairs)
+
+
+def open_(intent_id: str, *pairs: tuple[str, float], strength: float = 1.0) -> Any:
+    return {
+        "intent_id": intent_id,
+        "lifecycle": "open",
+        "legs": legs(*pairs),
+        "strength": strength,
+        "strategy_reference": "",
+    }
+
+
+def update(intent_id: str, *pairs: tuple[str, float], strength: float = 1.0) -> Any:
+    return {
+        "intent_id": intent_id,
+        "lifecycle": "update",
+        "legs": legs(*pairs),
+        "strength": strength,
+    }
+
+
+def close(intent_id: str) -> Any:
+    return {"intent_id": intent_id, "lifecycle": "close"}
+
+
+def schedule(*entries: tuple[Session, tuple[Any, ...]]) -> tuple[Any, ...]:
+    return tuple({"session": s, "intents": intents} for s, intents in entries)
+
+
+def bars(missing: dict[str, tuple[Session, ...]] | None = None) -> tuple[Bar, ...]:
+    missing = missing or {}
+    return tuple(
+        bar
+        for name, price in PRICES.items()
+        for bar in gap(constant(name, SESSIONS, price), missing.get(name, ()))
+    )
+
+
+@pytest.fixture
+def data_root(tmp_path: Path) -> Path:
+    return tmp_path / "data"
+
+
+def make_config(snapshot_id: str, entries: tuple[Any, ...], **changes: Any) -> RunConfig:
+    config = RunConfig(
+        config_schema_version=1,
+        snapshot_id=snapshot_id,
+        instruments=(AAA, BBB, CCC),
+        history_start=S0,
+        period_start=S1,
+        period_end=S4,
+        fill_convention=FillConvention(1, PriceField.OPEN),
+        backend="native",
+        initial_capital=InitialCapital(Decimal("100000.00"), "USD"),
+        strategies=(
+            StrategyEntry(
+                id="scripted",
+                component="tests.components.scripted_strategy:ScriptedStrategy",
+                refit_schedule=RefitSchedule.NEVER,
+                params={"min_history": 1, "schedule": entries},
+            ),
+        ),
+        portfolio_construction=EQUAL_SIZE,
+        risk_manager=PASS_THROUGH,
+        commission=ZERO_COMMISSION,
+        borrow=ZERO_BORROW,
+        slippage=ZERO_SLIPPAGE,
+    )
+    return replace(config, **changes) if changes else config
+
+
+def run_tables(
+    data_root: Path,
+    entries: tuple[Any, ...],
+    missing: dict[str, tuple[Session, ...]] | None = None,
+    **changes: Any,
+) -> ResultTables:
+    snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, bars(missing))
+    completed = run(make_config(snapshot_id, entries, **changes), data_root=data_root)
+    return read_run_result(completed.run_dir).tables
+
+
+def run_fails(
+    data_root: Path,
+    entries: tuple[Any, ...],
+    message: str,
+    missing: dict[str, tuple[Session, ...]] | None = None,
+    **changes: Any,
+) -> None:
+    snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, bars(missing))
+    with pytest.raises(RuntimeError, match=message):
+        run(make_config(snapshot_id, entries, **changes), data_root=data_root)
+    runs = data_root / "runs"
+    assert not runs.exists() or [p for p in runs.iterdir() if not p.name.startswith(".")] == []
+
+
+def positions(tables: ResultTables, session: Session) -> dict[Instrument, int]:
+    return {r.instrument: r.quantity for r in tables.ledger_positions if r.session == session}
+
+
+# --- update and close ---------------------------------------------------------------
+
+
+A_B_TO_B_C = schedule(
+    (S1, (open_("pair", ("AAA", 1.0), ("BBB", -1.0)),)),
+    (S2, (update("pair", ("BBB", -1.0), ("CCC", 1.0)),)),
+    (S3, (close("pair"),)),
+)
+
+
+def test_an_update_that_drops_and_adds_legs_and_its_close(data_root: Path) -> None:
+    tables = run_tables(data_root, A_B_TO_B_C)
+
+    # S1 open AAA +1 | BBB -1: AAA 1000 * 1/2 / 10 = 50, BBB 1000 * -1/2 / 20 = -25.
+    # S2 update BBB -1 | CCC +1: BBB -25 (unchanged), CCC 1000 * 1/2 / 25 = 20, AAA
+    # dropped (target 0): netting receives AAA 0 - 50 = -50, CCC 20 - 0 = 20, BBB nothing.
+    # S3 close: minus the filled quantities, BBB +25 and CCC -20; AAA has none.
+    assert tables.orders == (
+        OrderRow(1, S1, AAA, 50, S2, OPEN, FILLED, None),
+        OrderRow(2, S1, BBB, -25, S2, OPEN, FILLED, None),
+        OrderRow(3, S2, AAA, -50, S3, OPEN, FILLED, None),
+        OrderRow(4, S2, CCC, 20, S3, OPEN, FILLED, None),
+        OrderRow(5, S3, BBB, 25, S4, OPEN, FILLED, None),
+        OrderRow(6, S3, CCC, -20, S4, OPEN, FILLED, None),
+    )
+    assert positions(tables, S2) == {AAA: 50, BBB: -25}
+    assert positions(tables, S3) == {BBB: -25, CCC: 20}
+    assert positions(tables, S4) == {}
+    assert {r.cash for r in tables.ledger_cash} == {Decimal("100000.00")}
+
+
+def test_an_update_or_close_after_the_close_fails_the_run(data_root: Path) -> None:
+    entries = (*A_B_TO_B_C, {"session": S4, "intents": (close("pair"),)})
+    run_fails(
+        data_root,
+        entries,
+        r"close of intent \('scripted', 'pair'\), which is not active: it is closed",
+    )
+
+
+def test_a_rejected_update_leaves_the_holdings_and_the_intent_active(data_root: Path) -> None:
+    # CCC has no close at S2, so the update is unsizable; the S3 close still closes the
+    # S1 holdings (BBB +25, AAA -50).
+    tables = run_tables(
+        data_root,
+        schedule(
+            (S1, (open_("pair", ("AAA", 1.0), ("BBB", -1.0)),)),
+            (S2, (update("pair", ("BBB", -1.0), ("CCC", 1.0)),)),
+            (S3, (close("pair"),)),
+        ),
+        missing={"CCC": (S2,)},
+    )
+    assert [(o.decision_session, o.instrument, o.quantity) for o in tables.orders] == [
+        (S1, AAA, 50),
+        (S1, BBB, -25),
+        (S3, AAA, -50),
+        (S3, BBB, 25),
+    ]
+
+
+def test_an_active_intent_with_zero_quantity_closes_without_orders(data_root: Path) -> None:
+    # S1 open AAA (100 shares). S2 update to CCC only: AAA -100 fills at S3, CCC +40
+    # expires (no open at S3). The intent stays active with zero on every leg; the S3
+    # close closes it without orders, so an S4 update fails as closed.
+    entries = schedule(
+        (S1, (open_("x", ("AAA", 1.0)),)),
+        (S2, (update("x", ("CCC", 1.0)),)),
+        (S3, (close("x"),)),
+    )
+    tables = run_tables(data_root, entries, missing={"CCC": (S3,)})
+    assert [
+        (o.order_id, o.decision_session, o.instrument, o.quantity, o.status) for o in tables.orders
+    ] == [
+        (1, S1, AAA, 100, FILLED),
+        (2, S2, AAA, -100, FILLED),
+        (3, S2, CCC, 40, OrderStatus.EXPIRED),
+    ]
+    run_fails(
+        data_root / "again",
+        (*entries, {"session": S4, "intents": (update("x", ("AAA", 1.0)),)}),
+        "which is not active: it is closed",
+        missing={"CCC": (S3,)},
+    )
+
+
+# --- statuses: only an active intent takes an update or a close -----------------------
+
+
+@pytest.mark.parametrize("lifecycle", ["update", "close"])
+def test_an_update_or_close_of_an_intent_never_opened_fails_the_run(
+    data_root: Path, lifecycle: str
+) -> None:
+    record = update("x", ("AAA", 1.0)) if lifecycle == "update" else close("x")
+    run_fails(data_root, schedule((S1, (record,))), f"{lifecycle} of intent .* was never opened")
+
+
+def test_an_update_of_a_rejected_intent_fails_the_run(data_root: Path) -> None:
+    # EqualSize: BBB 1000 * 1/1001 / 20 rounds to zero shares, so the open is rejected.
+    entries = schedule(
+        (S1, (open_("x", ("AAA", 1000.0), ("BBB", 1.0)),)),
+        (S2, (update("x", ("AAA", 1.0)),)),
+    )
+    run_fails(data_root, entries, "which is not active: it is rejected")
+
+
+def test_a_close_of_an_expired_intent_fails_the_run(data_root: Path) -> None:
+    # AAA has no bar at S2, the fill slot of the S1 open: its only allocation expires.
+    entries = schedule((S1, (open_("x", ("AAA", 1.0)),)), (S2, (close("x"),)))
+    run_fails(data_root, entries, "which is not active: it is expired", missing={"AAA": (S2,)})
+
+
+# --- D4: every leg with a nonzero weight gets a nonzero target ------------------------
+
+
+def test_a_leg_that_rounds_to_zero_shares_makes_the_open_unsizable(data_root: Path) -> None:
+    # BBB 1000 * 1/1001 / 20 = 0.0499... rounds to 0 shares: the whole open is rejected,
+    # AAA included; the other intent trades.
+    tables = run_tables(
+        data_root,
+        schedule(
+            (S1, (open_("x", ("AAA", 1000.0), ("BBB", 1.0)), open_("y", ("CCC", 1.0)))),
+        ),
+    )
+    assert tables.orders == (OrderRow(1, S1, CCC, 40, S2, OPEN, FILLED, None),)
+
+
+# --- one failing run per invalid-intent class -----------------------------------------
+
+
+@pytest.mark.parametrize("lifecycle", ["open", "update"])
+@pytest.mark.parametrize(
+    ("pairs", "strength", "message"),
+    [
+        ((("ZZZ", 1.0),), 1.0, "outside the universe"),
+        ((), 1.0, "has no legs"),
+        ((("AAA", 1.0), ("AAA", -1.0)), 1.0, "two legs on one instrument"),
+        ((("AAA", 0.0), ("BBB", 0.0)), 1.0, "non-finite or all-zero weights"),
+        ((("AAA", 1.0),), 0.0, "strength 0.0; need > 0"),
+    ],
+    ids=[
+        "unknown-instrument",
+        "empty-legs",
+        "two-legs-one-instrument",
+        "zero-weights",
+        "strength-zero",
+    ],
+)
+def test_an_invalid_open_or_update_fails_the_run(
+    data_root: Path, lifecycle: str, pairs: Any, strength: float, message: str
+) -> None:
+    if lifecycle == "open":
+        entries = schedule((S1, (open_("x", *pairs, strength=strength),)))
+    else:
+        entries = schedule(
+            (S1, (open_("x", ("AAA", 1.0)),)), (S2, (update("x", *pairs, strength=strength),))
+        )
+    run_fails(data_root, entries, message)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    sorted(
+        f"{lc}-{f}-{v}"
+        for lc in ("open", "update")
+        for f in ("weight", "strength")
+        for v in ("nan", "inf")
+    ),
+)
+def test_a_non_finite_weight_or_strength_fails_the_run(data_root: Path, fault: str) -> None:
+    # Run configs refuse non-finite parameters, so a test strategy emits them in code.
+    strategy = StrategyEntry(
+        "scripted",
+        "tests.components.misbehaving_strategy:NonFiniteStrategy",
+        RefitSchedule.NEVER,
+        {"fault": fault},
+    )
+    message = "non-finite or all-zero weights" if "weight" in fault else "strength .*; need > 0"
+    run_fails(data_root, (), message, strategies=(strategy,))
+
+
+@pytest.mark.parametrize(
+    ("entries", "message"),
+    [
+        (schedule((S1, (open_("", ("AAA", 1.0)),))), "intent ID must be a non-empty str"),
+        (
+            schedule((S1, (open_("x", ("AAA", 1.0)),)), (S2, (open_("x", ("BBB", 1.0)),))),
+            "whose ID was already used",
+        ),
+        (
+            schedule(
+                (S1, (open_("x", ("AAA", 1.0)),)), (S2, (update("x", ("AAA", 1.0)), close("x")))
+            ),
+            "more than one record for intent",
+        ),
+    ],
+    ids=["empty-id", "reused-id", "two-records"],
+)
+def test_an_invalid_record_fails_the_run(
+    data_root: Path, entries: tuple[Any, ...], message: str
+) -> None:
+    run_fails(data_root, entries, message)
+
+
+def test_positions_follow_the_filled_quantities(data_root: Path) -> None:
+    # A reducing update (drop BBB) passes without a Risk manager decision under OneShare.
+    tables = run_tables(
+        data_root,
+        schedule(
+            (S1, (open_("x", ("AAA", 1.0), ("BBB", -1.0)),)),
+            (S2, (update("x", ("AAA", 1.0)),)),
+        ),
+        portfolio_construction=ONE_SHARE,
+    )
+    assert positions(tables, S3) == {AAA: 1}
+    assert positions(tables, S4) == {AAA: 1}
+    assert [r for r in tables.ledger_positions if r.session == S2] == [
+        LedgerPositionRow(S2, AAA, 1, Decimal("10.000000"), False),
+        LedgerPositionRow(S2, BBB, -1, Decimal("20.000000"), False),
+    ]

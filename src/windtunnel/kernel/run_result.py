@@ -2,7 +2,7 @@
 
 One tuple of frozen row dataclasses per result table; only Persistence knows the Arrow
 schema. Stage 1 subset (#53): `ledger_cash`, `ledger_positions`, `cost_lines`, `orders`,
-`fills`.
+`fills`. The audit rows (#59) are kept by Order management.
 """
 
 from __future__ import annotations
@@ -29,6 +29,15 @@ class Lifecycle(StrEnum):
     OPEN = "open"
     UPDATE = "update"
     CLOSE = "close"
+
+
+class FateKind(StrEnum):
+    """The closed set of `audit_records.fate` (ADR 0005, Feedback; ADR 0006, Audit trail)."""
+
+    PASSED = "passed"
+    SCALED = "scaled"
+    VETOED = "vetoed"
+    REJECTED_UNSIZABLE = "rejected_unsizable"
 
 
 class OrderStatus(StrEnum):
@@ -121,6 +130,44 @@ class FillRow:
     quantity: int
     reference_price: Decimal
     fill_price: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class AuditRecordRow:
+    """One row of `audit_records`: a strategy record and its fate (ADR 0006, Audit trail).
+
+    `strength` is None for a `close`; `strategy_reference` is set only on an `open` row;
+    `factor` is set only for `scaled`; `reason` is None only for `passed`.
+    """
+
+    strategy_id: str
+    intent_id: str
+    session: Session
+    lifecycle: Lifecycle
+    strength: float | None
+    strategy_reference: str | None
+    fate: FateKind
+    factor: float | None
+    reason: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class AuditLegRow:
+    """One row of `audit_legs`: one leg of a strategy record (ADR 0006, Audit trail).
+
+    One row per leg in the union of the record's legs and the intent's legs with nonzero
+    filled quantity. `weight` is None for a leg the record does not carry; `target` and
+    `proposed_order` are None exactly for `rejected_unsizable`.
+    """
+
+    strategy_id: str
+    intent_id: str
+    session: Session
+    instrument: Instrument
+    weight: float | None
+    target: int | None
+    proposed_order: int | None
+    end_state: int
 
 
 @dataclass(frozen=True, slots=True)

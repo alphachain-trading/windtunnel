@@ -1,8 +1,7 @@
 """Misbehaving Portfolio construction and Risk manager (ADR 0007, Test components).
 
 Each breaks one contract of the decision pipeline, chosen by its `fault` parameter, so
-tests can drive the pipeline's guards through Run (#53). Stage 1 subset: `open`
-records only.
+tests can drive the pipeline's guards through Run (#53, #59).
 """
 
 from __future__ import annotations
@@ -45,10 +44,13 @@ class MisbehavingPortfolioConstruction:
     - `wrong_keys`: returns its results under the intent ID suffixed with `-wrong`;
     - `missing_leg`: leaves the first leg out of each target;
     - `extra_leg`: adds the instrument `ZZZ` to each target;
-    - `rejected_unsizable`: rejects every intent as unsizable.
+    - `rejected_unsizable`: rejects every intent as unsizable;
+    - `zero_target`: sizes the first leg to zero shares although its weight is nonzero.
     """
 
-    FAULTS: Final = frozenset({"wrong_keys", "missing_leg", "extra_leg", "rejected_unsizable"})
+    FAULTS: Final = frozenset(
+        {"wrong_keys", "missing_leg", "extra_leg", "rejected_unsizable", "zero_target"}
+    )
 
     @classmethod
     def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
@@ -73,6 +75,8 @@ class MisbehavingPortfolioConstruction:
                 del quantities[intent.legs[0].instrument]
             elif self._fault == "extra_leg":
                 quantities[Instrument("ZZZ")] = 1
+            elif self._fault == "zero_target":
+                quantities[intent.legs[0].instrument] = 0
             elif self._fault == "rejected_unsizable":
                 results[key] = RejectedUnsizable("scripted rejection")
                 continue

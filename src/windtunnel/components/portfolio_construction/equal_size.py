@@ -24,7 +24,8 @@ class EqualSize:
     Leg quantity = N * w_i / sum(|w|) / close of the leg at decision time, rounded toward
     zero to whole shares, in `Decimal` (closes through the kernel's float -> price
     function, weights as the exact Decimal of their float). Ignores strength. A leg
-    without that close makes the intent unsizable.
+    without that close, or a leg with a nonzero weight that rounds to zero shares, makes
+    the intent unsizable (ADR 0003, Stage 1).
     """
 
     @classmethod
@@ -82,4 +83,7 @@ class EqualSize:
             )
             for leg in intent.legs
         }
+        for leg in intent.legs:
+            if leg.weight != 0 and quantities[leg.instrument] == 0:
+                return RejectedUnsizable(f"{leg.instrument} rounds to zero shares")
         return Target(quantities)

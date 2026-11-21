@@ -8,20 +8,38 @@ from typing import Protocol
 
 from windtunnel.decision_pipeline.portfolio_construction import Target
 from windtunnel.kernel import Instrument, ParamValue, PortfolioView
-from windtunnel.strategy_interface import DataView, Intent, IntentKey, Passed, Scaled, Vetoed
+from windtunnel.strategy_interface import (
+    CloseIntent,
+    DataView,
+    Intent,
+    IntentKey,
+    Passed,
+    Scaled,
+    Vetoed,
+)
 
 
 @dataclass(frozen=True, slots=True)
 class ProposedOrder:
     """The proposed order of one intent (glossary: Proposed order) with its context.
 
-    `quantities` is per leg the target minus the intent's filled quantity.
+    `target` covers the record's legs and the intent's legs with nonzero filled quantity,
+    a dropped leg at 0; it is None for a `close`, which passes Portfolio construction
+    unsized. `quantities` is per leg the target minus the intent's filled quantity (for
+    a `close`, minus the filled quantity). `reducing` is the pipeline's classification of
+    an `update` (ADR 0003); it is False for an `open` and a `close`.
     """
 
     strategy_id: str
     intent: Intent
-    target: Target
+    target: Target | None
     quantities: Mapping[Instrument, int]
+    reducing: bool
+
+    @property
+    def needs_decision(self) -> bool:
+        """True for an `open` or a non-reducing `update`: the Risk manager decides on it."""
+        return not isinstance(self.intent, CloseIntent) and not self.reducing
 
 
 class RiskManager(Protocol):
@@ -48,10 +66,11 @@ class RiskManager(Protocol):
         data_view: DataView,
         portfolio_view: PortfolioView,
     ) -> Mapping[IntentKey, Passed | Scaled | Vetoed]:
-        """One fate per `open` and non-reducing `update` (ADR 0003), keyed by intent.
+        """One fate per proposed order with `needs_decision`, keyed by intent.
 
         `proposed_orders` holds all proposed orders of the decision in ADR 0003
-        processing order. The pipeline fails the run if the returned keys differ from
-        the set of `open` and non-reducing `update` records.
+        processing order: closes and reducing updates first, then opens and the other
+        updates, each in emission order. The pipeline fails the run if the returned keys
+        differ from those with `needs_decision`.
         """
         ...
