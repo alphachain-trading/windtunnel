@@ -1,7 +1,8 @@
 """The Run layer's entry point (ADR 0008, Wiring).
 
-Stage 1 subset (#53): partial provenance (git commit SHA and dirty flag, #63); no
-strict mode (#63); Run's preconditions on the snapshot are #54.
+Provenance and the run ID follow the decision on #63: the run ID is the SHA-256 of the
+canonical (run config ID, code identity, environment); git is retrieval metadata only
+(`windtunnel.run.provenance`). Run's preconditions on the snapshot are #54.
 
 An invalid run config yields no run: it fails before the run ID, with no run log and no
 run result. Failures during a run go to the run log (decision 1 on the implementation
@@ -10,16 +11,15 @@ plan of #62, replacing the rationale of decision 2 on #57).
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import logging
-import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final, cast
+from typing import cast
 
-import windtunnel
 from windtunnel.analysis import PerformanceMetrics, performance_metrics
 from windtunnel.cost_model import Borrow, Commission, Slippage
 from windtunnel.decision_pipeline import DecisionPipeline, PortfolioConstruction, RiskManager
@@ -40,13 +40,11 @@ from windtunnel.run.data_root import ResolvedDataRoot, resolve_data_root
 from windtunnel.run.errors import RunError
 from windtunnel.run.logs import run_logging
 from windtunnel.run.normalization import normalize_run_config, resolve_component
+from windtunnel.run.provenance import record_provenance
 from windtunnel.snapshot import read_snapshot
 from windtunnel.strategy_interface import Strategy
 
 _logger = logging.getLogger(__name__)
-
-# The repo root, resolved from the package location (src/windtunnel/__init__.py).
-_REPO_ROOT: Final = Path(windtunnel.__file__).resolve().parents[2]
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,27 +56,36 @@ class CompletedRun:
     performance_metrics: PerformanceMetrics
 
 
-def _git(*args: str) -> str:
-    try:
-        completed = subprocess.run(
-            ["git", *args], cwd=_REPO_ROOT, capture_output=True, text=True, check=True
-        )
-    except (OSError, subprocess.CalledProcessError) as error:
-        raise RunError(f"cannot record provenance: git {' '.join(args)} failed: {error}") from error
-    return completed.stdout
-
-
-def _provenance() -> Provenance:
-    # Untracked files count as dirty: an untracked module can be imported (ADR 0004).
-    return Provenance(
-        git_commit=_git("rev-parse", "HEAD").strip(),
-        dirty=_git("status", "--porcelain").strip() != "",
-    )
-
-
 def _sha256_json(value: object) -> str:
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _run_id(run_config_id: str, provenance: Provenance) -> str:
+    """SHA-256 of the canonical (run config ID, code identity, environment) (ADR 0004).
+
+    The environment is encoded as in `provenance.json`, so the run ID can be recomputed
+    from a stored run result; retrieval metadata is not part of it.
+    """
+    return _sha256_json(
+        {
+            "run_config_id": run_config_id,
+            "code_identity": provenance.code_identity,
+            "environment": dataclasses.asdict(provenance.environment),
+        }
+    )
+
+
+def _component_modules(config: RunConfig) -> list[str]:
+    components: list[ComponentConfig | StrategyEntry] = [
+        *config.strategies,
+        config.portfolio_construction,
+        config.risk_manager,
+        config.commission,
+        config.borrow,
+        config.slippage,
+    ]
+    return [c.component.partition(":")[0] for c in components]
 
 
 def _construct(config: ComponentConfig | StrategyEntry) -> object:
@@ -116,13 +123,8 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
     # normalize_run_config checked the backend, so the lookup cannot fail.
     backend = BACKENDS[config.backend]
     run_config_id = hashlib.sha256(canonical_run_config(config)).hexdigest()
-    provenance = _provenance()
-    run_id = _sha256_json(
-        {
-            "run_config_id": run_config_id,
-            "provenance": {"git_commit": provenance.git_commit, "dirty": provenance.dirty},
-        }
-    )
+    provenance, _loaded_at_start = record_provenance(_component_modules(config))
+    run_id = _run_id(run_config_id, provenance)
     started_at = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     log_path = resolved.logs_dir / f"{run_id}-{started_at}.log" if log_file else None
     with run_logging(run_id, log_path):

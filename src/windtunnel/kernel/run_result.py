@@ -13,6 +13,7 @@ from enum import StrEnum
 
 from windtunnel.kernel.fill_convention import PriceField
 from windtunnel.kernel.instrument import Instrument
+from windtunnel.kernel.provenance import Provenance
 from windtunnel.kernel.run_config import RunConfig
 from windtunnel.kernel.session import Session
 
@@ -118,17 +119,6 @@ class ResultTables:
     cost_lines: tuple[CostLineRow, ...]
     orders: tuple[OrderRow, ...]
     fills: tuple[FillRow, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class Provenance:
-    """Partial provenance (decision 6 on #53): the git commit SHA and the dirty flag.
-
-    The rest is #63.
-    """
-
-    git_commit: str
-    dirty: bool
 
 
 @dataclass(frozen=True, slots=True)
