@@ -45,6 +45,11 @@ the strategy ID has the format `[a-z][a-z0-9_]*`; the canonical form is composit
 normalizes component parameters before the run config ID is computed, and `Decimal`
 normalization is exact.
 
+Amended: 2026-11-21 ([#100](https://github.com/alphachain-trading/windtunnel/issues/100)):
+checks that need only the run config, including the backend and its support of the fill
+convention, fail before the run ID; checks that need the state of the data root, and
+component construction, run after it.
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -270,6 +275,15 @@ and fails on any difference; it never overwrites. The new result of a failed che
 quarantined, not discarded. Wall-clock times
 (e.g. started at) are run metadata (#10), not provenance, so they do not change the run
 ID.
+
+**Checks before and after the run ID.** Checks that need only the run config fail before
+the run ID: its structure, its components (import path and interface members), their
+parameters, the backend and whether the backend supports the fill convention. Such a run
+config is invalid: it has no run config ID and yields no run ID, no run log and no run
+result. Checks that need the state of the data root (the snapshot in the store, the
+history start, the minimum history, an existing run result) and component construction
+run after the run ID; their failures are written to the run log. Resolving the data root
+and recording provenance also precede the run ID; they are not checks of the run config.
 
 **Strict mode.** By default Run refuses to start when:
 
