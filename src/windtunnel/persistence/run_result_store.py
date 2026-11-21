@@ -148,6 +148,7 @@ class StoredRunResult:
     `run_config` is the canonical run config exactly as stored in `run_config.json`;
     component parameters do not round-trip to a typed `RunConfig` (dates are ISO
     strings there), so it stays JSON. `provenance` is `provenance.json` as stored.
+    `fingerprint` is the one stored in the manifest, not recomputed.
     """
 
     result_schema_version: int
@@ -155,6 +156,7 @@ class StoredRunResult:
     run_config_id: str
     snapshot_id: str
     reproducible: bool
+    fingerprint: str
     run_config: Mapping[str, JsonValue]
     provenance: Mapping[str, JsonValue]
     tables: ResultTables
@@ -369,6 +371,7 @@ def read_run_result(run_dir: Path) -> StoredRunResult:
         run_config_id=manifest["run_config_id"],
         snapshot_id=manifest["snapshot_id"],
         reproducible=manifest["reproducible"],
+        fingerprint=manifest["fingerprint"],
         run_config=json.loads((run_dir / RUN_CONFIG_FILE).read_bytes()),
         provenance=json.loads((run_dir / PROVENANCE_FILE).read_bytes()),
         tables=ResultTables(

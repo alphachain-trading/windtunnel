@@ -38,7 +38,7 @@ from windtunnel.kernel import (
     StrategyEntry,
 )
 from windtunnel.persistence import read_run_result
-from windtunnel.run import RunError, run
+from windtunnel.run import OnExistingRun, RunError, run
 from windtunnel.snapshot import Bar
 
 AAA, BBB = Instrument("AAA"), Instrument("BBB")
@@ -236,13 +236,13 @@ def test_a_run_failing_after_the_first_step_leaves_nothing(
     assert visible_entries(data_root / "runs") == []
 
 
-def test_the_same_run_id_twice_fails_before_the_first_step(
+def test_the_same_run_id_twice_under_fail_fails_before_the_first_step(
     data_root: Path, snapshot_id: str
 ) -> None:
     config = make_config(snapshot_id, LONG_AND_SHORT)
     completed = run(config, data_root=data_root)
     with pytest.raises(RunError, match="already exists"):
-        run(config, data_root=data_root)
+        run(config, data_root=data_root, on_existing_run=OnExistingRun.FAIL)
     assert visible_entries(data_root / "runs") == [completed.run_id]
 
 

@@ -20,6 +20,7 @@ import socket
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import cast
 
@@ -32,12 +33,18 @@ from windtunnel.kernel import (
     ResultTables,
     RunConfig,
     RunMetadata,
+    RunOutcome,
     RunResult,
     StrategyEntry,
     canonical_run_config,
 )
 from windtunnel.order_management import InMemoryOrderManagement
-from windtunnel.persistence import write_run_result
+from windtunnel.persistence import (
+    FingerprintMismatchError,
+    read_run_result,
+    stored_run_dir,
+    write_run_result,
+)
 from windtunnel.portfolio_accounting import InMemoryPortfolioAccounting
 from windtunnel.run.backend_registry import BACKENDS, BackendClass
 from windtunnel.run.data_root import ResolvedDataRoot, resolve_data_root
@@ -71,13 +78,30 @@ class _Clock:
         )
 
 
+class OnExistingRun(StrEnum):
+    """The run option for a repeat run (ADR 0006, Repeat runs; glossary: Repeat run).
+
+    `fail` fails before the first step and `skip` returns the stored run result without
+    running, both after an up-front check; `verify` runs in full and compares
+    fingerprints, without an up-front check.
+    """
+
+    FAIL = "fail"
+    SKIP = "skip"
+    VERIFY = "verify"
+
+
 @dataclass(frozen=True, slots=True)
 class CompletedRun:
-    """What Run returns: where the run result is stored and its performance metrics."""
+    """What Run returns: the run outcome, the run directory and its performance metrics.
+
+    For `reproduced` and `skipped` the run directory is the existing one.
+    """
 
     run_id: str
     run_dir: Path
     performance_metrics: PerformanceMetrics
+    outcome: RunOutcome
 
 
 def _sha256_json(value: object) -> str:
@@ -121,7 +145,13 @@ def _construct(config: ComponentConfig | StrategyEntry) -> object:
         raise RunError(f"cannot construct {config.component!r}: {error}") from error
 
 
-def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = True) -> CompletedRun:
+def run(
+    config: RunConfig,
+    *,
+    data_root: Path | None = None,
+    log_file: bool = True,
+    on_existing_run: OnExistingRun = OnExistingRun.VERIFY,
+) -> CompletedRun:
     """Execute one run config and store its run result under `<data root>/runs/`.
 
     The data root comes from `resolve_data_root(data_root)`: the argument, then
@@ -142,6 +172,13 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
     log. Failures during the run are written to it (ADR 0004, Checks before and after
     the run ID), including local modules loaded during the run, which fail it before
     the run result is written. Logging never affects the run result.
+
+    `on_existing_run` (a run option, ADR 0006, Repeat runs) decides what happens when the
+    run ID already has a run result: `verify` (the default) runs in full and compares
+    fingerprints, giving the outcome `reproduced` or failing with the differing tables
+    and the mismatch directory; `fail` fails before the first step; `skip` returns the
+    stored run result with the outcome `skipped`. The run log records the outcome, the
+    fingerprint and the run directory.
     """
     resolved = resolve_data_root(data_root)
     config = normalize_run_config(config)
@@ -176,6 +213,8 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
                 provenance,
                 loaded_at_start,
                 _Clock(started_at, started),
+                on_existing_run,
+                log_path,
             )
         except BaseException as error:
             _logger.error("run failed: %s", error, exc_info=True)
@@ -193,10 +232,23 @@ def _execute(
     provenance: Provenance,
     loaded_at_start: frozenset[str],
     clock: _Clock,
+    on_existing_run: OnExistingRun,
+    log_path: Path | None,
 ) -> CompletedRun:
     base = root.runs_dir
-    if (base / run_id).exists():
-        raise RunError(f"run result {base / run_id} already exists; repeat runs are #64")
+    # Only `fail` and `skip` check up front; `verify` meets an existing run result when
+    # Persistence renames, which also covers the loser of a race (ADR 0006, Repeat runs).
+    existing = None if on_existing_run is OnExistingRun.VERIFY else stored_run_dir(base, run_id)
+    if existing is not None:
+        if on_existing_run is OnExistingRun.FAIL:
+            raise RunError(f"run result {existing} already exists (on_existing_run is fail)")
+        _log_outcome(RunOutcome.SKIPPED, read_run_result(existing).fingerprint, existing)
+        return CompletedRun(
+            run_id=run_id,
+            run_dir=existing,
+            performance_metrics=performance_metrics(existing),
+            outcome=RunOutcome.SKIPPED,
+        )
 
     snapshot = read_snapshot(root.snapshot_store, config.snapshot_id)
     entry = config.strategies[0]
@@ -243,8 +295,24 @@ def _execute(
         ),
         run_metadata=clock.run_metadata(),
     )
-    run_dir = write_run_result(base, result).run_dir
+    try:
+        stored = write_run_result(base, result)
+    except FingerprintMismatchError as error:
+        log = log_path if log_path is not None else "none (log_file is off)"
+        raise RunError(
+            f"the results under run ID {run_id} are non-deterministic; neither result can "
+            f"be trusted. Differing tables: {', '.join(error.differing_tables)}; stored run "
+            f"result: {error.existing}; new result: {error.mismatch_dir}; run log: {log}"
+        ) from error
+    _log_outcome(stored.outcome, stored.fingerprint, stored.run_dir)
     # Analysis reads the stored run result, so fresh and stored runs take one path.
     return CompletedRun(
-        run_id=run_id, run_dir=run_dir, performance_metrics=performance_metrics(run_dir)
+        run_id=run_id,
+        run_dir=stored.run_dir,
+        performance_metrics=performance_metrics(stored.run_dir),
+        outcome=stored.outcome,
     )
+
+
+def _log_outcome(outcome: RunOutcome, fingerprint: str, run_dir: Path) -> None:
+    _logger.info("run outcome %s: fingerprint %s, run directory %s", outcome, fingerprint, run_dir)
