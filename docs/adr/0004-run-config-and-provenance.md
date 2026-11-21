@@ -50,6 +50,12 @@ checks that need only the run config, including the backend and its support of t
 convention, fail before the run ID; checks that need the state of the data root, and
 component construction, run after it.
 
+Amended: 2026-11-21 ([#63](https://github.com/alphachain-trading/windtunnel/issues/63)):
+the run ID derives from content, not git: run config ID, code identity and environment.
+Git commit and state are retrieval metadata only. Strict mode, `allow_unreproducible`
+and started at in the run ID are dropped; `reproducible` means retrievable; Run fails
+when local modules are loaded during the run.
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -253,23 +259,44 @@ run config always gives the same ID.
 
 ### Provenance and run ID
 
-**Provenance.** At run start, Run records, separately from the run config and not part
-of its ID:
+**Provenance.** At run start, after the components are loaded, Run records, separately
+from the run config and not part of its ID:
 
-- the git commit SHA of the checkout and whether the working tree is clean;
-- the installed distributions from `importlib.metadata`: name and version of each,
-  sorted by normalized name, with their install source (below); the windtunnel package
-  itself is excluded, because the git SHA covers it;
-- the full Python version and build;
-- the platform: OS, libc version, CPU architecture and CPU model.
+- the **code identity**: SHA-256 over the local code loaded at that moment. A module in
+  `sys.modules` is local unless its file lies under the standard library or under the
+  directory of a distribution installed from an accepted source; this is decided by
+  path, not by reading each distribution's `RECORD`. windtunnel is local code when it
+  runs from a checkout or an editable install. Each local module's raw file bytes are
+  hashed, without normalization (the source file, or the `.pyc` or extension file of a
+  module without source); the code identity is the SHA-256 of the list of (module name,
+  file hash) sorted by module name. Provenance stores this list, so per-component
+  identities can later be derived from stored runs
+  ([#106](https://github.com/alphachain-trading/windtunnel/issues/106)). Modules without
+  a file (built-in, namespace packages) have no code of their own and are skipped;
+- the **environment**: the distributions installed from an accepted source, from
+  `importlib.metadata`, with normalized name, version and install source, sorted by
+  name; the full Python version and build; the platform: OS, libc version, CPU
+  architecture and CPU model;
+- **retrieval metadata**: per local module, the commit of the git repository holding it
+  and its path in that repository, and why the run is not reproducible, if it is not
+  (below). Retrieval metadata never enters the run ID. Run works without git and
+  outside a checkout.
+
+The install source is read from the distribution's `direct_url.json` (PEP 610). Accepted
+sources: a package index; a VCS install with a commit (provenance records URL and
+commit); an archive with a hash (provenance records URL and hash; a `file://` URL by its
+file name only). A local directory install without `-e` and an archive without a hash
+are rejected: their loaded modules count as local code. An editable install is local
+code, not a distribution.
 
 Provenance is stored in the run result. The full distribution list is stored, not only a
 hash; the list describes the environment truthfully and is enough to recreate it. There
 is no lockfile in the Run contract and no lockfile comparison at run start.
 
-**Run ID.** SHA-256 of the canonical pair (run config ID, provenance). Persistence
-derives the run's location from it. The same run config on another commit gives a new
-run ID. A repeat run with an existing run ID is a reproducibility check: Persistence
+**Run ID.** SHA-256 of the canonical tuple (run config ID, code identity, environment):
+JSON with sorted keys, no whitespace, UTF-8. Persistence derives the run's location from
+it. Changed local code or a changed environment gives a new run ID; a new commit that
+leaves the loaded code unchanged does not. A repeat run with an existing run ID is a reproducibility check: Persistence
 compares the fingerprints of the two run results ([ADR 0006](0006-run-result-contract.md))
 and fails on any difference; it never overwrites. The new result of a failed check is
 quarantined, not discarded. Wall-clock times
@@ -284,35 +311,39 @@ result. Checks that need the state of the data root (the snapshot in the store, 
 history start, the minimum history, an existing run result) and component construction
 run after the run ID; their failures are written to the run log. Resolving the data root
 and recording provenance also precede the run ID; they are not checks of the run config.
+Recording provenance fails when a local module's file cannot be read or a component's
+module has no file. After the run and before the run result is written, Run fails if
+local modules were loaded during the run that were not loaded at its start, because the
+code identity does not cover them; the failure is written to the run log.
 
-**Strict mode.** By default Run refuses to start when:
+**Reproducible.** A run is reproducible, i.e. its code is retrievable, when every loaded
+local file is byte-identical to the committed blob in the recorded commit of its
+repository and every distribution comes from an accepted source. Otherwise provenance
+records each reason: a local module outside a git repository, untracked or changed; git
+unavailable; a rejected distribution with its source. Such a run still runs and is
+stored, with `reproducible` false in the manifest
+([ADR 0006](0006-run-result-contract.md)). Golden runs require `reproducible` true
+([ADR 0007](0007-validation-approach.md)).
 
-- the working tree is dirty: tracked changes, or untracked files not ignored by git,
-  since an untracked module can be imported;
-- a distribution has an install source other than: a package index; a VCS install with
-  a commit (provenance records URL and commit); an archive install with a hash
-  (provenance records URL and hash). Editable installs other than windtunnel and local
-  directory installs (`file://` without commit or hash, with or without `-e`) are
-  rejected. The install source is read from the distribution's `direct_url.json`
-  (PEP 610);
-- a component's module resolves outside the repo checkout and is not part of a
-  distribution accepted above.
+**Known limits.** Data files that components read themselves are not covered; the
+snapshot has its own ID. Code without a module file (created or executed dynamically) is
+not covered. A file changed after its import and before the first run in a process is
+hashed as it is on disk. A file under a distribution's directory that belongs to no
+distribution counts as that distribution's. Raw bytes are hashed, so a comment change
+gives a new run ID; this errs in the harmless direction. Distributions installed during
+a process are not seen until it restarts. All local code loaded in the process counts,
+including the calling script and modules unrelated to the components; this errs in the
+harmless direction (the same run config run from two different scripts gets two run
+IDs).
 
-**Unreproducible runs.** The run option `allow_unreproducible` (for tests and
-development) lets such a run start. Provenance then records `dirty: true`, the SHA-256
-of `git diff HEAD`, the list of untracked files and the rejected distributions with
-their sources, and the run result is flagged unreproducible. Its run ID additionally
-includes its started-at time, so it never collides with another run and is never used
-for the reproducibility check or as a golden run.
-
-**Component location.** For now component implementations live in this repository (in a
-package next to the framework, ADR 0003), so the one git SHA covers them.
+**Component location.** Component implementations may live in this repository, in
+another repository or in a copied script. The code identity covers them by content;
+retrieval metadata records each repository's commit.
 
 ### Run options
 
 Run options do not affect the result and are part of neither the run config nor the
-run ID: trace mode, progress output, parallelism, `allow_unreproducible` and the per-run
-log file (on by default, can be switched off per call). The output location is not an
+run ID: trace mode, progress output, parallelism and the per-run log file (on by default, can be switched off per call). The output location is not an
 option: Persistence derives it from the run ID under the base directory `runs/` of the
 data root ([ADR 0002](0002-snapshot.md)), which the entry point
 passes to it explicitly. The per-run log file is not part of the run result and not an
@@ -338,10 +369,10 @@ No result may depend on the iteration order of sets (string hashing varies with
 - Every result-affecting choice is visible in one file, including costs and seeds;
   verbose run configs are the price, and templates at the Experiments level are the
   expected answer.
-- Same config on a new commit is a new run; results of different commits never
-  overwrite each other.
-- Tests and development need `allow_unreproducible`; their results are flagged and never
-  serve as golden runs.
+- Same config with changed loaded code or environment is a new run; a new commit that
+  leaves the loaded code unchanged is the same run, and repeating it checks it.
+- Tests and development need no option; runs from changed or untracked code are flagged
+  not reproducible and never serve as golden runs.
 - Golden runs compare bit-identically only on a matching platform; elsewhere they need a
   tolerance. This feeds the open golden-run policy
   ([map #3](https://github.com/alphachain-trading/windtunnel/issues/3)).
@@ -349,7 +380,7 @@ No result may depend on the iteration order of sets (string hashing varies with
   normalizes its parameters with no defaults; the framework sets the strategy ID from
   the run config entry; the strategy does not receive it (ADR 0005; #9). The run result
   stores the canonical run config, its ID,
-  provenance, the run ID, started at, the unreproducible flag and each fee line
+  provenance, the run ID, started at, the reproducible flag and each fee line
   separately; its layout is ADR 0006 (#10). The native backend applies slippage and seeds any randomness from
   its parameters (#16).
 - `IbkrFixed` is checked against IBKR's published Fixed examples (interactivebrokers.com,
@@ -360,12 +391,12 @@ No result may depend on the iteration order of sets (string hashing varies with
 - A lockfile for the development environment is good practice but not part of Run; its
   tooling is a separate chore.
 - Rules out: defaults in the run config or in components, paths or result-neutral
-  settings in the run config, Python code as a run config, global seeding, and strict
-  runs from a dirty tree or from unrecorded local installs.
+  settings in the run config, Python code as a run config, global seeding, and a run ID
+  that depends on git.
 - Open points, not decided here: whether the IBKR cap really wins over the minimum
   (verify against a real IBKR statement); IBKR Tiered (volume tiers, pass-through
   exchange and clearing fees, 0.5% cap); versioned fee schedules with validity dates for
   backtests that span rate changes; borrow rates per instrument or from a borrow-rate
-  source; a percentage-of-value commission model; component code in other repositories
-  (one SHA per repository); a single root seed for Monte Carlo sweeps; several
+  source; a percentage-of-value commission model; per-component code identities
+  ([#106](https://github.com/alphachain-trading/windtunnel/issues/106)); a single root seed for Monte Carlo sweeps; several
   currencies.
