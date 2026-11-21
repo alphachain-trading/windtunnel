@@ -5,24 +5,28 @@ See docs/adr/0008-architecture.md
 
 from windtunnel.persistence.errors import (
     DuplicateKeyError,
+    FingerprintMismatchError,
     OffScaleDecimalError,
     PersistenceError,
 )
 from windtunnel.persistence.run_result_store import (
     RESULT_SCHEMA_VERSION,
-    RunResultExistsError,
+    StoredRun,
     StoredRunResult,
     read_run_result,
+    stored_run_dir,
     write_run_result,
 )
 
 __all__ = [
     "RESULT_SCHEMA_VERSION",
     "DuplicateKeyError",
+    "FingerprintMismatchError",
     "OffScaleDecimalError",
     "PersistenceError",
-    "RunResultExistsError",
+    "StoredRun",
     "StoredRunResult",
     "read_run_result",
+    "stored_run_dir",
     "write_run_result",
 ]

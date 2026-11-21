@@ -12,6 +12,7 @@ precision before anything is written, and an off-scale value writes nothing.
 from __future__ import annotations
 
 import dataclasses
+import errno
 import json
 import logging
 import os
@@ -39,11 +40,16 @@ from windtunnel.kernel import (
     OrderStatus,
     PriceField,
     ResultTables,
+    RunOutcome,
     RunResult,
     Session,
     canonical_run_config,
 )
-from windtunnel.persistence.errors import OffScaleDecimalError, PersistenceError
+from windtunnel.persistence.errors import (
+    FingerprintMismatchError,
+    OffScaleDecimalError,
+    PersistenceError,
+)
 from windtunnel.persistence.fingerprint import fingerprint, table_digest
 
 RESULT_SCHEMA_VERSION: Final = 1
@@ -52,6 +58,7 @@ RUN_CONFIG_FILE: Final = "run_config.json"
 PROVENANCE_FILE: Final = "provenance.json"
 RUN_METADATA_FILE: Final = "run_metadata.json"
 TABLES_DIR: Final = "tables"
+MISMATCH_DIR: Final = ".mismatch"
 
 _logger = logging.getLogger(__name__)
 
@@ -120,8 +127,18 @@ KEYS: Final[dict[str, tuple[str, ...]]] = {
 }
 
 
-class RunResultExistsError(PersistenceError):
-    """`<base>/<run ID>/` already exists; the repeat-run check is #64."""
+@dataclass(frozen=True, slots=True)
+class StoredRun:
+    """Where a written run result is and how it got there.
+
+    `outcome` is `new` (stored now) or `reproduced` (a run result with an equal
+    fingerprint already existed; the new one was discarded and `run_dir` is the existing
+    one).
+    """
+
+    outcome: RunOutcome
+    run_dir: Path
+    fingerprint: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,33 +209,43 @@ def _canonical_json(value: JsonValue) -> bytes:
     ).encode("utf-8")
 
 
-def write_run_result(base: Path, result: RunResult) -> Path:
-    """Write atomically to `<base>/<run ID>/` and return that directory.
+def stored_run_dir(base: Path, run_id: str) -> Path | None:
+    """The directory of the stored run result of `run_id` under `base`, if there is one."""
+    run_dir = base / run_id
+    return run_dir if run_dir.is_dir() else None
+
+
+def write_run_result(base: Path, result: RunResult) -> StoredRun:
+    """Write atomically to `<base>/<run ID>/` (ADR 0006, Layout and writing, Repeat runs).
 
     Writes to `<base>/.tmp-<run ID>-<pid>/`, the manifest last, then renames. An
-    off-scale `Decimal` is an error and nothing is written; an existing run directory
-    fails (`RunResultExistsError`).
+    off-scale `Decimal` or a duplicate key is an error and nothing is written. There is
+    no up-front check for an existing run result: a rename that fails because
+    `<run ID>/` exists, after a repeat run or as the loser of a race, leads to the
+    comparison with the fingerprint and per-table digests in the stored manifest. Equal:
+    the new result is discarded and the outcome is `reproduced`. Different: the new
+    result goes to `<base>/.mismatch/<run ID>-<started at>/` and
+    `FingerprintMismatchError` is raised; the existing run result stays untouched.
     """
     arrow_tables = _arrow_tables(result.tables)
     # Digests before anything is written, so a duplicate key writes nothing.
     table_digests = {
         name: table_digest(name, table, KEYS[name]) for name, table in arrow_tables.items()
     }
+    new_fingerprint = fingerprint(RESULT_SCHEMA_VERSION, table_digests)
     manifest: JsonValue = {
         "result_schema_version": RESULT_SCHEMA_VERSION,
         "run_id": result.run_id,
         "run_config_id": result.run_config_id,
         "snapshot_id": result.run_config.snapshot_id,
         "reproducible": result.provenance.reproducible,
-        "fingerprint": fingerprint(RESULT_SCHEMA_VERSION, table_digests),
+        "fingerprint": new_fingerprint,
         "table_digests": cast(JsonValue, table_digests),
     }
     # asdict keeps enums as str subclasses and tuples, which encode as JSON lists.
     provenance = cast(JsonValue, dataclasses.asdict(result.provenance))
     run_metadata = cast(JsonValue, dataclasses.asdict(result.run_metadata))
     final = base / result.run_id
-    if final.exists():
-        raise RunResultExistsError(f"run result {final} already exists; repeat runs are #64")
     base.mkdir(parents=True, exist_ok=True)
     temporary = base / f".tmp-{result.run_id}-{os.getpid()}"
     temporary.mkdir()
@@ -233,13 +260,48 @@ def write_run_result(base: Path, result: RunResult) -> Path:
         try:
             temporary.rename(final)
         except OSError as error:
-            # Backstop for two processes racing on one run ID (decision 7 on #53).
-            raise RunResultExistsError(f"cannot rename to {final}: {error}") from error
+            if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                raise PersistenceError(f"cannot rename to {final}: {error}") from error
+            return _compare(result, final, temporary, new_fingerprint, table_digests)
     except BaseException:
         shutil.rmtree(temporary, ignore_errors=True)
         raise
     _logger.info("run result stored: %s", final)
-    return final
+    return StoredRun(RunOutcome.NEW, final, new_fingerprint)
+
+
+def _compare(
+    result: RunResult,
+    existing: Path,
+    temporary: Path,
+    new_fingerprint: str,
+    table_digests: dict[str, str],
+) -> StoredRun:
+    """Compare a new run result with the stored one; the stored tables are not re-hashed."""
+    stored = json.loads((existing / MANIFEST_FILE).read_bytes())
+    stored_fingerprint = stored.get("fingerprint")
+    stored_digests = stored.get("table_digests")
+    if not isinstance(stored_fingerprint, str) or not isinstance(stored_digests, dict):
+        raise PersistenceError(
+            f"{existing}: the stored manifest has no fingerprint, so the repeat run cannot "
+            f"be compared"
+        )
+    if stored_fingerprint == new_fingerprint:
+        shutil.rmtree(temporary)
+        return StoredRun(RunOutcome.REPRODUCED, existing, new_fingerprint)
+    differing = [
+        name
+        for name in sorted(set(stored_digests) | set(table_digests))
+        if stored_digests.get(name) != table_digests.get(name)
+    ]
+    if stored.get("result_schema_version") != RESULT_SCHEMA_VERSION:
+        differing.append("result_schema_version")
+    mismatch_dir = (
+        existing.parent / MISMATCH_DIR / f"{result.run_id}-{result.run_metadata.started_at}"
+    )
+    mismatch_dir.parent.mkdir(exist_ok=True)
+    temporary.rename(mismatch_dir)
+    raise FingerprintMismatchError(result.run_id, existing, mismatch_dir, tuple(differing))
 
 
 def _session(value: object) -> Session:

@@ -243,7 +243,7 @@ def _execute(
         ),
         run_metadata=clock.run_metadata(),
     )
-    run_dir = write_run_result(base, result)
+    run_dir = write_run_result(base, result).run_dir
     # Analysis reads the stored run result, so fresh and stored runs take one path.
     return CompletedRun(
         run_id=run_id, run_dir=run_dir, performance_metrics=performance_metrics(run_dir)
