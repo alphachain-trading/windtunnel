@@ -33,6 +33,7 @@ from tests.test_walking_skeleton import (
     open_intent,
     visible_entries,
 )
+from windtunnel.backends.native import NativeBackend
 from windtunnel.kernel import (
     ComponentConfig,
     ExpiryReason,
@@ -56,6 +57,12 @@ ONE_OPEN = FillConvention(1, PriceField.OPEN)
 ONE_CLOSE = FillConvention(1, PriceField.CLOSE)
 CONVENTIONS = (ZERO_CLOSE, ONE_OPEN, ONE_CLOSE)
 CONVENTION_IDS = ["0-close", "1-open", "1-close"]
+
+
+def test_the_conventions_are_those_the_native_backend_declares() -> None:
+    # Keeps the parametrization below from drifting from the backend's declaration (#100).
+    assert set(CONVENTIONS) == NativeBackend.fill_conventions
+
 
 # (open, close) per session S0..S4 as strings; None is a null field, a missing key a gap.
 type Paths = dict[str, Sequence[tuple[str | None, str | None] | None]]
