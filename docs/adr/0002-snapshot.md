@@ -37,6 +37,9 @@ Amended: 2026-11-19 ([#84](https://github.com/alphachain-trading/windtunnel/issu
 
 Amended: 2026-11-20 ([#68](https://github.com/alphachain-trading/windtunnel/issues/68)): `splits.ratio` is the number of new shares per old share: a 2-for-1 split has ratio 2, a 1-for-10 reverse split has ratio 0.1. Every importer maps its source to this meaning.
 
+Amended: 2026-11-21 ([#64](https://github.com/alphachain-trading/windtunnel/issues/64)): demos use the
+normal data root; the per-demo data root of #84 is removed.
+
 ## Context
 
 Every run is bound to a frozen market-data snapshot, and no live data enters a run or a
