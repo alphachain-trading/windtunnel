@@ -2,12 +2,15 @@
 
 Stage 1 subset (#53): partial provenance (git commit SHA and dirty flag, #63); no
 strict mode (#63); Run's preconditions on the snapshot are #54.
+
+An invalid run config yields no run: it fails before the run ID, with no run log and no
+run result. Failures during a run go to the run log (decision 1 on the implementation
+plan of #62, replacing the rationale of decision 2 on #57).
 """
 
 from __future__ import annotations
 
 import hashlib
-import importlib
 import json
 import logging
 import subprocess
@@ -26,11 +29,11 @@ from windtunnel.decision_pipeline import DecisionPipeline, PortfolioConstruction
 from windtunnel.engine import Engine
 from windtunnel.kernel import (
     ComponentConfig,
-    ParamValue,
     Provenance,
     ResultTables,
     RunConfig,
     RunResult,
+    StrategyEntry,
     canonical_run_config,
 )
 from windtunnel.order_management import InMemoryOrderManagement
@@ -39,6 +42,7 @@ from windtunnel.portfolio_accounting import InMemoryPortfolioAccounting
 from windtunnel.run.data_root import ResolvedDataRoot, resolve_data_root
 from windtunnel.run.errors import RunError
 from windtunnel.run.logs import run_logging
+from windtunnel.run.normalization import normalize_run_config, resolve_component
 from windtunnel.snapshot import read_snapshot
 from windtunnel.strategy_interface import Strategy
 
@@ -83,24 +87,13 @@ def _sha256_json(value: object) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def _load_component(import_path: str, params: Mapping[str, ParamValue]) -> object:
-    module_name, _, class_name = import_path.partition(":")
+def _construct(config: ComponentConfig | StrategyEntry) -> object:
+    # The run config is normalized and its classes checked, so only construction is left.
+    component_class = resolve_component(config.component, ())
     try:
-        component_class = getattr(importlib.import_module(module_name), class_name)
-    except (ImportError, AttributeError) as error:
-        raise RunError(f"cannot load component {import_path!r}: {error}") from error
-    if not isinstance(component_class, type):
-        raise RunError(f"component {import_path!r} is not a class")
-    try:
-        return component_class(params)
+        return component_class(config.params)
     except ValueError as error:
-        raise RunError(f"invalid parameters for {import_path!r}: {error}") from error
-
-
-def _require(component: object, import_path: str, *members: str) -> None:
-    missing = [m for m in members if not hasattr(component, m)]
-    if missing:
-        raise RunError(f"component {import_path!r} lacks {missing}")
+        raise RunError(f"cannot construct {config.component!r}: {error}") from error
 
 
 def _check_stage_1(config: RunConfig, backend: Engine) -> None:
@@ -116,21 +109,27 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
 
     The data root comes from `resolve_data_root(data_root)`: the argument, then
     `WINDTUNNEL_DATA`, then the platform default (ADR 0002, Data root); Run logs it and
-    its source at the start. Components are
-    loaded by import path and constructed as `Class(params)`. A run that fails leaves
-    no run result.
+    its source at the start. Run normalizes the run config first (`normalize_run_config`):
+    components are loaded by import path, their interface members checked on the class
+    and their parameters normalized; the run config ID is computed from the normalized
+    form, which the run result stores. Components are constructed as
+    `Class(normalized params)`. A run that fails leaves no run result.
 
     `log_file` (a run option, ADR 0004) writes the run log to
     `<data root>/logs/<run ID>-<started at>.log` from the moment the run ID is known; it
-    is kept when the run fails. Failures before the run ID is known (data root, an
-    unknown backend, provenance) produce no run log; every component, parameter and
-    fill-convention error is written to it. Logging never affects the run result.
+    is kept when the run fails. An invalid run config (an unknown backend, raised as
+    `RunError`; a component that cannot be loaded or lacks an interface member, or
+    invalid parameters, raised as `RunConfigError`) and failures of the data root or
+    provenance happen before the run ID and produce no run log. Failures during the run
+    are written to it, including an unsupported fill convention, which needs the
+    constructed backend. Logging never affects the run result.
     """
     resolved = resolve_data_root(data_root)
     backend_factory = _BACKENDS.get(config.backend)
     if backend_factory is None:
         raise RunError(f"unknown backend {config.backend!r}; Stage 1 has {sorted(_BACKENDS)}")
 
+    config = normalize_run_config(config)
     run_config_id = hashlib.sha256(canonical_run_config(config)).hexdigest()
     provenance = _provenance()
     run_id = _sha256_json(
@@ -174,22 +173,16 @@ def _execute(
 
     snapshot = read_snapshot(root.snapshot_store, config.snapshot_id)
     entry = config.strategies[0]
-    strategy = _load_component(entry.component, entry.params)
-    _require(strategy, entry.component, "price_basis", "min_history", "refit", "decide")
-    portfolio_construction = _load_component(*_spec(config.portfolio_construction))
-    _require(portfolio_construction, config.portfolio_construction.component, "size")
-    risk_manager = _load_component(*_spec(config.risk_manager))
-    _require(risk_manager, config.risk_manager.component, "review")
-    slippage = _load_component(*_spec(config.slippage))
-    _require(slippage, config.slippage.component, "fill_price")
+    strategy = _construct(entry)
+    portfolio_construction = _construct(config.portfolio_construction)
+    risk_manager = _construct(config.risk_manager)
+    slippage = _construct(config.slippage)
     backend = backend_factory(cast(Slippage, slippage))
     _check_stage_1(config, backend)
 
     order_management = InMemoryOrderManagement()
-    commission = _load_component(*_spec(config.commission))
-    _require(commission, config.commission.component, "commission_lines")
-    borrow = _load_component(*_spec(config.borrow))
-    _require(borrow, config.borrow.component, "borrow")
+    commission = _construct(config.commission)
+    borrow = _construct(config.borrow)
     accounting = InMemoryPortfolioAccounting(
         config.initial_capital.amount, cast(Commission, commission), cast(Borrow, borrow)
     )
@@ -221,7 +214,3 @@ def _execute(
     return CompletedRun(
         run_id=run_id, run_dir=run_dir, performance_metrics=performance_metrics(run_dir)
     )
-
-
-def _spec(config: ComponentConfig) -> tuple[str, Mapping[str, ParamValue]]:
-    return config.component, config.params

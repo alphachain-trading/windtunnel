@@ -1,0 +1,596 @@
+"""The run config file and the run config ID (#62; ADR 0004, Format and identity).
+
+Through the real entry points of `windtunnel.run`: `load_run_config` (structure),
+`run_config_id` (normalization and identity, without a run) and `run`. Each validation
+rule has one failing load. All values are invented.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from tests.synthetic_paths import constant
+from tests.synthetic_snapshots import build_snapshot
+from tests.test_walking_skeleton import LONG_AND_SHORT, SESSIONS, make_config
+from windtunnel.kernel import RunConfigError
+from windtunnel.persistence import read_run_result
+from windtunnel.run import load_run_config, run, run_config_id
+
+SNAPSHOT_ID = "ab" * 32
+PASS_THROUGH = '"windtunnel.components.risk_manager.pass_through:PassThrough"'
+
+# The same run config as `make_config(snapshot_id, LONG_AND_SHORT)` of the walking
+# skeleton, split so tests can replace the strategy entries as a whole.
+TOP = """\
+config_schema_version = 1
+snapshot_id = "{snapshot_id}"
+instruments = ["AAA", "BBB"]
+history_start = 2026-03-02
+period_start = 2026-03-03
+period_end = 2026-03-06
+fill_convention = { bar_offset = 1, price_field = "open" }
+backend = "native"
+initial_capital = { amount = "100000.00", currency = "USD" }
+"""
+
+STRATEGY = """
+[[strategies]]
+id = "scripted"
+component = "tests.components.scripted_strategy:ScriptedStrategy"
+refit_schedule = "never"
+
+[strategies.params]
+min_history = 1
+
+[[strategies.params.schedule]]
+session = 2026-03-03
+
+[[strategies.params.schedule.intents]]
+intent_id = "long"
+lifecycle = "open"
+legs = [{ instrument = "AAA", weight = 1.0 }]
+strength = 1.0
+strategy_reference = ""
+
+[[strategies.params.schedule.intents]]
+intent_id = "short"
+lifecycle = "open"
+legs = [{ instrument = "BBB", weight = -1.0 }]
+strength = 1.0
+strategy_reference = ""
+"""
+
+COMPONENTS = """
+[portfolio_construction]
+component = "windtunnel.components.portfolio_construction.equal_size:EqualSize"
+params = { gross_notional = "1000" }
+
+[risk_manager]
+component = "windtunnel.components.risk_manager.pass_through:PassThrough"
+params = {}
+
+[commission]
+component = "windtunnel.components.commission.ibkr_fixed:IbkrFixed"
+params = { per_share = "0", min_per_order = "0", max_pct_of_trade_value = "0", \
+sec_fee_rate_on_sale_value = "0", taf_rate_per_share_sold = "0", taf_max_per_trade = "0", \
+cat_rate_per_share = "0" }
+
+[borrow]
+component = "windtunnel.components.borrow.flat_borrow:FlatBorrow"
+params = { borrow_rate_annual = "0", day_count = "ACT/360" }
+
+[slippage]
+component = "windtunnel.components.slippage.fixed_bps:FixedBpsSlippage"
+params = { bps = "0" }
+"""
+
+BASE = TOP + STRATEGY + COMPONENTS
+
+# The same run config with every key order reversed, the instruments reordered and the
+# integral weights and strengths written as TOML integers.
+REORDERED = """\
+initial_capital = { currency = "USD", amount = "100000.00" }
+backend = "native"
+fill_convention = { price_field = "open", bar_offset = 1 }
+period_end = 2026-03-06
+period_start = 2026-03-03
+history_start = 2026-03-02
+instruments = ["BBB", "AAA"]
+snapshot_id = "{snapshot_id}"
+config_schema_version = 1
+
+[slippage]
+params = { bps = "0" }
+component = "windtunnel.components.slippage.fixed_bps:FixedBpsSlippage"
+
+[borrow]
+params = { day_count = "ACT/360", borrow_rate_annual = "0" }
+component = "windtunnel.components.borrow.flat_borrow:FlatBorrow"
+
+[commission]
+params = { cat_rate_per_share = "0", taf_max_per_trade = "0", taf_rate_per_share_sold = "0", \
+sec_fee_rate_on_sale_value = "0", max_pct_of_trade_value = "0", min_per_order = "0", \
+per_share = "0" }
+component = "windtunnel.components.commission.ibkr_fixed:IbkrFixed"
+
+[risk_manager]
+params = {}
+component = "windtunnel.components.risk_manager.pass_through:PassThrough"
+
+[portfolio_construction]
+params = { gross_notional = "1000" }
+component = "windtunnel.components.portfolio_construction.equal_size:EqualSize"
+
+[[strategies]]
+refit_schedule = "never"
+component = "tests.components.scripted_strategy:ScriptedStrategy"
+id = "scripted"
+
+[[strategies.params.schedule]]
+session = 2026-03-03
+
+[[strategies.params.schedule.intents]]
+strategy_reference = ""
+strength = 1
+legs = [{ weight = 1, instrument = "AAA" }]
+lifecycle = "open"
+intent_id = "long"
+
+[[strategies.params.schedule.intents]]
+strategy_reference = ""
+strength = 1
+legs = [{ weight = -1, instrument = "BBB" }]
+lifecycle = "open"
+intent_id = "short"
+
+[strategies.params]
+min_history = 1
+"""
+
+
+def write(tmp_path: Path, text: str, snapshot_id: str = SNAPSHOT_ID) -> Path:
+    path = tmp_path / "run_config.toml"
+    path.write_text(text.replace("{snapshot_id}", snapshot_id), encoding="utf-8")
+    return path
+
+
+def replaced(text: str, old: str, new: str) -> str:
+    assert text.count(old) == 1, f"{old!r} must occur once"
+    return text.replace(old, new)
+
+
+def id_of(tmp_path: Path, text: str) -> str:
+    return run_config_id(load_run_config(write(tmp_path, text)))
+
+
+def test_the_base_file_and_its_reordered_spelling_load(tmp_path: Path) -> None:
+    # Guards the templates: every failing case below differs from a valid file in one place.
+    assert load_run_config(write(tmp_path, BASE)).strategies[0].id == "scripted"
+    assert load_run_config(write(tmp_path, REORDERED)).strategies[0].id == "scripted"
+
+
+class TestLoadFailures:
+    """One failing load per structural rule; `load_run_config` checks structure only."""
+
+    @pytest.mark.parametrize(
+        ("old", "new", "message"),
+        [
+            # The file
+            ('backend = "native"', "backend = native", "invalid TOML"),
+            # config_schema_version, checked first
+            (
+                "config_schema_version = 1",
+                "config_schema_version = 2",
+                "unknown config_schema_version 2",
+            ),
+            ("config_schema_version = 1\n", "", "missing key config_schema_version"),
+            (
+                "config_schema_version = 1",
+                'config_schema_version = "1"',
+                "unknown config_schema_version '1'",
+            ),
+            (
+                "config_schema_version = 1",
+                "config_schema_version = true",
+                "unknown config_schema_version True",
+            ),
+            # Unknown and missing keys at the top level
+            (
+                'backend = "native"',
+                'backend = "native"\nseed = 1',
+                r"unknown keys in the run config: \['seed'\]",
+            ),
+            ('backend = "native"\n', "", r"missing keys in the run config: \['backend'\]"),
+            # snapshot_id
+            (
+                'snapshot_id = "{snapshot_id}"',
+                'snapshot_id = "abc"',
+                "snapshot_id must be 64 lowercase hex",
+            ),
+            ('snapshot_id = "{snapshot_id}"', "snapshot_id = 1", "snapshot_id must be a string"),
+            # instruments
+            ('instruments = ["AAA", "BBB"]', "instruments = []", "instruments must not be empty"),
+            ('instruments = ["AAA", "BBB"]', 'instruments = "AAA"', "instruments must be an array"),
+            (
+                'instruments = ["AAA", "BBB"]',
+                'instruments = ["AAA", 1]',
+                r"instruments\[1\] must be a string",
+            ),
+            ('instruments = ["AAA", "BBB"]', 'instruments = ["AAA", ""]', "non-empty"),
+            (
+                'instruments = ["AAA", "BBB"]',
+                'instruments = ["AAA", "BBB", "AAA"]',
+                "duplicate instruments",
+            ),
+            # Sessions: TOML local dates only
+            (
+                "history_start = 2026-03-02",
+                'history_start = "2026-03-02"',
+                "history_start must be a TOML local date",
+            ),
+            (
+                "history_start = 2026-03-02",
+                "history_start = 2026-03-02T00:00:00",
+                "history_start must be a TOML local date",
+            ),
+            (
+                "period_end = 2026-03-06",
+                "period_end = 2026-03-06T00:00:00Z",
+                "period_end must be a TOML local date",
+            ),
+            (
+                "period_start = 2026-03-03",
+                "period_start = 09:30:00",
+                "period_start must be a TOML local date",
+            ),
+            (
+                "history_start = 2026-03-02",
+                "history_start = 2026-03-04",
+                "history_start <= period_start",
+            ),
+            # fill_convention
+            (
+                'price_field = "open" }',
+                'price_field = "open", slot = 1 }',
+                r"unknown keys in fill_convention: \['slot'\]",
+            ),
+            (
+                'bar_offset = 1, price_field = "open"',
+                "bar_offset = 1",
+                r"missing keys in fill_convention: \['price_field'\]",
+            ),
+            (
+                'bar_offset = 1, price_field = "open"',
+                'bar_offset = "1", price_field = "open"',
+                "bar_offset must be an integer",
+            ),
+            (
+                'bar_offset = 1, price_field = "open"',
+                'bar_offset = 0, price_field = "open"',
+                "before the decision",
+            ),
+            (
+                'bar_offset = 1, price_field = "open"',
+                'bar_offset = 1, price_field = "high"',
+                "unknown price field",
+            ),
+            (
+                'fill_convention = { bar_offset = 1, price_field = "open" }',
+                'fill_convention = "1/open"',
+                "fill_convention must be a table",
+            ),
+            # backend
+            ('backend = "native"', "backend = 1", "backend must be a string"),
+            # initial_capital: the amount only as a string, exact at scale 2, USD only
+            (
+                'amount = "100000.00"',
+                "amount = 100000.0",
+                "initial_capital.amount must be a string",
+            ),
+            ('amount = "100000.00"', "amount = 100000", "initial_capital.amount must be a string"),
+            ('amount = "100000.00"', 'amount = "abc"', "not a decimal number"),
+            ('amount = "100000.00"', 'amount = "NaN"', "finite"),
+            ('amount = "100000.00"', 'amount = "100000.001"', "more than 2 decimal places"),
+            ('currency = "USD"', 'currency = "EUR"', "currency must be 'USD'"),
+            (
+                'currency = "USD" }',
+                'currency = "USD", note = "x" }',
+                r"unknown keys in initial_capital: \['note'\]",
+            ),
+        ],
+    )
+    def test_top_level(self, tmp_path: Path, old: str, new: str, message: str) -> None:
+        with pytest.raises(RunConfigError, match=message):
+            load_run_config(write(tmp_path, replaced(BASE, old, new)))
+
+    @pytest.mark.parametrize(
+        ("text", "message"),
+        [
+            pytest.param(TOP + "strategies = []\n" + COMPONENTS, "exactly one strategy", id="none"),
+            pytest.param(
+                TOP + STRATEGY + STRATEGY.replace('id = "scripted"', 'id = "other"') + COMPONENTS,
+                "exactly one strategy",
+                id="two",
+            ),
+            pytest.param(
+                TOP + 'strategies = "scripted"\n' + COMPONENTS,
+                "strategies must be an array",
+                id="not-an-array",
+            ),
+        ],
+    )
+    def test_strategy_count(self, tmp_path: Path, text: str, message: str) -> None:
+        with pytest.raises(RunConfigError, match=message):
+            load_run_config(write(tmp_path, text))
+
+    @pytest.mark.parametrize(
+        ("old", "new", "message"),
+        [
+            ('id = "scripted"\n', "", r"missing keys in strategies\[0\]: \['id'\]"),
+            (
+                'refit_schedule = "never"\n',
+                "",
+                r"missing keys in strategies\[0\]: \['refit_schedule'\]",
+            ),
+            (
+                'refit_schedule = "never"',
+                'refit_schedule = "never"\nseed = 1',
+                r"unknown keys in strategies\[0\]: \['seed'\]",
+            ),
+            (
+                'id = "scripted"',
+                'id = "Fast"',
+                r"strategy id must match \[a-z\]\[a-z0-9_\]\*, got 'Fast'",
+            ),
+            ('id = "scripted"', 'id = "1x"', r"strategy id must match .*'1x'"),
+            ('id = "scripted"', 'id = "a-b"', r"strategy id must match .*'a-b'"),
+            ('id = "scripted"', 'id = ""', r"strategy id must match .*''"),
+            ('id = "scripted"', "id = 1", r"strategies\[0\].id must be a string"),
+            (
+                'refit_schedule = "never"',
+                'refit_schedule = "weekly"',
+                "unknown refit_schedule 'weekly'",
+            ),
+        ],
+    )
+    def test_strategy_entry(self, tmp_path: Path, old: str, new: str, message: str) -> None:
+        with pytest.raises(RunConfigError, match=message):
+            load_run_config(write(tmp_path, replaced(BASE, old, new)))
+
+    @pytest.mark.parametrize(
+        ("old", "new", "message"),
+        [
+            (
+                '"windtunnel.components.risk_manager.pass_through:PassThrough"',
+                '"windtunnel.components.risk_manager.pass_through.PassThrough"',
+                "must be an import path 'module:Class'",
+            ),
+            (
+                f"component = {PASS_THROUGH}\nparams = {{}}",
+                f"component = {PASS_THROUGH}",
+                r"missing keys in risk_manager: \['params'\]",
+            ),
+            (
+                "[risk_manager]\n",
+                "[risk_manager]\nseed = 1\n",
+                r"unknown keys in risk_manager: \['seed'\]",
+            ),
+            (
+                f"[risk_manager]\ncomponent = {PASS_THROUGH}",
+                "[risk_manager]\ncomponent = 1",
+                "risk_manager.component must be a string",
+            ),
+            ("params = {}", "params = []", "risk_manager.params must be a table"),
+            ("[strategies.params]", "[strategies.params]\nx = nan", "must be finite"),
+            # A TOML time and a TOML datetime are not parameter values (decision 4 on #62).
+            (
+                "params = {}",
+                "params = { at = 09:30:00 }",
+                r"parameter params.at has an unsupported type",
+            ),
+            (
+                "params = {}",
+                "params = { at = 2026-03-02T09:30:00 }",
+                r"parameter params.at has an unsupported type",
+            ),
+            (
+                "params = {}",
+                "params = { at = 2026-03-02T09:30:00Z }",
+                r"parameter params.at has an unsupported type",
+            ),
+        ],
+    )
+    def test_component(self, tmp_path: Path, old: str, new: str, message: str) -> None:
+        with pytest.raises(RunConfigError, match=message):
+            load_run_config(write(tmp_path, replaced(BASE, old, new)))
+
+    def test_the_error_names_the_file(self, tmp_path: Path) -> None:
+        path = write(tmp_path, replaced(BASE, 'backend = "native"\n', ""))
+        with pytest.raises(RunConfigError, match=f"^{path}: "):
+            load_run_config(path)
+
+
+class TestNormalizationFailures:
+    """Rules of the components themselves, applied by Run before the run config ID."""
+
+    @pytest.mark.parametrize(
+        ("old", "new", "message"),
+        [
+            (
+                '"windtunnel.components.slippage.fixed_bps:FixedBpsSlippage"',
+                '"windtunnel.components.slippage.nowhere:FixedBpsSlippage"',
+                "cannot load component .*nowhere:FixedBpsSlippage",
+            ),
+            (
+                '"windtunnel.components.slippage.fixed_bps:FixedBpsSlippage"',
+                '"windtunnel.components.slippage.fixed_bps:Missing"',
+                "cannot load component .*fixed_bps:Missing",
+            ),
+            (
+                '"windtunnel.components.slippage.fixed_bps:FixedBpsSlippage"',
+                '"windtunnel.components.slippage.fixed_bps:ROUND_HALF_EVEN"',
+                "is not a class",
+            ),
+            (
+                '"windtunnel.components.slippage.fixed_bps:FixedBpsSlippage"',
+                '"fractions:Fraction"',
+                r"'fractions:Fraction' lacks \['normalize_params', 'fill_price'\]",
+            ),
+            (
+                '"windtunnel.components.slippage.fixed_bps:FixedBpsSlippage"',
+                '"tests.components.one_share:OneShare"',
+                r"OneShare' lacks \['fill_price'\]",
+            ),
+            (
+                '"tests.components.scripted_strategy:ScriptedStrategy"',
+                '"tests.components.misbehaving_strategy:WithoutRefit"',
+                r"WithoutRefit' lacks \['refit'\]",
+            ),
+            # Decimal parameters only as strings (decision 4 on #62)
+            (
+                'bps = "0"',
+                "bps = 2.0",
+                "invalid parameters for .*FixedBpsSlippage.*must be a Decimal written as a str",
+            ),
+            (
+                'bps = "0"',
+                "bps = 2",
+                "invalid parameters for .*FixedBpsSlippage.*must be a Decimal written as a str",
+            ),
+            (
+                'gross_notional = "1000"',
+                "gross_notional = 1000",
+                "invalid parameters for .*EqualSize",
+            ),
+            ('bps = "0"', 'bps = "two"', "bps is not a decimal number"),
+            ('bps = "0"', 'bps = "0", extra = "1"', r"takes exactly 'bps', got \['bps', 'extra'\]"),
+            ('params = { bps = "0" }', "params = {}", r"takes exactly 'bps', got \[\]"),
+            ('day_count = "ACT/360"', 'day_count = "30/360"', "day_count must be one of"),
+            (
+                "min_history = 1",
+                "min_history = 1\nexpected_refit_sessions = []",
+                "ScriptedStrategy takes exactly",
+            ),
+        ],
+    )
+    def test_fails_before_the_id(self, tmp_path: Path, old: str, new: str, message: str) -> None:
+        config = load_run_config(write(tmp_path, replaced(BASE, old, new)))
+        with pytest.raises(RunConfigError, match=message):
+            run_config_id(config)
+
+
+class TestTwoSpellingsOneId:
+    def test_a_toml_file_and_a_python_config_have_one_id(self, tmp_path: Path) -> None:
+        assert id_of(tmp_path, BASE) == run_config_id(make_config(SNAPSHOT_ID, LONG_AND_SHORT))
+
+    def test_reordered_keys_and_instruments_and_integral_floats(self, tmp_path: Path) -> None:
+        assert id_of(tmp_path, REORDERED) == id_of(tmp_path, BASE)
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            ('amount = "100000.00"', 'amount = "1E+5"'),
+            ('amount = "100000.00"', 'amount = "100000"'),
+            ('gross_notional = "1000"', 'gross_notional = "1E+3"'),
+            ('gross_notional = "1000"', 'gross_notional = "1000.000"'),
+            ('bps = "0"', 'bps = "-0"'),
+            ('bps = "0"', 'bps = "0E+7"'),
+            ('bps = "0"', 'bps = "0.00"'),
+            ('instruments = ["AAA", "BBB"]', 'instruments = ["BBB", "AAA"]'),
+        ],
+    )
+    def test_decimal_and_order_spellings(self, tmp_path: Path, old: str, new: str) -> None:
+        assert id_of(tmp_path, replaced(BASE, old, new)) == id_of(tmp_path, BASE)
+
+    def test_one_million(self, tmp_path: Path) -> None:
+        # The acceptance criterion's example: "1E+6" and "1000000" give the same ID.
+        a = replaced(BASE, 'amount = "100000.00"', 'amount = "1E+6"')
+        b = replaced(BASE, 'amount = "100000.00"', 'amount = "1000000"')
+        assert id_of(tmp_path, a) == id_of(tmp_path, b)
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            ('bps = "0"', 'bps = "2"'),
+            ('amount = "100000.00"', 'amount = "100000.01"'),
+            ('id = "scripted"', 'id = "scripted_b"'),
+            ('refit_schedule = "never"', 'refit_schedule = "every_session"'),
+            ("weight = 1.0", "weight = 0.5"),
+        ],
+    )
+    def test_a_real_change_changes_the_id(self, tmp_path: Path, old: str, new: str) -> None:
+        assert id_of(tmp_path, replaced(BASE, old, new)) != id_of(tmp_path, BASE)
+
+
+class TestExactNormalization:
+    """Normalization never rounds (decision 3 on #62): beyond 28 significant digits too."""
+
+    def test_amounts_that_differ_beyond_28_digits_have_different_ids(self, tmp_path: Path) -> None:
+        a = replaced(BASE, 'amount = "100000.00"', 'amount = "1234567890123456789012345678.91"')
+        b = replaced(BASE, 'amount = "100000.00"', 'amount = "1234567890123456789012345678.92"')
+        assert id_of(tmp_path, a) != id_of(tmp_path, b)
+
+    def test_trailing_zeros_beyond_28_digits_are_stripped(self, tmp_path: Path) -> None:
+        a = replaced(BASE, 'amount = "100000.00"', 'amount = "1234567890123456789012345678.90"')
+        b = replaced(BASE, 'amount = "100000.00"', 'amount = "1234567890123456789012345678.9"')
+        assert id_of(tmp_path, a) == id_of(tmp_path, b)
+
+    def test_a_parameter_beyond_28_digits_keeps_every_digit(self, tmp_path: Path) -> None:
+        a = replaced(BASE, '"1000"', '"12345678901234567890123456789"')
+        b = replaced(BASE, '"1000"', '"12345678901234567890123456788"')
+        assert id_of(tmp_path, a) != id_of(tmp_path, b)
+
+
+class TestRunFromToml:
+    @pytest.fixture
+    def data_root(self, tmp_path: Path) -> Path:
+        return tmp_path / "data"
+
+    @pytest.fixture
+    def snapshot_id(self, data_root: Path) -> str:
+        bars = constant("AAA", SESSIONS, 10.0) + constant("BBB", SESSIONS, 20.0)
+        return build_snapshot(data_root / "snapshots", SESSIONS, bars)
+
+    def test_a_run_from_a_toml_file_stores_the_normalized_canonical_form(
+        self, tmp_path: Path, data_root: Path, snapshot_id: str
+    ) -> None:
+        text = replaced(BASE, 'gross_notional = "1000"', 'gross_notional = "1000.00"')
+        config = load_run_config(write(tmp_path, text, snapshot_id))
+
+        completed = run(config, data_root=data_root)
+
+        stored = read_run_result(completed.run_dir)
+        raw = (completed.run_dir / "run_config.json").read_bytes()
+        assert stored.run_config_id == run_config_id(config)
+        assert stored.run_config_id == run_config_id(make_config(snapshot_id, LONG_AND_SHORT))
+        decoded = json.loads(raw)
+        assert decoded["portfolio_construction"]["params"] == {"gross_notional": "1E+3"}
+        assert decoded["strategies"][0]["strategy"]["params"]["min_history"] == 1
+        assert len(stored.tables.fills) == 2
+
+    def test_the_canonical_form_is_compositional(
+        self, tmp_path: Path, data_root: Path, snapshot_id: str
+    ) -> None:
+        # Each unit's canonical bytes appear unchanged in the whole; the strategy ID sits
+        # beside the strategy's configuration, so changing it leaves that unit unchanged.
+        forms = []
+        for strategy_id in ("scripted", "scripted_b"):
+            text = replaced(BASE, 'id = "scripted"', f'id = "{strategy_id}"')
+            config = load_run_config(write(tmp_path, text, snapshot_id))
+            forms.append(
+                (run(config, data_root=data_root).run_dir / "run_config.json").read_bytes()
+            )
+
+        def unit(value: object) -> bytes:
+            return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+        first, second = (json.loads(raw) for raw in forms)
+        for name in ("portfolio_construction", "risk_manager", "commission", "borrow", "slippage"):
+            assert unit(first[name]) in forms[0]
+        assert unit(first["strategies"][0]["strategy"]) in forms[0]
+        assert first["strategies"][0]["strategy"] == second["strategies"][0]["strategy"]
+        assert first["strategies"][0]["id"] != second["strategies"][0]["id"]
+        assert forms[0] != forms[1]

@@ -26,12 +26,15 @@ def _decimal_params(params: Mapping[str, ParamValue]) -> dict[str, Decimal]:
     values: dict[str, Decimal] = {}
     for name in _PARAMS:
         raw = params[name]
-        if not isinstance(raw, str):
+        if isinstance(raw, Decimal):
+            value = raw
+        elif isinstance(raw, str):
+            try:
+                value = Decimal(raw)
+            except InvalidOperation:
+                raise ValueError(f"{name} is not a decimal number: {raw!r}") from None
+        else:
             raise ValueError(f"{name} must be a Decimal written as a str, got {raw!r}")
-        try:
-            value = Decimal(raw)
-        except InvalidOperation:
-            raise ValueError(f"{name} is not a decimal number: {raw!r}") from None
         if not value.is_finite() or value < 0:
             raise ValueError(f"{name} must be finite and >= 0, got {raw!r}")
         values[name] = value
@@ -59,8 +62,12 @@ class IbkrFixed:
     so the cap wins over the minimum; SEC fee `sec_fee_rate_on_sale_value * v` and FINRA
     TAF `min(taf_rate_per_share_sold * |q|, taf_max_per_trade)` on sells only; CAT fee
     `cat_rate_per_share * |q|` on buys and sells. Each line is rounded to the cent with
-    ROUND_HALF_EVEN. Every parameter is a required `Decimal` string >= 0.
+    ROUND_HALF_EVEN. Every parameter is a required `Decimal` (a str in TOML) >= 0.
     """
+
+    @classmethod
+    def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
+        return _decimal_params(params)
 
     def __init__(self, params: Mapping[str, ParamValue]) -> None:
         values = _decimal_params(params)

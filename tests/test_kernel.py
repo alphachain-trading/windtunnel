@@ -97,9 +97,17 @@ class TestCanonicalForm:
         assert decoded["history_start"] == "2026-03-02"
         assert decoded["fill_convention"] == {"bar_offset": 1, "price_field": "open"}
         assert decoded["initial_capital"] == {"amount": "1E+6", "currency": "USD"}
-        assert decoded["strategies"][0]["params"] == {
-            "schedule": [{"session": "2026-03-03", "weight": 0.5}]
-        }
+        # The strategy's configuration is a unit of its own, with the ID beside it.
+        assert decoded["strategies"] == [
+            {
+                "id": "scripted",
+                "strategy": {
+                    "component": "tests.components.scripted:ScriptedStrategy",
+                    "params": {"schedule": [{"session": "2026-03-03", "weight": 0.5}]},
+                    "refit_schedule": "never",
+                },
+            }
+        ]
         assert decoded["config_schema_version"] == 1
         assert decoded["borrow"] == {
             "component": "windtunnel.components.borrow.flat_borrow:FlatBorrow",
@@ -117,6 +125,20 @@ class TestCanonicalForm:
             hashlib.sha256(canonical_run_config(a)).digest()
             == hashlib.sha256(canonical_run_config(b)).digest()
         )
+
+    @pytest.mark.parametrize(
+        ("a", "b"),
+        [("1E+6", "1000000"), ("1.00", "1"), ("-0", "0"), ("0.000", "0E+3")],
+    )
+    def test_decimal_params_are_encoded_exactly_and_without_trailing_zeros(
+        self, a: str, b: str
+    ) -> None:
+        def form(value: str) -> bytes:
+            return canonical_run_config(
+                make_config(slippage=ComponentConfig("a.b:C", {"bps": Decimal(value)}))
+            )
+
+        assert form(a) == form(b)
 
     def test_a_result_affecting_change_changes_the_form(self) -> None:
         a = make_config()
@@ -168,6 +190,17 @@ class TestRunConfigValidation:
         with pytest.raises(RunConfigError, match=message):
             InitialCapital(amount, currency)
 
+    @pytest.mark.parametrize("strategy_id", ["", "Fast", "1x", "a-b", "_a", "a b", "ä"])
+    def test_strategy_id_format(self, strategy_id: str) -> None:
+        with pytest.raises(RunConfigError, match=r"\[a-z\]\[a-z0-9_\]\*"):
+            StrategyEntry(strategy_id, "a.b:C", RefitSchedule.NEVER, {})
+
+    def test_initial_capital_beyond_28_digits_is_checked_exactly(self) -> None:
+        # The default context (precision 28) cannot quantize these; the check is exact.
+        assert InitialCapital(Decimal("1234567890123456789012345678.90"), "USD")
+        with pytest.raises(RunConfigError, match="more than 2 decimal places"):
+            InitialCapital(Decimal("1234567890123456789012345678.901"), "USD")
+
     def test_unknown_refit_schedule(self) -> None:
         with pytest.raises(RunConfigError, match="refit_schedule"):
             StrategyEntry("s", "a.b:C", "weekly", {})  # type: ignore[arg-type]  # invalid on purpose
@@ -183,6 +216,8 @@ class TestRunConfigValidation:
             config.params["new"] = 1  # type: ignore[index]  # immutability under test
         with pytest.raises(RunConfigError, match="finite"):
             ComponentConfig("a.b:C", {"x": float("nan")})
+        with pytest.raises(RunConfigError, match="finite"):
+            ComponentConfig("a.b:C", {"x": Decimal("Infinity")})
 
 
 class TestFillConvention:

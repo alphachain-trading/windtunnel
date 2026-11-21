@@ -270,3 +270,31 @@ class TestFixedBpsSlippage:
     def test_invalid_parameters_are_rejected(self, params: Any, message: str) -> None:
         with pytest.raises(ValueError, match=message):
             FixedBpsSlippage(params)
+
+
+@pytest.mark.parametrize(
+    ("component", "params", "expected"),
+    [
+        (
+            IbkrFixed,
+            IBKR_PARAMS | {"per_share": Decimal("0.0050")},
+            {k: Decimal(v) for k, v in IBKR_PARAMS.items()},
+        ),
+        (
+            FlatBorrow,
+            {"borrow_rate_annual": "0.0030", "day_count": "ACT/365"},
+            {"borrow_rate_annual": Decimal("0.003"), "day_count": "ACT/365"},
+        ),
+        (FixedBpsSlippage, {"bps": "2.0"}, {"bps": Decimal(2)}),
+    ],
+    ids=["ibkr-fixed", "flat-borrow", "fixed-bps"],
+)
+def test_normalize_params_yields_decimals_and_is_idempotent(
+    component: Any, params: Any, expected: Any
+) -> None:
+    # Decision 2 on #62: on the class, no instance; a Decimal parameter is accepted as a
+    # str or a Decimal and normalized to a Decimal; normalizing twice changes nothing.
+    normalized = component.normalize_params(params)
+    assert normalized == expected
+    assert all(isinstance(v, Decimal) for k, v in normalized.items() if k != "day_count")
+    assert component.normalize_params(normalized) == normalized

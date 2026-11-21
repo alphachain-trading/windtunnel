@@ -12,9 +12,14 @@ from windtunnel.strategy_interface import DataView, IntentKey, Passed, Scaled, V
 class PassThrough:
     """Passes every intent. It has no parameters."""
 
-    def __init__(self, params: Mapping[str, ParamValue]) -> None:
+    @classmethod
+    def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
         if params:
             raise ValueError(f"PassThrough takes no parameters, got {sorted(params)}")
+        return {}
+
+    def __init__(self, params: Mapping[str, ParamValue]) -> None:
+        self.normalize_params(params)
 
     def review(
         self,

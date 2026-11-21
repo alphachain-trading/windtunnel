@@ -16,9 +16,14 @@ from windtunnel.strategy_interface import DataView, Intent, IntentKey, RejectedU
 class OneShare:
     """Sizes every leg to one share in the direction of its weight; no parameters."""
 
-    def __init__(self, params: Mapping[str, ParamValue]) -> None:
+    @classmethod
+    def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
         if params:
             raise ValueError(f"OneShare takes no parameters, got {sorted(params)}")
+        return {}
+
+    def __init__(self, params: Mapping[str, ParamValue]) -> None:
+        self.normalize_params(params)
 
     def size(
         self,

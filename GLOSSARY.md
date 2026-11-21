@@ -401,7 +401,9 @@ _Avoid_: plugin, module
 **Strategy ID**:
 The name the run config gives one strategy: chosen by the user, readable and unique
 within the run. It keys intents and the audit trail and stays the same when the
-strategy's parameters change.
+strategy's parameters change. It names the strategy's role in a run, not its
+configuration: the identity of a strategy's configuration derives from its component,
+normalized parameters and refit schedule, excluding the ID.
 
 **Period**:
 The sessions from the period start to the period end, both included, on which a run

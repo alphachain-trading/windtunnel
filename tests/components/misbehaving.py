@@ -49,6 +49,10 @@ class MisbehavingPortfolioConstruction:
 
     FAULTS: Final = frozenset({"wrong_keys", "missing_leg", "extra_leg", "rejected_unsizable"})
 
+    @classmethod
+    def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
+        return {"fault": _fault(params, cls.FAULTS, cls.__name__)}
+
     def __init__(self, params: Mapping[str, ParamValue]) -> None:
         self._fault = _fault(params, self.FAULTS, type(self).__name__)
 
@@ -86,6 +90,10 @@ class MisbehavingRiskManager:
     """
 
     FAULTS: Final = frozenset({"wrong_keys", "scaled", "vetoed"})
+
+    @classmethod
+    def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
+        return {"fault": _fault(params, cls.FAULTS, cls.__name__)}
 
     def __init__(self, params: Mapping[str, ParamValue]) -> None:
         self._fault = _fault(params, self.FAULTS, type(self).__name__)

@@ -2,7 +2,7 @@
 
 The snapshot's calendar runs from Monday 2026-03-02 to Tuesday 2026-03-24, weekdays;
 the run's period is Monday 2026-03-09 to Friday 2026-03-13, with history from 03-02.
-The Scripted strategy checks the refit sessions it expects. All values are invented.
+`RefitCheckingStrategy` checks the refit sessions it expects. All values are invented.
 """
 
 from __future__ import annotations
@@ -31,10 +31,11 @@ from windtunnel.kernel import (
     PriceField,
     RefitSchedule,
     RunConfig,
+    RunConfigError,
     Session,
     StrategyEntry,
 )
-from windtunnel.run import RunError, run
+from windtunnel.run import run
 from windtunnel.strategy_interface import BarField, DataView
 
 AAA = Instrument("AAA")
@@ -43,7 +44,7 @@ CALENDAR = tuple(
     Session(d) for d in (FIRST + timedelta(days=n) for n in range(23)) if d.weekday() < 5
 )
 HISTORY_START, PERIOD_START, PERIOD_END = (Session(date(2026, 3, d)) for d in (2, 9, 13))
-SCRIPTED = "tests.components.scripted_strategy:ScriptedStrategy"
+REFIT_CHECKING = "tests.components.scripted_strategy:RefitCheckingStrategy"
 MISBEHAVING = "tests.components.misbehaving_strategy"
 
 
@@ -60,7 +61,7 @@ def snapshot_id(data_root: Path) -> str:
 def make_config(
     snapshot_id: str,
     schedule: RefitSchedule,
-    component: str = SCRIPTED,
+    component: str = REFIT_CHECKING,
     params: dict[str, Any] | None = None,
 ) -> RunConfig:
     return RunConfig(
@@ -78,7 +79,7 @@ def make_config(
                 id="s",
                 component=component,
                 refit_schedule=schedule,
-                params={"min_history": 1, "schedule": ()} if params is None else params,
+                params=scripted(()) if params is None else params,
             ),
         ),
         portfolio_construction=ComponentConfig(
@@ -95,9 +96,12 @@ def make_config(
 
 
 def test_a_strategy_without_refit_fails_even_under_never(data_root: Path, snapshot_id: str) -> None:
+    # An invalid run config: checked on the class, before the run ID (decision 1 on the
+    # implementation plan of #62).
     config = make_config(snapshot_id, RefitSchedule.NEVER, f"{MISBEHAVING}:WithoutRefit", {})
-    with pytest.raises(RunError, match=r"lacks \['refit'\]"):
-        run(config, data_root=data_root, log_file=False)
+    with pytest.raises(RunConfigError, match=r"lacks \['refit'\]"):
+        run(config, data_root=data_root)
+    assert not (data_root / "logs").exists() or not any((data_root / "logs").iterdir())
     assert not (data_root / "runs").exists() or not any((data_root / "runs").iterdir())
 
 
