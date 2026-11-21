@@ -114,6 +114,7 @@ def test_round_trip(tmp_path: Path) -> None:
     assert run_dir == tmp_path / "runs" / RUN_ID
     assert sorted(p.name for p in run_dir.iterdir()) == [
         "manifest.json",
+        "provenance.json",
         "run_config.json",
         "tables",
     ]
@@ -122,12 +123,57 @@ def test_round_trip(tmp_path: Path) -> None:
         "run_id": RUN_ID,
         "run_config_id": "b" * 64,
         "snapshot_id": "a" * 64,
+        "reproducible": True,
+    }
+    assert json.loads((run_dir / "provenance.json").read_bytes()) == {
+        "code_identity": "c" * 64,
+        "local_modules": [
+            {
+                "module": "strategies.pairs",
+                "sha256": "e" * 64,
+                "commit": "d" * 40,
+                "path": "strategies/pairs.py",
+            }
+        ],
+        "environment": {
+            "distributions": [
+                {
+                    "name": "numpy",
+                    "version": "2.4.1",
+                    "source": {
+                        "kind": "index",
+                        "url": None,
+                        "vcs": None,
+                        "commit": None,
+                        "hash": None,
+                    },
+                }
+            ],
+            "python": {
+                "implementation": "CPython",
+                "version": "3.14.3",
+                "build": ["main", "Mar 15 2026 11:28:51"],
+                "compiler": "GCC",
+                "abiflags": "",
+            },
+            "platform": {
+                "os": "Linux",
+                "os_release": "",
+                "libc": "glibc 2.39",
+                "machine": "x86_64",
+                "cpu_model": "CPU",
+            },
+        },
+        "reproducible": True,
+        "not_reproducible": [],
     }
     assert (run_dir / "run_config.json").read_bytes() == canonical_run_config(CONFIG)
     stored = read_run_result(run_dir)
     assert stored.tables == TABLES
     assert stored.run_config["initial_capital"] == {"amount": "1E+3", "currency": "USD"}
     assert stored.snapshot_id == "a" * 64
+    assert stored.reproducible is True
+    assert stored.provenance["code_identity"] == "c" * 64
 
 
 @pytest.mark.parametrize(
