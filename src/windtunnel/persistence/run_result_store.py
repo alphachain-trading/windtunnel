@@ -1,9 +1,9 @@
 """Writing and reading run results (ADR 0006, Layout and writing).
 
-Stage 1 subset (#53): `manifest.json` (result schema version, run ID, run config ID,
-snapshot ID, `reproducible`), `run_config.json`, `provenance.json` (#63) and
-`tables/*.parquet`; the fingerprint, the repeat-run check and `run_metadata.json` are
-#64.
+`manifest.json` (result schema version, run ID, run config ID, snapshot ID,
+`reproducible`, the fingerprint and the per-table digests), `run_config.json`,
+`provenance.json` (#63), `run_metadata.json` and `tables/*.parquet` (Stage 1 subset of
+the result tables, #53). The fingerprint is `windtunnel.persistence.fingerprint`.
 
 Persistence never rounds: every `Decimal` is checked against its column's scale and
 precision before anything is written, and an off-scale value writes nothing.
@@ -12,6 +12,8 @@ precision before anything is written, and an off-scale value writes nothing.
 from __future__ import annotations
 
 import dataclasses
+import errno
+import functools
 import json
 import logging
 import os
@@ -39,16 +41,25 @@ from windtunnel.kernel import (
     OrderStatus,
     PriceField,
     ResultTables,
+    RunOutcome,
     RunResult,
     Session,
     canonical_run_config,
 )
+from windtunnel.persistence.errors import (
+    FingerprintMismatchError,
+    OffScaleDecimalError,
+    PersistenceError,
+)
+from windtunnel.persistence.fingerprint import fingerprint, table_digest
 
-RESULT_SCHEMA_VERSION: Final = 1
+RESULT_SCHEMA_VERSION: Final = 2
 MANIFEST_FILE: Final = "manifest.json"
 RUN_CONFIG_FILE: Final = "run_config.json"
 PROVENANCE_FILE: Final = "provenance.json"
+RUN_METADATA_FILE: Final = "run_metadata.json"
 TABLES_DIR: Final = "tables"
+MISMATCH_DIR: Final = ".mismatch"
 
 _logger = logging.getLogger(__name__)
 
@@ -61,7 +72,7 @@ def _schema(fields: list[tuple[str, pa.DataType]]) -> pa.Schema:
     return pa.schema(fields)
 
 
-# Result schema version 1, Stage 1 tables (ADR 0006, Result tables; amended precision).
+# Result schema version 2, Stage 1 tables (ADR 0006, Result tables; amended precision).
 SCHEMAS: Final = {
     "ledger_cash": _schema([("session", pa.date32()), ("cash", _CASH)]),
     "ledger_positions": _schema(
@@ -107,17 +118,48 @@ SCHEMAS: Final = {
     ),
 }
 
+# The key of each result table (ADR 0006, Result tables); the fingerprint sorts by it.
+KEYS: Final[dict[str, tuple[str, ...]]] = {
+    "ledger_cash": ("session",),
+    "ledger_positions": ("session", "instrument"),
+    "cost_lines": ("session", "instrument", "kind", "fill_id"),
+    "orders": ("order_id",),
+    "fills": ("fill_id",),
+}
 
-class PersistenceError(RuntimeError):
-    """A run result cannot be written or read; nothing is left under the base."""
+# The keys of `manifest.json`; the writer writes exactly these.
+MANIFEST_KEYS: Final = (
+    "result_schema_version",
+    "run_id",
+    "run_config_id",
+    "snapshot_id",
+    "reproducible",
+    "fingerprint",
+    "table_digests",
+)
+
+# The files of a run directory, relative to it, in writing order: the manifest last.
+RUN_DIR_FILES: Final = (
+    *(f"{TABLES_DIR}/{name}.parquet" for name in SCHEMAS),
+    RUN_CONFIG_FILE,
+    PROVENANCE_FILE,
+    RUN_METADATA_FILE,
+    MANIFEST_FILE,
+)
 
 
-class OffScaleDecimalError(PersistenceError):
-    """A `Decimal` is not exactly representable in its decimal column."""
+@dataclass(frozen=True, slots=True)
+class StoredRun:
+    """Where a written run result is and how it got there.
 
+    `outcome` is `new` (stored now) or `reproduced` (a run result with an equal
+    fingerprint already existed; the new one was discarded and `run_dir` is the existing
+    one).
+    """
 
-class RunResultExistsError(PersistenceError):
-    """`<base>/<run ID>/` already exists; the repeat-run check is #64."""
+    outcome: RunOutcome
+    run_dir: Path
+    fingerprint: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +169,7 @@ class StoredRunResult:
     `run_config` is the canonical run config exactly as stored in `run_config.json`;
     component parameters do not round-trip to a typed `RunConfig` (dates are ISO
     strings there), so it stays JSON. `provenance` is `provenance.json` as stored.
+    `fingerprint` is the one stored in the manifest, not recomputed.
     """
 
     result_schema_version: int
@@ -134,6 +177,7 @@ class StoredRunResult:
     run_config_id: str
     snapshot_id: str
     reproducible: bool
+    fingerprint: str
     run_config: Mapping[str, JsonValue]
     provenance: Mapping[str, JsonValue]
     tables: ResultTables
@@ -188,46 +232,114 @@ def _canonical_json(value: JsonValue) -> bytes:
     ).encode("utf-8")
 
 
-def write_run_result(base: Path, result: RunResult) -> Path:
-    """Write atomically to `<base>/<run ID>/` and return that directory.
+def _write_table(table: pa.Table, path: Path) -> None:
+    pq.write_table(table, path)
+
+
+def _bytes_writer(content: bytes) -> Callable[[Path], object]:
+    return lambda path: path.write_bytes(content)
+
+
+def stored_run_dir(base: Path, run_id: str) -> Path | None:
+    """The directory of the stored run result of `run_id` under `base`, if there is one."""
+    run_dir = base / run_id
+    return run_dir if run_dir.is_dir() else None
+
+
+def write_run_result(base: Path, result: RunResult) -> StoredRun:
+    """Write atomically to `<base>/<run ID>/` (ADR 0006, Layout and writing, Repeat runs).
 
     Writes to `<base>/.tmp-<run ID>-<pid>/`, the manifest last, then renames. An
-    off-scale `Decimal` is an error and nothing is written; an existing run directory
-    fails (`RunResultExistsError`).
+    off-scale `Decimal` or a duplicate key is an error and nothing is written. There is
+    no up-front check for an existing run result: a rename that fails because
+    `<run ID>/` exists, after a repeat run or as the loser of a race, leads to the
+    comparison with the fingerprint and per-table digests in the stored manifest. Equal:
+    the new result is discarded and the outcome is `reproduced`. Different: the new
+    result goes to `<base>/.mismatch/<run ID>-<started at>/` and
+    `FingerprintMismatchError` is raised; the existing run result stays untouched. A
+    stored run result of another result schema version is never compared: the same
+    `PersistenceError` as from `read_run_result`, and the new result is discarded.
     """
     arrow_tables = _arrow_tables(result.tables)
-    manifest: JsonValue = {
+    # Digests before anything is written, so a duplicate key writes nothing.
+    table_digests = {
+        name: table_digest(name, table, KEYS[name]) for name, table in arrow_tables.items()
+    }
+    new_fingerprint = fingerprint(RESULT_SCHEMA_VERSION, table_digests)
+    manifest_values: dict[str, JsonValue] = {
         "result_schema_version": RESULT_SCHEMA_VERSION,
         "run_id": result.run_id,
         "run_config_id": result.run_config_id,
         "snapshot_id": result.run_config.snapshot_id,
         "reproducible": result.provenance.reproducible,
+        "fingerprint": new_fingerprint,
+        "table_digests": cast(JsonValue, table_digests),
     }
+    manifest: JsonValue = {key: manifest_values[key] for key in MANIFEST_KEYS}
     # asdict keeps enums as str subclasses and tuples, which encode as JSON lists.
     provenance = cast(JsonValue, dataclasses.asdict(result.provenance))
+    run_metadata = cast(JsonValue, dataclasses.asdict(result.run_metadata))
+    writers: dict[str, Callable[[Path], object]] = {
+        **{
+            f"{TABLES_DIR}/{name}.parquet": functools.partial(_write_table, table)
+            for name, table in arrow_tables.items()
+        },
+        RUN_CONFIG_FILE: _bytes_writer(canonical_run_config(result.run_config)),
+        PROVENANCE_FILE: _bytes_writer(_canonical_json(provenance)),
+        RUN_METADATA_FILE: _bytes_writer(_canonical_json(run_metadata)),
+        MANIFEST_FILE: _bytes_writer(_canonical_json(manifest)),
+    }
     final = base / result.run_id
-    if final.exists():
-        raise RunResultExistsError(f"run result {final} already exists; repeat runs are #64")
     base.mkdir(parents=True, exist_ok=True)
     temporary = base / f".tmp-{result.run_id}-{os.getpid()}"
     temporary.mkdir()
     try:
-        (temporary / TABLES_DIR).mkdir()
-        for name, table in arrow_tables.items():
-            pq.write_table(table, temporary / TABLES_DIR / f"{name}.parquet")
-        (temporary / RUN_CONFIG_FILE).write_bytes(canonical_run_config(result.run_config))
-        (temporary / PROVENANCE_FILE).write_bytes(_canonical_json(provenance))
-        (temporary / MANIFEST_FILE).write_bytes(_canonical_json(manifest))
+        for relative in RUN_DIR_FILES:
+            path = temporary / relative
+            path.parent.mkdir(exist_ok=True)
+            writers[relative](path)
         try:
             temporary.rename(final)
         except OSError as error:
-            # Backstop for two processes racing on one run ID (decision 7 on #53).
-            raise RunResultExistsError(f"cannot rename to {final}: {error}") from error
+            if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                raise PersistenceError(f"cannot rename to {final}: {error}") from error
+            return _compare(result, final, temporary, new_fingerprint, table_digests)
     except BaseException:
         shutil.rmtree(temporary, ignore_errors=True)
         raise
     _logger.info("run result stored: %s", final)
-    return final
+    return StoredRun(RunOutcome.NEW, final, new_fingerprint)
+
+
+def _compare(
+    result: RunResult,
+    existing: Path,
+    temporary: Path,
+    new_fingerprint: str,
+    table_digests: dict[str, str],
+) -> StoredRun:
+    """Compare a new run result with the stored one; the stored tables are not re-hashed.
+
+    A stored run result of another result schema version is refused by the same check as
+    in `read_run_result`, before any comparison; the caller discards the new result.
+    """
+    stored = _read_manifest(existing)
+    stored_fingerprint: str = stored["fingerprint"]
+    stored_digests: dict[str, str] = stored["table_digests"]
+    if stored_fingerprint == new_fingerprint:
+        shutil.rmtree(temporary)
+        return StoredRun(RunOutcome.REPRODUCED, existing, new_fingerprint)
+    differing = [
+        name
+        for name in sorted(set(stored_digests) | set(table_digests))
+        if stored_digests.get(name) != table_digests.get(name)
+    ]
+    mismatch_dir = (
+        existing.parent / MISMATCH_DIR / f"{result.run_id}-{result.run_metadata.started_at}"
+    )
+    mismatch_dir.parent.mkdir(exist_ok=True)
+    temporary.rename(mismatch_dir)
+    raise FingerprintMismatchError(result.run_id, existing, mismatch_dir, tuple(differing))
 
 
 def _session(value: object) -> Session:
@@ -281,20 +393,28 @@ def _read_rows(run_dir: Path, name: str) -> tuple[Any, ...]:
     return tuple(_ROW_READERS[name](row) for row in table.to_pylist())
 
 
-def read_run_result(run_dir: Path) -> StoredRunResult:
-    """Load a stored run result; any other result schema version is rejected."""
-    manifest = json.loads((run_dir / MANIFEST_FILE).read_bytes())
-    version = manifest["result_schema_version"]
+def _read_manifest(run_dir: Path) -> dict[str, Any]:
+    """The stored manifest; the one check of the result schema version (ADR 0006)."""
+    manifest: dict[str, Any] = json.loads((run_dir / MANIFEST_FILE).read_bytes())
+    version = manifest.get("result_schema_version")
     if version != RESULT_SCHEMA_VERSION:
         raise PersistenceError(
-            f"{run_dir}: result_schema_version {version!r}; only {RESULT_SCHEMA_VERSION} is read"
+            f"{run_dir}: the stored run result has result_schema_version {version!r}, the "
+            f"current one is {RESULT_SCHEMA_VERSION}; re-run it on current code"
         )
+    return manifest
+
+
+def read_run_result(run_dir: Path) -> StoredRunResult:
+    """Load a stored run result; any other result schema version is rejected."""
+    manifest = _read_manifest(run_dir)
     return StoredRunResult(
-        result_schema_version=version,
+        result_schema_version=manifest["result_schema_version"],
         run_id=manifest["run_id"],
         run_config_id=manifest["run_config_id"],
         snapshot_id=manifest["snapshot_id"],
         reproducible=manifest["reproducible"],
+        fingerprint=manifest["fingerprint"],
         run_config=json.loads((run_dir / RUN_CONFIG_FILE).read_bytes()),
         provenance=json.loads((run_dir / PROVENANCE_FILE).read_bytes()),
         tables=ResultTables(

@@ -34,7 +34,7 @@ import json
 import sys
 from pathlib import Path
 
-(run_dir,) = (Path(sys.argv[1]) / "demo-data" / "first_run" / "runs").iterdir()
+(run_dir,) = (Path(sys.argv[1]) / "runs").iterdir()
 provenance = json.loads((run_dir / "provenance.json").read_bytes())
 manifest = json.loads((run_dir / "manifest.json").read_bytes())
 

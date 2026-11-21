@@ -8,11 +8,12 @@ from windtunnel.run.errors import RunError
 from windtunnel.run.logs import configure_console_logging
 from windtunnel.run.normalization import run_config_id
 from windtunnel.run.run_config_file import load_run_config
-from windtunnel.run.runner import CompletedRun, run
+from windtunnel.run.runner import CompletedRun, OnExistingRun, run
 
 __all__ = [
     "CompletedRun",
     "DataRootSource",
+    "OnExistingRun",
     "ResolvedDataRoot",
     "RunError",
     "configure_console_logging",

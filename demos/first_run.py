@@ -4,22 +4,22 @@ Run it directly (`python demos/first_run.py`, or Ctrl+F5 in PyCharm). It builds 
 synthetic snapshot with moving prices (open != close) once and keeps it, runs a
 strategy defined in this file through the native backend with EqualSize and
 PassThrough and the cost values of ADR 0004's example, and prints the result tables,
-the total net PnL and where the run result and the run log are.
+the total net PnL, the run outcome and where the run result and the run log are.
 
 All tickers and prices are invented; the exchange is the fictitious `SYNTH`.
 
 To adapt it, copy the file and change the snapshot request, the strategy or the run
 config. Everything here uses only the public windtunnel API.
 
-The demo works in its own data root `<data root>/demo-data/first_run/` and clears its
-`runs/` and `logs/` at start, because a repeated run would collide on its run ID until
-repeat runs exist (#64). The snapshot is kept and reused.
+The demo uses the normal data root (ADR 0002, Data root). Its snapshot is built once and
+reused. Running it again with unchanged code is a repeat run (ADR 0006, Repeat runs):
+Run runs it in full, compares fingerprints and reports the run outcome `reproduced`; the
+first run reports `new`.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import shutil
 from collections.abc import Mapping, Sequence
 from datetime import date, time
 from decimal import Decimal
@@ -215,22 +215,17 @@ def print_table(name: str, rows: Sequence[object]) -> None:
 
 def main() -> None:
     configure_console_logging()
-    demo_path = resolve_data_root().path / "demo-data" / DEMO
-    demo_path.mkdir(parents=True, exist_ok=True)
-    demo_root = resolve_data_root(demo_path)
-    for directory in (demo_root.runs_dir, demo_root.logs_dir):
-        if directory.exists():
-            shutil.rmtree(directory)
-    demo_root.snapshot_store.mkdir(exist_ok=True)
+    data_root = resolve_data_root()
+    data_root.snapshot_store.mkdir(exist_ok=True)
 
     request = snapshot_request()
-    snapshot_id = find_snapshot(demo_root.snapshot_store, request)
+    snapshot_id = find_snapshot(data_root.snapshot_store, request)
     if snapshot_id is None:
-        snapshot_id = build_snapshot(demo_root.snapshot_store, request)
+        snapshot_id = build_snapshot(data_root.snapshot_store, request)
 
     # A failed run is not caught: its traceback is printed once and the script exits
     # non-zero.
-    completed = run(run_config(snapshot_id), data_root=demo_root.path)
+    completed = run(run_config(snapshot_id), data_root=data_root.path)
 
     tables = read_run_result(completed.run_dir).tables
     print_table("orders", tables.orders)
@@ -239,8 +234,9 @@ def main() -> None:
     print_table("ledger_positions", tables.ledger_positions)
     print_table("cost_lines", tables.cost_lines)
     print(f"\ntotal net PnL: {completed.performance_metrics.total_net_pnl}")
+    print(f"run outcome: {completed.outcome}")
     print(f"run directory: {completed.run_dir}")
-    for log in sorted(demo_root.logs_dir.glob(f"{completed.run_id}-*.log")):
+    for log in sorted(data_root.logs_dir.glob(f"{completed.run_id}-*.log")):
         print(f"run log: {log}")
 
 

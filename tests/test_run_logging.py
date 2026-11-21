@@ -33,7 +33,13 @@ from tests.test_walking_skeleton import (
 )
 from windtunnel.kernel import ComponentConfig, RunConfigError
 from windtunnel.persistence import read_run_result
-from windtunnel.run import CompletedRun, RunError, configure_console_logging, run
+from windtunnel.run import (
+    CompletedRun,
+    OnExistingRun,
+    RunError,
+    configure_console_logging,
+    run,
+)
 
 LOGGER = logging.getLogger("windtunnel")
 
@@ -114,7 +120,7 @@ def test_the_run_log_is_kept_when_the_run_fails_at_run_start(
     config = make_config(snapshot_id, LONG_AND_SHORT)
     run(config, data_root=data_root)
     with pytest.raises(RunError, match="already exists"):
-        run(config, data_root=data_root)
+        run(config, data_root=data_root, on_existing_run=OnExistingRun.FAIL)
 
     first, second = log_files(data_root)
     assert first.name != second.name
@@ -204,7 +210,7 @@ def test_the_runs_handler_is_removed_after_the_run(
         run(config, data_root=data_root)
     else:
         with pytest.raises(RuntimeError):
-            run(config, data_root=data_root)
+            run(config, data_root=data_root, on_existing_run=OnExistingRun.FAIL)
 
     assert LOGGER.handlers == handlers
     assert file_handlers() == []
