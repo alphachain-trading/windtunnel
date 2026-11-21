@@ -1,8 +1,9 @@
 """Writing and reading run results (ADR 0006, Layout and writing).
 
 Stage 1 subset (#53): `manifest.json` (result schema version, run ID, run config ID,
-snapshot ID), `run_config.json` and `tables/*.parquet`; the fingerprint, the repeat-run
-check and the other JSON files are #64.
+snapshot ID, `reproducible`), `run_config.json`, `provenance.json` (#63) and
+`tables/*.parquet`; the fingerprint, the repeat-run check and `run_metadata.json` are
+#64.
 
 Persistence never rounds: every `Decimal` is checked against its column's scale and
 precision before anything is written, and an off-scale value writes nothing.
@@ -10,6 +11,7 @@ precision before anything is written, and an off-scale value writes nothing.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -45,6 +47,7 @@ from windtunnel.kernel import (
 RESULT_SCHEMA_VERSION: Final = 1
 MANIFEST_FILE: Final = "manifest.json"
 RUN_CONFIG_FILE: Final = "run_config.json"
+PROVENANCE_FILE: Final = "provenance.json"
 TABLES_DIR: Final = "tables"
 
 _logger = logging.getLogger(__name__)
@@ -123,14 +126,16 @@ class StoredRunResult:
 
     `run_config` is the canonical run config exactly as stored in `run_config.json`;
     component parameters do not round-trip to a typed `RunConfig` (dates are ISO
-    strings there), so it stays JSON.
+    strings there), so it stays JSON. `provenance` is `provenance.json` as stored.
     """
 
     result_schema_version: int
     run_id: str
     run_config_id: str
     snapshot_id: str
+    reproducible: bool
     run_config: Mapping[str, JsonValue]
+    provenance: Mapping[str, JsonValue]
     tables: ResultTables
 
 
@@ -196,7 +201,10 @@ def write_run_result(base: Path, result: RunResult) -> Path:
         "run_id": result.run_id,
         "run_config_id": result.run_config_id,
         "snapshot_id": result.run_config.snapshot_id,
+        "reproducible": result.provenance.reproducible,
     }
+    # asdict keeps enums as str subclasses and tuples, which encode as JSON lists.
+    provenance = cast(JsonValue, dataclasses.asdict(result.provenance))
     final = base / result.run_id
     if final.exists():
         raise RunResultExistsError(f"run result {final} already exists; repeat runs are #64")
@@ -208,6 +216,7 @@ def write_run_result(base: Path, result: RunResult) -> Path:
         for name, table in arrow_tables.items():
             pq.write_table(table, temporary / TABLES_DIR / f"{name}.parquet")
         (temporary / RUN_CONFIG_FILE).write_bytes(canonical_run_config(result.run_config))
+        (temporary / PROVENANCE_FILE).write_bytes(_canonical_json(provenance))
         (temporary / MANIFEST_FILE).write_bytes(_canonical_json(manifest))
         try:
             temporary.rename(final)
@@ -285,7 +294,9 @@ def read_run_result(run_dir: Path) -> StoredRunResult:
         run_id=manifest["run_id"],
         run_config_id=manifest["run_config_id"],
         snapshot_id=manifest["snapshot_id"],
+        reproducible=manifest["reproducible"],
         run_config=json.loads((run_dir / RUN_CONFIG_FILE).read_bytes()),
+        provenance=json.loads((run_dir / PROVENANCE_FILE).read_bytes()),
         tables=ResultTables(
             ledger_cash=_read_rows(run_dir, "ledger_cash"),
             ledger_positions=_read_rows(run_dir, "ledger_positions"),

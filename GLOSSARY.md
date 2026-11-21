@@ -377,15 +377,35 @@ config); a loader rejects an unknown one.
 _Avoid_: schema (unqualified)
 
 **Provenance**:
-The record of the code and environment a run executed with: code version, whether the
-working tree was clean, the installed distributions, the Python version and the
-platform. Kept with the run result; not part of the run config.
+The record of the code and environment a run executed with: its code identity with one
+hash per local module, its environment, and retrieval metadata (the git commit of each
+local module and why the run is not reproducible, if it is not). Kept with the run
+result; not part of the run config.
 _Avoid_: metadata (unqualified; see Run metadata), environment info
 
+**Code identity**:
+The hash of the local code a run loaded at its start: every loaded module that is
+neither standard library nor part of a distribution from an accepted install source, by
+its raw file bytes. Part of the run ID.
+_Avoid_: code version, git SHA (as identity)
+
+**Environment**:
+The distributions from accepted install sources with their versions and sources, the
+Python build and the platform a run executed with. Part of the provenance and of the
+run ID.
+_Avoid_: environment info, system info
+
+**Reproducible (run)**:
+A run whose code is retrievable: every loaded local file is byte-identical to the
+committed blob in its repository's recorded commit, and every distribution comes from
+an accepted install source. Recorded as `reproducible` in the manifest; golden runs
+require it.
+_Avoid_: clean run, strict run
+
 **Run ID**:
-The identifier of one run, derived from its run config ID and its provenance. Running
-the same run config again with the same provenance gives the same run ID and must give
-the same result.
+The identifier of one run, derived from its run config ID, its code identity and its
+environment; git state is not part of it. Running the same run config again with the
+same code and environment gives the same run ID and must give the same result.
 
 **Run options**:
 Settings of a run that do not affect its result, such as trace mode, progress output or
@@ -504,7 +524,7 @@ Terms of how windtunnel is tested without an oracle.
 
 **Golden run**:
 A committed reference run result of a fixed run config on a committed snapshot,
-generated from a clean tree, against which a test compares a fresh run of that config:
+generated from a reproducible run, against which a test compares a fresh run of that config:
 by fingerprint on a platform matching the reference provenance, otherwise table-wise
 within tolerance. The industry term for the technique is golden master testing.
 _Avoid_: golden master, snapshot test, baseline
