@@ -8,7 +8,14 @@ from decimal import ROUND_DOWN, Decimal, InvalidOperation
 
 from windtunnel.decision_pipeline import Target
 from windtunnel.kernel import Instrument, ParamValue, PortfolioView, price_from_float
-from windtunnel.strategy_interface import BarField, DataView, Intent, IntentKey, RejectedUnsizable
+from windtunnel.strategy_interface import (
+    BarField,
+    DataView,
+    IntentKey,
+    OpenIntent,
+    RejectedUnsizable,
+    UpdateIntent,
+)
 
 
 class EqualSize:
@@ -45,13 +52,15 @@ class EqualSize:
 
     def size(
         self,
-        intents: Mapping[IntentKey, Intent],
+        intents: Mapping[IntentKey, OpenIntent | UpdateIntent],
         data_view: DataView,
         portfolio_view: PortfolioView,
     ) -> Mapping[IntentKey, Target | RejectedUnsizable]:
         return {key: self._size_one(intent, data_view) for key, intent in intents.items()}
 
-    def _size_one(self, intent: Intent, data_view: DataView) -> Target | RejectedUnsizable:
+    def _size_one(
+        self, intent: OpenIntent | UpdateIntent, data_view: DataView
+    ) -> Target | RejectedUnsizable:
         instruments = [leg.instrument for leg in intent.legs]
         closes = data_view.bars(BarField.CLOSE, instruments, lookback=1)
         if closes.shape[0] == 0:

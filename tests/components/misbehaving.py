@@ -14,11 +14,12 @@ from windtunnel.decision_pipeline import ProposedOrder, Target
 from windtunnel.kernel import Instrument, ParamValue, PortfolioView
 from windtunnel.strategy_interface import (
     DataView,
-    Intent,
     IntentKey,
+    OpenIntent,
     Passed,
     RejectedUnsizable,
     Scaled,
+    UpdateIntent,
     Vetoed,
 )
 
@@ -32,7 +33,7 @@ def _fault(params: Mapping[str, ParamValue], faults: frozenset[str], component: 
     return fault
 
 
-def _one_share_per_leg(intent: Intent) -> dict[Instrument, int]:
+def _one_share_per_leg(intent: OpenIntent | UpdateIntent) -> dict[Instrument, int]:
     return {leg.instrument: 1 if leg.weight > 0 else -1 for leg in intent.legs}
 
 
@@ -58,7 +59,7 @@ class MisbehavingPortfolioConstruction:
 
     def size(
         self,
-        intents: Mapping[IntentKey, Intent],
+        intents: Mapping[IntentKey, OpenIntent | UpdateIntent],
         data_view: DataView,
         portfolio_view: PortfolioView,
     ) -> Mapping[IntentKey, Target | RejectedUnsizable]:

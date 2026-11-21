@@ -7,7 +7,13 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from windtunnel.kernel import Instrument, ParamValue, PortfolioView
-from windtunnel.strategy_interface import DataView, Intent, IntentKey, RejectedUnsizable
+from windtunnel.strategy_interface import (
+    DataView,
+    IntentKey,
+    OpenIntent,
+    RejectedUnsizable,
+    UpdateIntent,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,13 +43,13 @@ class PortfolioConstruction(Protocol):
 
     def size(
         self,
-        intents: Mapping[IntentKey, Intent],
+        intents: Mapping[IntentKey, OpenIntent | UpdateIntent],
         data_view: DataView,
         portfolio_view: PortfolioView,
     ) -> Mapping[IntentKey, Target | RejectedUnsizable]:
         """Size all records of one decision at once, in emission order.
 
-        Returns exactly one entry per `open` (later also `update`): its target or a
+        Returns exactly one entry per `open` and `update`: its target or a
         rejection with a reason. Taking the whole decision lets a model size across
         intents (ADR 0003, open points) without a signature change.
         """

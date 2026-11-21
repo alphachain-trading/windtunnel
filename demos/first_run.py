@@ -52,7 +52,7 @@ from windtunnel.strategy_interface import (
     DecisionContext,
     Intent,
     Leg,
-    Lifecycle,
+    OpenIntent,
     PriceBasis,
     RefitContext,
 )
@@ -104,8 +104,8 @@ class LongShortStrategy:
             return ()
         self._opened = True
         return (
-            Intent("long", Lifecycle.OPEN, (Leg(AAA, 1.0),), 1.0, None),
-            Intent("short", Lifecycle.OPEN, (Leg(BBB, -1.0),), 1.0, None),
+            OpenIntent("long", (Leg(AAA, 1.0),), 1.0, None),
+            OpenIntent("short", (Leg(BBB, -1.0),), 1.0, None),
         )
 
 

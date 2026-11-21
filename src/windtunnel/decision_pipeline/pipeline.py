@@ -16,11 +16,13 @@ from windtunnel.decision_pipeline.risk_manager import ProposedOrder, RiskManager
 from windtunnel.kernel import Instrument, Order, PortfolioView, Session
 from windtunnel.order_management import Allocation, OrderManagement
 from windtunnel.strategy_interface import (
+    INTENT_TYPES,
     DataView,
     DecisionContext,
     Intent,
     IntentKey,
-    Lifecycle,
+    NoOpTraceSink,
+    OpenIntent,
     Passed,
     RefitContext,
     RejectedUnsizable,
@@ -62,7 +64,13 @@ class DecisionPipeline:
     def decide(
         self, session: Session, data_view: DataView, portfolio_view: PortfolioView
     ) -> Sequence[Order]:
-        ctx = DecisionContext(session=session, universe=self._universe, data_view=data_view)
+        ctx = DecisionContext(
+            session=session,
+            universe=self._universe,
+            data_view=data_view,
+            trace_sink=NoOpTraceSink(),
+            trace_enabled=False,
+        )
         intents = self._keyed(self._strategy.decide(ctx))
         if not intents:
             return ()
@@ -75,16 +83,16 @@ class DecisionPipeline:
         self._review(proposed_orders, data_view, portfolio_view)
         return self._net(session, proposed_orders)
 
-    def _keyed(self, intents: Sequence[Intent]) -> dict[IntentKey, Intent]:
-        keyed: dict[IntentKey, Intent] = {}
+    def _keyed(self, intents: Sequence[Intent]) -> dict[IntentKey, OpenIntent]:
+        keyed: dict[IntentKey, OpenIntent] = {}
         for intent in intents:
-            if not isinstance(intent, Intent):
+            if not isinstance(intent, INTENT_TYPES):
                 raise DecisionPipelineError(f"decide returned a non-intent: {intent!r}")
             key = (self._strategy_id, intent.intent_id)
             if key in keyed:
                 raise DecisionPipelineError(f"more than one record for intent {key} in a decision")
-            if intent.lifecycle is not Lifecycle.OPEN:
-                raise DecisionPipelineError(f"lifecycle {intent.lifecycle!r} is #59")
+            if not isinstance(intent, OpenIntent):
+                raise DecisionPipelineError(f"lifecycle {intent.lifecycle!r} is not supported yet")
             if key in self._used_keys:
                 raise DecisionPipelineError(f"open of intent {key}, whose ID was already used")
             self._check_open(key, intent)
@@ -92,7 +100,7 @@ class DecisionPipeline:
         self._used_keys.update(keyed)
         return keyed
 
-    def _check_open(self, key: IntentKey, intent: Intent) -> None:
+    def _check_open(self, key: IntentKey, intent: OpenIntent) -> None:
         # ADR 0005, Failures: an invalid intent is a strategy bug and fails the run.
         if not isinstance(intent.intent_id, str) or not intent.intent_id:
             raise DecisionPipelineError(f"intent ID must be a non-empty str: {key}")
@@ -112,7 +120,7 @@ class DecisionPipeline:
 
     def _size(
         self,
-        intents: Mapping[IntentKey, Intent],
+        intents: Mapping[IntentKey, OpenIntent],
         data_view: DataView,
         portfolio_view: PortfolioView,
     ) -> Mapping[IntentKey, Target]:

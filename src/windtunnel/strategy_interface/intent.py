@@ -1,21 +1,15 @@
-"""Intents (ADR 0005, Intents). Stage 1 subset (#53): lifecycle `open` only (#59)."""
+"""Intents (ADR 0005, Intents): one record type per lifecycle (decision 1 on #59)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
+from typing import ClassVar, Final
 
-from windtunnel.kernel import Instrument
+from windtunnel.kernel import Instrument, Lifecycle
 
 # The composite key (strategy ID, intent ID) that identifies an intent for its whole
 # life (ADR 0005, Identity).
 type IntentKey = tuple[str, str]
-
-
-class Lifecycle(StrEnum):
-    """The lifecycle of a strategy's record about an intent; #59 adds update and close."""
-
-    OPEN = "open"
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,16 +21,47 @@ class Leg:
 
 
 @dataclass(frozen=True, slots=True)
-class Intent:
-    """What `decide` returns: the target state of a bundle of legs (glossary: Intent).
+class OpenIntent:
+    """Starts an intent (glossary: Intent): its legs, strength and strategy reference.
 
     The framework adds the strategy ID from the run config entry; (strategy ID,
-    `intent_id`) identifies the intent for its whole life. `strategy_reference` is set
-    at `open`, recorded and never interpreted.
+    `intent_id`) identifies the intent for its whole life. `strategy_reference` is
+    carried only here, so it cannot change; it is recorded and never interpreted.
     """
 
+    lifecycle: ClassVar[Lifecycle] = Lifecycle.OPEN
+
     intent_id: str
-    lifecycle: Lifecycle
     legs: tuple[Leg, ...]
     strength: float
     strategy_reference: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateIntent:
+    """Restates an active intent's full target: legs and strength.
+
+    Legs may be added or dropped; a dropped leg has target 0 (ADR 0005, Intents).
+    """
+
+    lifecycle: ClassVar[Lifecycle] = Lifecycle.UPDATE
+
+    intent_id: str
+    legs: tuple[Leg, ...]
+    strength: float
+
+
+@dataclass(frozen=True, slots=True)
+class CloseIntent:
+    """Ends an active intent; legs and quantities come from its filled quantities."""
+
+    lifecycle: ClassVar[Lifecycle] = Lifecycle.CLOSE
+
+    intent_id: str
+
+
+# What `decide` returns: a record of one of the three types, one per lifecycle.
+type Intent = OpenIntent | UpdateIntent | CloseIntent
+
+# The record types, for `isinstance` checks (a `type` alias cannot be used there).
+INTENT_TYPES: Final = (OpenIntent, UpdateIntent, CloseIntent)

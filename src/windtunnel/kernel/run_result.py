@@ -20,6 +20,17 @@ from windtunnel.kernel.run_config import RunConfig
 from windtunnel.kernel.session import Session
 
 
+class Lifecycle(StrEnum):
+    """The lifecycle of a strategy's record about an intent (glossary: Lifecycle).
+
+    The closed set of `audit_records.lifecycle`; each value is one record type (ADR 0005).
+    """
+
+    OPEN = "open"
+    UPDATE = "update"
+    CLOSE = "close"
+
+
 class OrderStatus(StrEnum):
     """The closed set of `orders.status`."""
 

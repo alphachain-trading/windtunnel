@@ -1,7 +1,6 @@
 """The Scripted strategy (glossary: Scripted strategy; ADR 0007, Test components).
 
-Stage 1 subset (#53): `open` records only; expectations on feedback and intent book are
-#60.
+Records of all three lifecycles (#59); expectations on feedback and intent book are #60.
 """
 
 from __future__ import annotations
@@ -12,13 +11,23 @@ from typing import ClassVar
 
 from windtunnel.kernel import Instrument, ParamValue, Session
 from windtunnel.strategy_interface import (
+    CloseIntent,
     DecisionContext,
     Intent,
     Leg,
     Lifecycle,
+    OpenIntent,
     PriceBasis,
     RefitContext,
+    UpdateIntent,
 )
+
+# The keys of an intent table per lifecycle: exactly the fields of its record type.
+INTENT_KEYS: dict[Lifecycle, set[str]] = {
+    Lifecycle.OPEN: {"intent_id", "lifecycle", "legs", "strength", "strategy_reference"},
+    Lifecycle.UPDATE: {"intent_id", "lifecycle", "legs", "strength"},
+    Lifecycle.CLOSE: {"intent_id", "lifecycle"},
+}
 
 
 def _mapping(value: ParamValue, where: str, keys: set[str]) -> Mapping[str, ParamValue]:
@@ -55,7 +64,17 @@ def _session(value: ParamValue, where: str) -> Session:
     return Session(value)
 
 
-def _intent(entry: Mapping[str, ParamValue], where: str) -> Intent:
+def _intent(raw: ParamValue, where: str) -> Intent:
+    if not isinstance(raw, Mapping) or "lifecycle" not in raw:
+        raise ValueError(f"{where} must be a table with a lifecycle, got {raw!r}")
+    try:
+        lifecycle = Lifecycle(_string(raw["lifecycle"], f"{where}.lifecycle"))
+    except ValueError:
+        raise ValueError(f"{where}.lifecycle is not a lifecycle: {raw['lifecycle']!r}") from None
+    entry = _mapping(raw, where, INTENT_KEYS[lifecycle])
+    intent_id = _string(entry["intent_id"], f"{where}.intent_id")
+    if lifecycle is Lifecycle.CLOSE:
+        return CloseIntent(intent_id)
     legs = tuple(
         Leg(
             instrument=Instrument(_string(leg["instrument"], f"{where}.legs[{i}].instrument")),
@@ -64,13 +83,12 @@ def _intent(entry: Mapping[str, ParamValue], where: str) -> Intent:
         for i, raw in enumerate(_sequence(entry["legs"], f"{where}.legs"))
         for leg in [_mapping(raw, f"{where}.legs[{i}]", {"instrument", "weight"})]
     )
+    strength = _number(entry["strength"], f"{where}.strength")
+    if lifecycle is Lifecycle.UPDATE:
+        return UpdateIntent(intent_id, legs, strength)
     reference = entry["strategy_reference"]
-    return Intent(
-        intent_id=_string(entry["intent_id"], f"{where}.intent_id"),
-        lifecycle=Lifecycle(_string(entry["lifecycle"], f"{where}.lifecycle")),
-        legs=legs,
-        strength=_number(entry["strength"], f"{where}.strength"),
-        strategy_reference=None if reference == "" else _string(reference, where),
+    return OpenIntent(
+        intent_id, legs, strength, None if reference == "" else _string(reference, where)
     )
 
 
@@ -81,13 +99,17 @@ class ScriptedStrategy:
 
     - `min_history`: int, the minimum history it declares;
     - `schedule`: array of tables `{session, intents}`, one per session at most, where
-      each intent is `{intent_id, lifecycle, legs, strength, strategy_reference}`,
-      `legs` an array of `{instrument, weight}` and `strategy_reference` "" for none.
+      each intent has exactly the keys of its lifecycle: `open` takes `{intent_id,
+      lifecycle, legs, strength, strategy_reference}`, `update` `{intent_id, lifecycle,
+      legs, strength}` and `close` `{intent_id, lifecycle}`; `legs` is an array of
+      `{instrument, weight}` and `strategy_reference` "" for none.
 
     Normalization sorts the schedule by session and writes weights and strengths as
     floats. The price basis is `split_adjusted`, the only one a snapshot has today.
     Intents are emitted as scheduled, valid or not, so tests can drive the pipeline's
-    checks. Its `refit` checks nothing; `RefitCheckingStrategy` does.
+    checks. Its `refit` checks nothing; `RefitCheckingStrategy` does. Every `decide`
+    writes one trace record and raises `ScriptedExpectationError` unless `trace_enabled`
+    is false, as in Stage 1 (ADR 0005, Trace).
     """
 
     KEYS: ClassVar[frozenset[str]] = frozenset({"min_history", "schedule"})
@@ -122,7 +144,13 @@ class ScriptedStrategy:
         """Nothing to refit."""
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
-        return self._schedule.get(ctx.session, ())
+        if ctx.trace_enabled is not False:
+            raise ScriptedExpectationError(
+                f"decide on {ctx.session}: trace_enabled is {ctx.trace_enabled!r}, expected False"
+            )
+        intents = self._schedule.get(ctx.session, ())
+        ctx.trace_sink.record({"intents": len(intents)})
+        return intents
 
 
 def _parse(
@@ -138,24 +166,26 @@ def _parse(
         if session in schedule:
             raise ValueError(f"schedule has two entries for {session}")
         intents = _sequence(entry["intents"], f"schedule[{i}].intents")
-        keys = {"intent_id", "lifecycle", "legs", "strength", "strategy_reference"}
         schedule[session] = tuple(
-            _intent(_mapping(x, f"schedule[{i}].intents[{j}]", keys), f"schedule[{i}][{j}]")
-            for j, x in enumerate(intents)
+            _intent(x, f"schedule[{i}].intents[{j}]") for j, x in enumerate(intents)
         )
     return min_history, schedule
 
 
 def _intent_params(intent: Intent) -> Mapping[str, ParamValue]:
-    return {
+    params: dict[str, ParamValue] = {
         "intent_id": intent.intent_id,
         "lifecycle": str(intent.lifecycle),
-        "legs": tuple(
-            {"instrument": str(leg.instrument), "weight": float(leg.weight)} for leg in intent.legs
-        ),
-        "strength": float(intent.strength),
-        "strategy_reference": intent.strategy_reference or "",
     }
+    if isinstance(intent, CloseIntent):
+        return params
+    params["legs"] = tuple(
+        {"instrument": str(leg.instrument), "weight": float(leg.weight)} for leg in intent.legs
+    )
+    params["strength"] = float(intent.strength)
+    if isinstance(intent, OpenIntent):
+        params["strategy_reference"] = intent.strategy_reference or ""
+    return params
 
 
 def _refit_sessions(value: ParamValue) -> tuple[Session, ...]:

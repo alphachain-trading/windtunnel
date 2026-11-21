@@ -3,16 +3,28 @@
 See docs/adr/0008-architecture.md
 """
 
+from windtunnel.kernel import Lifecycle
 from windtunnel.strategy_interface.data_view import BarField, DataView
 from windtunnel.strategy_interface.decision_context import DecisionContext
 from windtunnel.strategy_interface.fate import Fate, Passed, RejectedUnsizable, Scaled, Vetoed
-from windtunnel.strategy_interface.intent import Intent, IntentKey, Leg, Lifecycle
+from windtunnel.strategy_interface.intent import (
+    INTENT_TYPES,
+    CloseIntent,
+    Intent,
+    IntentKey,
+    Leg,
+    OpenIntent,
+    UpdateIntent,
+)
 from windtunnel.strategy_interface.price_basis import PriceBasis
 from windtunnel.strategy_interface.refit_context import RefitContext
 from windtunnel.strategy_interface.strategy import Strategy
+from windtunnel.strategy_interface.trace import NoOpTraceSink, TraceScalar, TraceSink
 
 __all__ = [
+    "INTENT_TYPES",
     "BarField",
+    "CloseIntent",
     "DataView",
     "DecisionContext",
     "Fate",
@@ -20,11 +32,16 @@ __all__ = [
     "IntentKey",
     "Leg",
     "Lifecycle",
+    "NoOpTraceSink",
+    "OpenIntent",
     "Passed",
     "PriceBasis",
     "RefitContext",
     "RejectedUnsizable",
     "Scaled",
     "Strategy",
+    "TraceScalar",
+    "TraceSink",
+    "UpdateIntent",
     "Vetoed",
 ]
