@@ -40,6 +40,11 @@ Amended: 2026-11-20 ([#57](https://github.com/alphachain-trading/windtunnel/issu
 end of the previous session valued at its mark price, not the short market value at the
 previous mark-to-market.
 
+Amended: 2026-11-21 ([#62](https://github.com/alphachain-trading/windtunnel/issues/62)):
+the strategy ID has the format `[a-z][a-z0-9_]*`; the canonical form is compositional, Run
+normalizes component parameters before the run config ID is computed, and `Decimal`
+normalization is exact.
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
