@@ -408,8 +408,9 @@ environment; git state is not part of it. Running the same run config again with
 same code and environment gives the same run ID and must give the same result.
 
 **Run options**:
-Settings of a run that do not affect its result, such as trace mode, progress output or
-parallelism. Part of neither the run config nor the run ID.
+Settings of a run that do not affect its result, such as trace mode, progress output,
+parallelism, the run log or `on_existing_run`. Part of neither the run config nor the
+run ID; unlike the run config, they may have defaults.
 _Avoid_: execution options, settings
 
 **Component**:
@@ -433,6 +434,21 @@ _Avoid_: window, date range, backtest range
 **History start**:
 The first session the data view may contain, at or before the period start.
 _Avoid_: lookback start, warm-up start
+
+**Repeat run**:
+A run whose run ID already has a stored run result. The run option `on_existing_run`
+decides: `verify` (the default) runs it in full and compares fingerprints, `fail` fails it
+before the first step, `skip` returns the stored run result without running. Under
+`verify` a different fingerprint fails the run and keeps the new result in the mismatch
+directory `runs/.mismatch/<run ID>-<started at>/`, apart from the existing one; neither
+result can then be trusted.
+_Avoid_: rerun, duplicate run
+
+**Run outcome**:
+What a run reports about its run result: `new` (stored for the first time), `reproduced`
+(a repeat run with an equal fingerprint; the new result is discarded) or `skipped` (the
+stored run result returned without running). Distinct from an allocation's outcome.
+_Avoid_: status, result (unqualified)
 
 **Started at**:
 The wall-clock time a run began. Run metadata only; part of neither the run config, the
@@ -463,8 +479,8 @@ snapshot is an artifact, not part of it.
 _Avoid_: output, results (plural, unqualified), report
 
 **Run metadata**:
-The documentary part of a run result: started at, duration, hostname. Part of no ID
-and not of the fingerprint.
+The documentary part of a run result: started at, duration, hostname and OS kernel
+release. Part of no ID and not of the fingerprint.
 _Avoid_: metadata (unqualified)
 
 **Run log**:
