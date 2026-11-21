@@ -112,7 +112,8 @@ entry also has `id` and `refit_schedule`.
 `statarb_slow`) and unique within the run, with no hash suffix. It keys intents and the
 audit trail (ADR 0003) and stays the same when parameters change, so runs of a sweep can
 be aligned. A fingerprint of a component's parameters, if ever needed, is derived from
-the run config, not embedded in the ID.
+the run config, not embedded in the ID. Its format is `[a-z][a-z0-9_]*`; the run config
+rejects any other.
 
 **Refit schedule.** Each strategy entry has a required `refit_schedule`. It is not a
 strategy parameter, because the Engine evaluates the refit schedule (ADR 0001). Stage 1 rules
