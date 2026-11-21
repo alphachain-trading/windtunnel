@@ -12,6 +12,10 @@ a refit may keep the previous fitted state.
 Amended: 2026-11-16 ([#53](https://github.com/alphachain-trading/windtunnel/issues/53)):
 the strategy does not receive its strategy ID.
 
+Amended: 2026-11-21 ([#59](https://github.com/alphachain-trading/windtunnel/issues/59)): one record type per lifecycle; "reducing"
+made precise; a leg with a nonzero weight that rounds to zero shares is unsizable; the
+Failures list completed.
+
 ## Context
 
 [#9](https://github.com/alphachain-trading/windtunnel/issues/9) asks what a strategy
@@ -77,7 +81,8 @@ The sketch shows the contract, not final names or types.
   parameters is not met.
 - `decide(ctx)` runs on every session of the period. Its context holds the data view,
   the universe, the session, the intent book, the feedback since the last decision and
-  the trace channel. It returns a list of intents; an empty list is valid.
+  the trace channel. It returns a list of intents, each a record of one of three types,
+  one per lifecycle (see Intents); an empty list is valid.
 - There is no start, end or event hook. There is no forced liquidation at the period end
   (ADR 0004), so no end hook is needed.
 
@@ -97,10 +102,11 @@ run, and comes through the context with the session. Selecting instruments or pa
 from the universe is the strategy's job; the framework has no universe-selection model.
 
 **Failures.** Any exception from a strategy makes the run fail. So does an invalid
-intent, which is a strategy bug and not a feedback rejection: an unknown instrument,
-empty legs, all-zero or non-finite weights, strength ≤ 0, an `open` whose (strategy ID,
-intent ID) was already used, an `update` or `close` of an intent that is not active, or
-more than one record for one intent in one decision.
+intent, which is a strategy bug and not a feedback rejection: an object that is none of
+the three record types, an empty intent ID, an unknown instrument, empty legs, two legs
+on one instrument, all-zero or non-finite weights, a strength that is not finite or ≤ 0,
+an `open` whose (strategy ID, intent ID) was already used, an `update` or `close` of an
+intent that is not active, or more than one record for one intent in one decision.
 
 ### Data view
 
@@ -134,16 +140,20 @@ framework has no other top-level type for composite holdings.
   leg. Direction lives only in the signs of the weights.
 - **Strength:** required, > 0, no upper bound, interpreted only by Portfolio
   construction. Stage 1's EqualSize ignores it.
-- **Lifecycle:** `open` starts an intent; `update` restates its full target (legs,
-  weights and strength); `close` ends it and carries no legs, strength or quantities,
-  because the framework derives them from the intent book.
+- **Lifecycle:** each lifecycle has its own record type, so the lifecycle is the
+  record's type, not a field. An `open` (`OpenIntent`) starts an intent and carries the
+  intent ID, legs, strength and the optional strategy reference; an `update`
+  (`UpdateIntent`) restates its full target and carries the intent ID, legs and
+  strength; a `close` (`CloseIntent`) ends it and carries only the intent ID, because
+  the framework derives legs and quantities from the intent's filled quantities.
+  `Intent` is the union of the three.
 - **Identity:** the intent ID is a `str` the strategy chooses. The composite key
   (strategy ID, intent ID) identifies the intent for its whole life; there is no
   globally unique intent ID, which would couple strategies or need randomness. A flat
   form `"{strategy_id}/{intent_id}"` may be derived for logs or display but is never
   stored. The framework sets the strategy ID from the run config entry.
-- **Strategy reference:** optional, set at `open`, immutable, recorded but not
-  interpreted (e.g. a candidate ID shared by several intents when scaling in).
+- **Strategy reference:** optional, carried only by the `open` record and therefore
+  immutable, recorded but not interpreted (e.g. a candidate ID shared by several intents when scaling in).
 
 The target state is per intent, not per instrument. Intents of one strategy may overlap
 on instruments; netting handles that (ADR 0003). Scaling in is either a new intent or an
@@ -155,10 +165,13 @@ stable is strategy discipline, not a framework rule.
 
 - Portfolio construction sizes the target of an `open` or `update`; the proposed order
   per leg is target minus the intent's filled quantity. A `close` passes unsized with
-  minus the filled quantity. An `open` or `update` without a price for a leg is rejected
-  as unsizable; a rejected update leaves the holdings unchanged.
-- An `update` is reducing if every leg's change shrinks the absolute filled quantity
-  without flipping its sign. Closes and reducing updates are never scaled or vetoed.
+  minus the filled quantity. An `open` or `update` without a price for a leg, or with a
+  leg of nonzero weight that rounds to zero shares, is rejected as unsizable; a rejected
+  update leaves the holdings unchanged.
+- An `update` is reducing if no leg grows or flips: on every leg of the update or
+  with a nonzero filled quantity (a dropped leg has target 0), the target lies between
+  zero and the filled quantity, both included. Closes and reducing updates are never
+  scaled or vetoed.
 - For an `open` or non-reducing `update` the Risk manager returns a scale factor
   f ∈ (0, 1] (f = 1 is pass) or a veto. The end state per leg is f · target, rounded
   toward zero to whole shares; netting receives end state minus filled, while the

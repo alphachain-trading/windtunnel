@@ -17,6 +17,10 @@ Amended: 2026-11-15 ([#17](https://github.com/alphachain-trading/windtunnel/issu
 [ADR 0006](0006-run-result-contract.md)): the float/Decimal boundary is decided in
 ADR 0006 and is no longer an open point.
 
+Amended: 2026-11-21 ([#59](https://github.com/alphachain-trading/windtunnel/issues/59)): one record type per lifecycle; "reducing"
+made precise; every leg with a nonzero weight gets a nonzero target; the pipeline guard;
+Order management derives filled quantities and status.
+
 ## Context
 
 [#7](https://github.com/alphachain-trading/windtunnel/issues/7) asks where sizing,
@@ -57,12 +61,13 @@ intents only, never orders or proposed orders.
 
 **Intents.** An intent is the target state of a bundle of legs (a combo): legs as
 instruments with signed relative weights and no quantity, plus a strength. The strategy
-emits it with a lifecycle: `open` starts an intent, `update` restates its full target
-(legs, weights and strength; legs may be added or dropped), and `close` ends it. A
-`close` carries no legs or quantities; the framework derives them from the intent's
-filled quantities. Each intent carries a strategy ID, an intent ID and an optional
-strategy reference (e.g. a candidate ID) that the framework records but does not
-interpret. The pair (strategy ID, intent ID) identifies the intent for its whole life.
+emits records of three types, one per lifecycle: an `open` starts an intent and carries
+legs, strength and an optional strategy reference (e.g. a candidate ID) that the
+framework records but does not interpret; an `update` restates its full target (legs,
+weights and strength; legs may be added or dropped); a `close` ends it and carries only
+the intent ID, because the framework derives legs and quantities from the intent's
+filled quantities. Every record carries an intent ID; the framework adds the strategy
+ID. The pair (strategy ID, intent ID) identifies the intent for its whole life.
 Strategies cannot coordinate IDs, so there is no globally unique intent ID. Run fails on
 an `open` whose pair was already used in the run, on an `update` or `close` of an intent
 that is not active, and on more than one record for one intent in one decision. Details
@@ -84,10 +89,14 @@ it sizes the target; the proposed order per leg is the target quantity minus the
 intent's filled quantity (zero before an `open`). A `close` passes through it unsized;
 its proposed order per leg is minus the filled quantity. It rejects an `open` or
 `update` it cannot size (e.g. no price for a leg) with a recorded reason; a rejected
-`update` leaves the intent's holdings unchanged.
+`update` leaves the intent's holdings unchanged. Every leg with a nonzero weight gets a
+nonzero target; otherwise Portfolio construction rejects the `open` or `update` as
+unsizable. The pipeline fails the run if a target breaks this.
 
-An `update` is reducing if every leg's change shrinks the absolute filled quantity
-without flipping its sign. The Risk manager decides whether and at most how much. It
+An `update` is reducing if no leg grows or flips: on every leg of the update or
+with a nonzero filled quantity (a dropped leg has target 0), the target lies between
+zero and the filled quantity, both included. Closes and reducing updates are never
+scaled or vetoed. The Risk manager decides whether and at most how much. It
 sees all proposed orders of the decision at once, grouped by intent, plus the portfolio
 view and the data view at decision time; ADR 0001 guarantees there are no open orders
 then. It processes closes and reducing updates first, then opens and the other updates
@@ -95,8 +104,10 @@ in the order the strategies emitted them. It returns one decision per `open` or
 non-reducing `update`: a scale factor f in (0, 1], where f = 1 is pass and f < 1 carries
 a reason, or a veto with a reason. It never increases the target, flips a direction or
 changes legs or weights, and never scales or vetoes a `close` or a reducing `update`;
-the end state it allows is always at most the strategy's target. A scale or veto
-applies to all legs of an intent together.
+the end state it allows is always at most the strategy's target. The pipeline enforces
+this: a decision on a `close` or a reducing `update`, a missing decision, a scale with a
+factor outside (0, 1) or without a reason, and a veto without a reason fail the run; f = 1
+is a pass, not a scale. A scale or veto applies to all legs of an intent together.
 
 **Scaling and rounding.** The scale factor applies to the target, not to the change:
 the end state per leg is f · target quantity, rounded toward zero to whole shares, and
@@ -170,7 +181,9 @@ weights, strength), the target (Portfolio construction), the proposed order, the
 and the fill or expiry. Reconstructing an intent's history never depends on recomputing
 targets or end states. The pipeline feeds it records, targets, proposed orders, fates,
 end states, allocations and crosses; the Engine feeds it orders, fills and expiries by
-order ID only. The mapping order → allocation → intent lives there. The audit chain is
+order ID only. The mapping order → allocation → intent lives there. It
+also derives each intent's filled quantity per leg and its status from the allocation
+outcomes; the pipeline and the intent book query it, so there is no second count. The audit chain is
 strategy record → target → proposed order → fate → end state → allocation (crossed or
 market) → order → fill or expiry. Run puts the blotter and the audit trail into the run result.
 
@@ -192,8 +205,8 @@ decision; its orders are what step 4 queues. A refit produces no intents.
 **Stage 1.** Stage 1 ships exactly one implementation of each interface: EqualSize and
 PassThrough. EqualSize sizes the target of every `open` and `update` to the same gross
 notional N, its only parameter: leg quantity = N · wᵢ / Σ|w| / close of the leg at
-decision time, rounded toward zero to whole shares; a leg without that close makes the
-`open` or `update` unsizable. EqualSize ignores strength. An `update` with unchanged
+decision time, rounded toward zero to whole shares; a leg without that close, or a leg
+with a nonzero weight that rounds to zero shares, makes the `open` or `update` unsizable. EqualSize ignores strength. An `update` with unchanged
 weights re-sizes to N at the current close and so creates turnover and costs;
 strategies should send updates only when they intend a change.
 PassThrough passes every intent and records it. Netting, allocations, internal crosses,

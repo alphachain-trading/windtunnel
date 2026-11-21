@@ -27,6 +27,9 @@ directory.
 Amended: 2026-11-21 ([#78](https://github.com/alphachain-trading/windtunnel/issues/78)):
 `intent_id` is the strategy's string, as in ADR 0005, not an `int64`.
 
+Amended: 2026-11-21 ([#59](https://github.com/alphachain-trading/windtunnel/issues/59)): audit-row rules;
+adding `audit_records`, `audit_legs` and `allocations` bumps `result_schema_version` to 3.
+
 ## Context
 
 [#10](https://github.com/alphachain-trading/windtunnel/issues/10) asks what a run result
@@ -121,11 +124,21 @@ although Stage 1 has one fill per order, so partial fills
 `fills` carries the reference price and the fill price after slippage.
 
 **Audit trail.** `audit_records` has one row per strategy record (`open`, `update`,
-`close`) with its fate; `audit_legs` one row per leg with the target, proposed order and
-end state; `allocations` one row per crossed or market allocation with its outcome.
-An `update` that drops a leg still gets an `audit_legs` row (weight null, target 0,
-proposed order the negative filled quantity), so reconstruction never depends on
-recomputation. `allocations.order_id` joins to `orders` (null for a crossed allocation);
+`close`) with its fate. `lifecycle` is the record's type; `strength` is null for a
+`close`; `strategy_reference` is set only on the `open` row. `fate` is `passed`,
+`scaled`, `vetoed` or `rejected_unsizable`; `factor` is set only for `scaled`, `reason`
+is null only for `passed`. A `close` and a reducing `update` are `passed`. A veto
+because a leg with a nonzero target rounds to zero is `vetoed` with the fixed reason
+"end state rounds to zero on a leg with a nonzero target" and no factor. `audit_legs`
+has one row per leg in the union of the record's legs and the intent's legs with nonzero
+filled quantity, with the target, proposed order and end state: a leg the record does not
+carry (a dropped leg, every leg of a `close`) has weight null, target 0, proposed order
+the negative filled quantity and end state 0, and a `close` of an intent without
+holdings has no leg rows. For `vetoed` and `rejected_unsizable` the end state is the
+filled quantity (holdings unchanged); for `rejected_unsizable` target and proposed order
+are null. Reconstruction never depends on recomputation. `allocations` has one row per
+crossed or market allocation with its outcome, `filled` or `expired`; for an expired
+allocation `price` is null and `commission_share` is 0.00. `allocations.order_id` joins to `orders` (null for a crossed allocation);
 `fill_session` is stored on the allocation because a crossed allocation has no order;
 `price` is the fill price or the cross's reference price. Orders join to `fills`, and
 `cost_lines.fill_id` joins to `fills`.
