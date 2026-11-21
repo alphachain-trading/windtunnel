@@ -11,6 +11,10 @@ Stage 1 is cut into epic [#51](https://github.com/alphachain-trading/windtunnel/
 strategy ([#53](https://github.com/alphachain-trading/windtunnel/issues/53)), and the concrete tolerance values are decided in
 [#67](https://github.com/alphachain-trading/windtunnel/issues/67).
 
+Amended: 2026-11-21 ([#63](https://github.com/alphachain-trading/windtunnel/issues/63)):
+test components are covered by the code identity instead of strict mode; the golden
+run's test side may be not reproducible without an option.
+
 ## Context
 
 windtunnel has no oracle: nothing has to match statarb_sim, and no external engine is
@@ -73,8 +77,8 @@ Two test-only strategies make runs controllable:
 - **Probe strategy**: its intents depend on every value in its data view, so a leak
   changes a decision (see the causality contract test).
 
-Both live in `tests/components/`, named by import path in run configs; strict mode
-accepts them because they resolve inside the repo checkout (ADR 0004). So that a later
+Both live in `tests/components/`, named by import path in run configs; they are
+local code, covered by the code identity (ADR 0004). So that a later
 move is a pure file move:
 
 - test components have no runtime dependency on pytest, and none on test cases or
@@ -191,9 +195,9 @@ Every result table and both Stage 1 artifacts (`performance_metrics` with total 
 `per_intent_pnl`) are non-empty, so every digest guards something. Golden runs for
 Stage 2 are out of scope.
 
-**Two sides.** The stored reference must be generated from a clean tree
-(`reproducible: true`). The test side may be unreproducible (a dirty tree during
-development, `allow_unreproducible`); it is only compared and never becomes a reference.
+**Two sides.** The stored reference must be generated from a reproducible run
+(`reproducible: true`). The test side may be not reproducible (changed or untracked code
+during development); it is only compared and never becomes a reference.
 "Unreproducible runs never serve as references" (ADR 0004, ADR 0006) applies to the
 reference side only.
 
@@ -205,8 +209,8 @@ provenance is needed to choose the comparison mode. The snapshot is committed un
 `tests/fixtures/snapshots/<snapshot-id>/` (ADR 0002).
 
 **Comparison.** The test decides the mode from the provenance fields OS, libc, CPU
-architecture and model, Python build and installed distributions; the git SHA and the
-dirty flag are not part of the match.
+architecture and model, Python build and installed distributions; the code identity and
+the retrieval metadata are not part of the match.
 
 - Matching platform: the fingerprints must be equal; on a mismatch the per-table digests
   name the differing tables. The artifacts are compared exactly.

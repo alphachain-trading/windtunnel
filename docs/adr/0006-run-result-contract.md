@@ -13,6 +13,10 @@ decided.
 Amended: 2026-11-16 ([#53](https://github.com/alphachain-trading/windtunnel/issues/53)):
 the decimal columns have precision 38.
 
+Amended: 2026-11-21 ([#63](https://github.com/alphachain-trading/windtunnel/issues/63)):
+`reproducible` means retrievable (ADR 0004); run IDs differ across code changes, not
+across commits.
+
 ## Context
 
 [#10](https://github.com/alphachain-trading/windtunnel/issues/10) asks what a run result
@@ -33,7 +37,7 @@ Earlier tickets left constraints on it:
 - [#8](https://github.com/alphachain-trading/windtunnel/issues/8),
   [ADR 0004](0004-run-config-and-provenance.md): the run result stores the canonical run
   config, its ID, the provenance, the run ID and started-at; Persistence never overwrites;
-  runs started with `allow_unreproducible` are flagged; fee lines and borrow are separate
+  runs that are not reproducible are flagged; fee lines and borrow are separate
   cost lines; open positions are reported at the final mark because nothing is
   liquidated.
 - [#9](https://github.com/alphachain-trading/windtunnel/issues/9),
@@ -172,16 +176,16 @@ result. Leftover temporary directories are ignored and may be cleaned.
 
 **Reproducibility flag.** `reproducible` is a top-level boolean in the manifest, so
 Analysis can filter without reading the provenance. It is false exactly when the
-provenance records `dirty: true` or rejected distributions (ADR 0004); Run checks that
-invariant before writing. The fingerprint is still computed. Unreproducible runs have
-unique run IDs and never serve as references.
+provenance records a reason why the run is not reproducible (ADR 0004, Reproducible);
+the provenance enforces that invariant on construction, before anything is written. The
+fingerprint is still computed. Runs that are not reproducible never serve as references.
 
 ### Fingerprint
 
 **Scope.** The fingerprint covers the result tables and the `result_schema_version`. It
 does not cover the run config, any ID, the snapshot ID, provenance, run metadata or
-artifacts. Golden runs compare across commits, where the run IDs differ because the git
-SHA differs, so identity cannot be part of it; for a repeat run with an existing run ID
+artifacts. Golden runs compare across commits, where the run IDs differ because the code
+identity differs, so identity cannot be part of it; for a repeat run with an existing run ID
 the identity is equal by construction. A result schema version bump changes every fingerprint on
 purpose.
 
