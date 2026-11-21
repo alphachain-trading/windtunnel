@@ -5,9 +5,13 @@ temporary data root through `WINDTUNNEL_DATA` and a working directory outside th
 Running it as a script puts its directory on `sys.path`, which makes the demo's own
 module importable for Run. A new demo is covered without test changes.
 
-The snapshot store of the demo's data root (`<data root>/demo-data/<demo>/snapshots/`,
-ADR 0002) must be the same after both runs: a demo reuses its snapshot instead of
-building a new one on every run.
+Demos use the normal data root (ADR 0002, Data root; #64). Its snapshot store must be
+the same after both runs: a demo reuses its snapshot instead of building a new one on
+every run. A demo that executes a run prints its run outcome: `new` on the first start
+and `reproduced` on the second, a repeat run (ADR 0006, Repeat runs), with no second run
+directory and no mismatch. A demo that only builds a snapshot is listed in
+`SNAPSHOT_ONLY` and must not create a run result; every other demo must report both run
+outcomes, so a new demo cannot pass without running.
 
 A demo that needs data from the network has a preparation step (`PREPARATIONS`, by demo
 name), run before its two runs. It builds the demo's own request in-process into a
@@ -72,7 +76,7 @@ def _prepare_yfinance_snapshot(
             return yr.response(bases[self._ticker], dates)
 
     monkeypatch.setattr(yfinance, "Ticker", FixtureTicker)
-    demo_root = resolve_data_root(data_root / "demo-data" / demo.stem)
+    demo_root = resolve_data_root(data_root)
     scratch_store = data_root / "scratch-snapshots"
     scratch_store.mkdir()
     snapshot_id = build_yfinance_snapshot(scratch_store, demo_root.download_cache, request)
@@ -82,6 +86,9 @@ def _prepare_yfinance_snapshot(
 PREPARATIONS: dict[str, Callable[[Path, Path, pytest.MonkeyPatch], pa.Table]] = {
     "yfinance_snapshot": _prepare_yfinance_snapshot,
 }
+
+# Demos that build a snapshot and execute no run.
+SNAPSHOT_ONLY = frozenset({"yfinance_snapshot"})
 
 
 def test_demos_are_found() -> None:
@@ -94,13 +101,13 @@ def test_a_demo_runs_twice_in_a_row(
 ) -> None:
     data_root = tmp_path / "data"
     data_root.mkdir()
-    (data_root / "demo-data" / demo.stem).mkdir(parents=True)
     prepared = (
         PREPARATIONS[demo.stem](demo, data_root, monkeypatch) if demo.stem in PREPARATIONS else None
     )
     env = {**os.environ, "WINDTUNNEL_DATA": str(data_root)}
-    snapshot_store = data_root / "demo-data" / demo.stem / "snapshots"
+    snapshot_store = data_root / "snapshots"
     listings: list[list[str]] = []
+    outputs: list[str] = []
     for attempt in (1, 2):
         result = subprocess.run(
             [sys.executable, str(demo)],
@@ -113,10 +120,20 @@ def test_a_demo_runs_twice_in_a_row(
         )
         assert result.returncode == 0, f"attempt {attempt}:\n{result.stdout}{result.stderr}"
         listings.append(sorted(p.name for p in snapshot_store.iterdir()))
+        outputs.append(result.stdout)
 
     first, second = listings
     assert first, f"no snapshot in {snapshot_store}"
     assert second == first
+    runs = data_root / "runs"
+    if demo.stem in SNAPSHOT_ONLY:
+        assert not runs.exists()
+        assert all("run outcome:" not in output for output in outputs)
+    else:
+        assert "run outcome: new" in outputs[0].splitlines()
+        assert "run outcome: reproduced" in outputs[1].splitlines()
+        assert len([p for p in runs.iterdir() if not p.name.startswith(".")]) == 1
+        assert not (runs / ".mismatch").exists()
     if prepared is not None:
         (snapshot_id,) = second
         assert read_snapshot(snapshot_store, snapshot_id).instruments == prepared

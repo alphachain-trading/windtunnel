@@ -26,8 +26,8 @@ must be deleted first, because `find_snapshot` refuses two snapshots for one req
 Daily bars only, because the snapshot format is session-based (ADR 0002). Yahoo data
 stays local and is for personal use only; do not share or publish it.
 
-The demo works in its own data root `<data root>/demo-data/yfinance_snapshot/` (like
-`first_run`; transitional until #64). Its snapshot and its download cache are kept.
+The demo uses the normal data root (ADR 0002, Data root). Its snapshot and its download
+cache are kept.
 Everything here uses only the public windtunnel API.
 """
 
@@ -45,8 +45,6 @@ from windtunnel.snapshot import (
     read_snapshot,
 )
 
-DEMO = "yfinance_snapshot"
-
 
 def snapshot_request() -> SnapshotRequest:
     return SnapshotRequest(
@@ -60,21 +58,19 @@ def snapshot_request() -> SnapshotRequest:
 
 def main() -> None:
     configure_console_logging()
-    demo_path = resolve_data_root().path / "demo-data" / DEMO
-    demo_path.mkdir(parents=True, exist_ok=True)
-    demo_root = resolve_data_root(demo_path)
-    demo_root.snapshot_store.mkdir(exist_ok=True)
+    data_root = resolve_data_root()
+    data_root.snapshot_store.mkdir(exist_ok=True)
 
     request = snapshot_request()
-    snapshot_id = find_snapshot(demo_root.snapshot_store, request)
+    snapshot_id = find_snapshot(data_root.snapshot_store, request)
     if snapshot_id is None:
         snapshot_id = build_yfinance_snapshot(
-            demo_root.snapshot_store, demo_root.download_cache, request
+            data_root.snapshot_store, data_root.download_cache, request
         )
 
-    snapshot = read_snapshot(demo_root.snapshot_store, snapshot_id)
+    snapshot = read_snapshot(data_root.snapshot_store, snapshot_id)
     print(f"snapshot ID: {snapshot_id}")
-    print(f"snapshot path: {demo_root.snapshot_store / snapshot_id}")
+    print(f"snapshot path: {data_root.snapshot_store / snapshot_id}")
     print(f"sessions: {snapshot.calendar.num_rows}")
     print(f"calendar time zone: {snapshot.manifest.calendar_timezone}")
     for row in snapshot.instruments.to_pylist():
