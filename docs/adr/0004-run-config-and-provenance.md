@@ -56,6 +56,11 @@ Git commit and state are retrieval metadata only. Strict mode, `allow_unreproduc
 and started at in the run ID are dropped; `reproducible` means retrievable; Run fails
 when local modules are loaded during the run.
 
+Amended: 2026-11-21 ([#64](https://github.com/alphachain-trading/windtunnel/issues/64)):
+the run option `on_existing_run` (`fail`, `skip`, `verify`, default `verify`) decides what
+a repeat run does; a run option may have a default; a mismatched result is kept in a
+mismatch directory ([ADR 0006](0006-run-result-contract.md)).
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -296,10 +301,12 @@ is no lockfile in the Run contract and no lockfile comparison at run start.
 **Run ID.** SHA-256 of the canonical tuple (run config ID, code identity, environment):
 JSON with sorted keys, no whitespace, UTF-8. Persistence derives the run's location from
 it. Changed local code or a changed environment gives a new run ID; a new commit that
-leaves the loaded code unchanged does not. A repeat run with an existing run ID is a reproducibility check: Persistence
-compares the fingerprints of the two run results ([ADR 0006](0006-run-result-contract.md))
-and fails on any difference; it never overwrites. The new result of a failed check is
-quarantined, not discarded. Wall-clock times
+leaves the loaded code unchanged does not. A repeat run with an existing run ID is, by default, a reproducibility check:
+Persistence compares the fingerprints of the two run results and fails on any
+difference; it never overwrites. The new result of a failed check is kept in a mismatch
+directory, not discarded. The run option `on_existing_run` can instead fail the run up
+front or return the stored run result without running
+([ADR 0006](0006-run-result-contract.md), Repeat runs). Wall-clock times
 (e.g. started at) are run metadata (#10), not provenance, so they do not change the run
 ID.
 
@@ -308,7 +315,8 @@ the run ID: its structure, its components (import path and interface members), t
 parameters, the backend and whether the backend supports the fill convention. Such a run
 config is invalid: it has no run config ID and yields no run ID, no run log and no run
 result. Checks that need the state of the data root (the snapshot in the store, the
-history start, the minimum history, an existing run result) and component construction
+history start, the minimum history, an existing run result under `on_existing_run`
+`"fail"`) and component construction
 run after the run ID; their failures are written to the run log. Resolving the data root
 and recording provenance also precede the run ID; they are not checks of the run config.
 Recording provenance fails when a local module's file cannot be read or a component's
@@ -343,7 +351,10 @@ retrieval metadata records each repository's commit.
 ### Run options
 
 Run options do not affect the result and are part of neither the run config nor the
-run ID: trace mode, progress output, parallelism and the per-run log file (on by default, can be switched off per call). The output location is not an
+run ID: trace mode, progress output, parallelism, the per-run log file (on by default,
+can be switched off per call) and `on_existing_run` (`fail`, `skip` or `verify`, default
+`verify`; [ADR 0006](0006-run-result-contract.md), Repeat runs). Unlike the run config, a
+run option may have a default, because it does not affect the result. The output location is not an
 option: Persistence derives it from the run ID under the base directory `runs/` of the
 data root ([ADR 0002](0002-snapshot.md)), which the entry point
 passes to it explicitly. The per-run log file is not part of the run result and not an
