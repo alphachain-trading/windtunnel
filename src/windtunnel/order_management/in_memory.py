@@ -14,8 +14,13 @@ from decimal import Decimal
 from types import MappingProxyType
 
 from windtunnel.kernel import (
+    CASH_QUANTUM,
+    AllocationKind,
+    AllocationOutcome,
+    AllocationRow,
     AuditLegRow,
     AuditRecordRow,
+    CostLineRow,
     ExpiryReason,
     FateKind,
     Fill,
@@ -197,6 +202,49 @@ class InMemoryOrderManagement:
 
     def audit_legs_table(self) -> tuple[AuditLegRow, ...]:
         return tuple(self._audit_legs)
+
+    def allocations_table(self, cost_lines: Sequence[CostLineRow]) -> tuple[AllocationRow, ...]:
+        commission: dict[int, Decimal] = {}
+        for line in cost_lines:
+            if line.fill_id is not None:
+                commission[line.fill_id] = commission.get(line.fill_id, Decimal(0)) + line.amount
+        rows = []
+        for order_id, entry in self._entries.items():
+            fill_id = self._fill_of_order.get(order_id)
+            expiry = self._expiries.get(order_id)
+            if len(entry.allocations) != 1:
+                # Until #61 the order's single market allocation takes all its fee lines
+                # (constraint from #57); the pro-rata split is #61.
+                raise OrderManagementError(f"order {order_id}: the commission split is #61")
+            for allocation in entry.allocations:
+                if fill_id is not None:
+                    fill = self._fills[fill_id]
+                    fill_session: Session | None = fill.session
+                    outcome, reason = AllocationOutcome.FILLED, None
+                    price: Decimal | None = fill.fill_price
+                    share = commission.get(fill_id, Decimal(0)).quantize(CASH_QUANTUM)
+                elif expiry is not None:
+                    fill_session, outcome = expiry.fill_session, AllocationOutcome.EXPIRED
+                    reason, price, share = expiry.reason, None, Decimal("0.00")
+                else:
+                    raise OrderManagementError(f"order {order_id} has neither a fill nor an expiry")
+                rows.append(
+                    AllocationRow(
+                        strategy_id=allocation.strategy_id,
+                        intent_id=allocation.intent_id,
+                        session=entry.order.decision_session,
+                        instrument=allocation.instrument,
+                        kind=AllocationKind.MARKET,
+                        quantity=allocation.quantity,
+                        order_id=order_id,
+                        fill_session=fill_session,
+                        outcome=outcome,
+                        expiry_reason=reason,
+                        price=price,
+                        commission_share=share,
+                    )
+                )
+        return tuple(rows)
 
     def orders_table(self) -> tuple[OrderRow, ...]:
         rows = []

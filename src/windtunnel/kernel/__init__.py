@@ -35,6 +35,9 @@ from windtunnel.kernel.run_config import (
     canonical_run_config,
 )
 from windtunnel.kernel.run_result import (
+    AllocationKind,
+    AllocationOutcome,
+    AllocationRow,
     AuditLegRow,
     AuditRecordRow,
     CostKind,
@@ -58,6 +61,9 @@ __all__ = [
     "CASH_QUANTUM",
     "CONFIG_SCHEMA_VERSION",
     "PRICE_QUANTUM",
+    "AllocationKind",
+    "AllocationOutcome",
+    "AllocationRow",
     "AuditLegRow",
     "AuditRecordRow",
     "ComponentConfig",

@@ -2,7 +2,7 @@
 
 One tuple of frozen row dataclasses per result table; only Persistence knows the Arrow
 schema. Stage 1 subset (#53): `ledger_cash`, `ledger_positions`, `cost_lines`, `orders`,
-`fills`. The audit rows (#59) are kept by Order management.
+`fills`; #59 adds the audit trail: `audit_records`, `audit_legs`, `allocations`.
 """
 
 from __future__ import annotations
@@ -38,6 +38,20 @@ class FateKind(StrEnum):
     SCALED = "scaled"
     VETOED = "vetoed"
     REJECTED_UNSIZABLE = "rejected_unsizable"
+
+
+class AllocationKind(StrEnum):
+    """The closed set of `allocations.kind`; crossed allocations are #61."""
+
+    MARKET = "market"
+    CROSSED = "crossed"
+
+
+class AllocationOutcome(StrEnum):
+    """The closed set of `allocations.outcome` (ADR 0005, Feedback)."""
+
+    FILLED = "filled"
+    EXPIRED = "expired"
 
 
 class OrderStatus(StrEnum):
@@ -171,6 +185,30 @@ class AuditLegRow:
 
 
 @dataclass(frozen=True, slots=True)
+class AllocationRow:
+    """One row of `allocations` (ADR 0006, Audit trail; decision 3 on #59).
+
+    `session` is the decision session. `order_id` is None for a crossed allocation;
+    `fill_session` is None for a fill slot after the period end; `expiry_reason` is None
+    exactly for `filled`. `price` is the fill price (or a cross's reference price) at
+    scale 6, None when expired; `commission_share` is at scale 2, 0.00 when expired.
+    """
+
+    strategy_id: str
+    intent_id: str
+    session: Session
+    instrument: Instrument
+    kind: AllocationKind
+    quantity: int
+    order_id: int | None
+    fill_session: Session | None
+    outcome: AllocationOutcome
+    expiry_reason: ExpiryReason | None
+    price: Decimal | None
+    commission_share: Decimal
+
+
+@dataclass(frozen=True, slots=True)
 class ResultTables:
     """The result tables of one run, rows in creation order."""
 
@@ -179,6 +217,9 @@ class ResultTables:
     cost_lines: tuple[CostLineRow, ...]
     orders: tuple[OrderRow, ...]
     fills: tuple[FillRow, ...]
+    audit_records: tuple[AuditRecordRow, ...]
+    audit_legs: tuple[AuditLegRow, ...]
+    allocations: tuple[AllocationRow, ...]
 
 
 class RunOutcome(StrEnum):

@@ -37,6 +37,7 @@ from windtunnel.backends.native import NativeBackend
 from windtunnel.kernel import (
     ComponentConfig,
     ExpiryReason,
+    FateKind,
     FillConvention,
     FillRow,
     Instrument,
@@ -286,6 +287,10 @@ def test_the_data_view_shows_a_missing_close_as_nan(data_root: Path, missing: st
     assert tables.orders == (
         OrderRow(1, S1, BBB, -50, S2, PriceField.OPEN, OrderStatus.FILLED, None),
     )
+    assert [(r.intent_id, r.fate, r.reason) for r in tables.audit_records] == [
+        ("long", FateKind.REJECTED_UNSIZABLE, f"no close for {AAA} at decision time"),
+        ("short", FateKind.PASSED, None),
+    ]
 
 
 def test_an_order_without_a_price_at_its_fill_slot_expires(data_root: Path) -> None:

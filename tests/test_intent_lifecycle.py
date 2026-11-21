@@ -15,15 +15,24 @@ from typing import Any
 
 import pytest
 
-from tests.cost_configs import ZERO_BORROW, ZERO_COMMISSION, ZERO_SLIPPAGE
+from tests.cost_configs import ZERO_BORROW, ZERO_COMMISSION, ZERO_SLIPPAGE, commission
 from tests.synthetic_paths import constant, gap
 from tests.synthetic_snapshots import build_snapshot
 from windtunnel.kernel import (
+    AllocationKind,
+    AllocationOutcome,
+    AllocationRow,
+    AuditLegRow,
+    AuditRecordRow,
     ComponentConfig,
+    CostKind,
+    ExpiryReason,
+    FateKind,
     FillConvention,
     InitialCapital,
     Instrument,
     LedgerPositionRow,
+    Lifecycle,
     OrderRow,
     OrderStatus,
     PriceField,
@@ -155,6 +164,63 @@ def positions(tables: ResultTables, session: Session) -> dict[Instrument, int]:
     return {r.instrument: r.quantity for r in tables.ledger_positions if r.session == session}
 
 
+def record(
+    intent_id: str,
+    session: Session,
+    lifecycle: Lifecycle,
+    strength: float | None,
+    fate: FateKind = FateKind.PASSED,
+    factor: float | None = None,
+    reason: str | None = None,
+) -> AuditRecordRow:
+    return AuditRecordRow(
+        "scripted", intent_id, session, lifecycle, strength, None, fate, factor, reason
+    )
+
+
+def leg(
+    intent_id: str,
+    session: Session,
+    instrument: Instrument,
+    weight: float | None,
+    target: int | None,
+    proposed_order: int | None,
+    end_state: int,
+) -> AuditLegRow:
+    return AuditLegRow(
+        "scripted", intent_id, session, instrument, weight, target, proposed_order, end_state
+    )
+
+
+def filled(
+    intent_id: str,
+    session: Session,
+    instrument: Instrument,
+    quantity: int,
+    order_id: int,
+    fill_session: Session,
+    price: str,
+    commission_share: str = "0.00",
+) -> AllocationRow:
+    return AllocationRow(
+        "scripted",
+        intent_id,
+        session,
+        instrument,
+        AllocationKind.MARKET,
+        quantity,
+        order_id,
+        fill_session,
+        AllocationOutcome.FILLED,
+        None,
+        Decimal(price),
+        Decimal(commission_share),
+    )
+
+
+OPEN_, UPDATE_, CLOSE_ = Lifecycle.OPEN, Lifecycle.UPDATE, Lifecycle.CLOSE
+
+
 # --- update and close ---------------------------------------------------------------
 
 
@@ -184,6 +250,30 @@ def test_an_update_that_drops_and_adds_legs_and_its_close(data_root: Path) -> No
     assert positions(tables, S3) == {BBB: -25, CCC: 20}
     assert positions(tables, S4) == {}
     assert {r.cash for r in tables.ledger_cash} == {Decimal("100000.00")}
+    assert tables.audit_records == (
+        record("pair", S1, OPEN_, 1.0),
+        record("pair", S2, UPDATE_, 1.0),
+        record("pair", S3, CLOSE_, None),
+    )
+    # One leg row per leg of the record or with nonzero filled quantity; a leg the record
+    # does not carry has weight null, target 0, proposed order minus filled, end state 0.
+    assert tables.audit_legs == (
+        leg("pair", S1, AAA, 1.0, 50, 50, 50),
+        leg("pair", S1, BBB, -1.0, -25, -25, -25),
+        leg("pair", S2, BBB, -1.0, -25, 0, -25),
+        leg("pair", S2, CCC, 1.0, 20, 20, 20),
+        leg("pair", S2, AAA, None, 0, -50, 0),
+        leg("pair", S3, BBB, None, 0, 25, 0),
+        leg("pair", S3, CCC, None, 0, -20, 0),
+    )
+    assert tables.allocations == (
+        filled("pair", S1, AAA, 50, 1, S2, "10.000000"),
+        filled("pair", S1, BBB, -25, 2, S2, "20.000000"),
+        filled("pair", S2, AAA, -50, 3, S3, "10.000000"),
+        filled("pair", S2, CCC, 20, 4, S3, "25.000000"),
+        filled("pair", S3, BBB, 25, 5, S4, "20.000000"),
+        filled("pair", S3, CCC, -20, 6, S4, "25.000000"),
+    )
 
 
 def test_an_update_or_close_after_the_close_fails_the_run(data_root: Path) -> None:
@@ -213,6 +303,20 @@ def test_a_rejected_update_leaves_the_holdings_and_the_intent_active(data_root: 
         (S3, AAA, -50),
         (S3, BBB, 25),
     ]
+    # Rejected: target and proposed order null, end state the filled quantity.
+    assert tables.audit_records[1] == record(
+        "pair",
+        S2,
+        UPDATE_,
+        1.0,
+        FateKind.REJECTED_UNSIZABLE,
+        reason=f"no close for {CCC} at decision time",
+    )
+    assert [r for r in tables.audit_legs if r.session == S2] == [
+        leg("pair", S2, BBB, -1.0, None, None, -25),
+        leg("pair", S2, CCC, 1.0, None, None, 0),
+        leg("pair", S2, AAA, None, None, None, 50),
+    ]
 
 
 def test_an_active_intent_with_zero_quantity_closes_without_orders(data_root: Path) -> None:
@@ -232,6 +336,23 @@ def test_an_active_intent_with_zero_quantity_closes_without_orders(data_root: Pa
         (2, S2, AAA, -100, FILLED),
         (3, S2, CCC, 40, OrderStatus.EXPIRED),
     ]
+    # The close of an intent without holdings has its record row and no leg rows.
+    assert tables.audit_records[-1] == record("x", S3, CLOSE_, None)
+    assert [r for r in tables.audit_legs if r.session == S3] == []
+    assert tables.allocations[-1] == AllocationRow(
+        "scripted",
+        "x",
+        S2,
+        CCC,
+        AllocationKind.MARKET,
+        40,
+        3,
+        S3,
+        AllocationOutcome.EXPIRED,
+        ExpiryReason.MISSING_PRICE,
+        None,
+        Decimal("0.00"),
+    )
     run_fails(
         data_root / "again",
         (*entries, {"session": S4, "intents": (update("x", ("AAA", 1.0)),)}),
@@ -279,6 +400,34 @@ def test_a_leg_that_rounds_to_zero_shares_makes_the_open_unsizable(data_root: Pa
         ),
     )
     assert tables.orders == (OrderRow(1, S1, CCC, 40, S2, OPEN, FILLED, None),)
+    assert tables.audit_records[0] == record(
+        "x",
+        S1,
+        OPEN_,
+        1.0,
+        FateKind.REJECTED_UNSIZABLE,
+        reason=f"{BBB} rounds to zero shares",
+    )
+    assert [r for r in tables.audit_legs if r.intent_id == "x"] == [
+        leg("x", S1, AAA, 1000.0, None, None, 0),
+        leg("x", S1, BBB, 1.0, None, None, 0),
+    ]
+
+
+def test_a_portfolio_construction_rejection_is_recorded(data_root: Path) -> None:
+    portfolio_construction = ComponentConfig(
+        "tests.components.misbehaving:MisbehavingPortfolioConstruction",
+        {"fault": "rejected_unsizable"},
+    )
+    tables = run_tables(
+        data_root,
+        schedule((S1, (open_("x", ("AAA", 1.0)),))),
+        portfolio_construction=portfolio_construction,
+    )
+    assert tables.orders == ()
+    assert tables.audit_records == (
+        record("x", S1, OPEN_, 1.0, FateKind.REJECTED_UNSIZABLE, reason="scripted rejection"),
+    )
 
 
 # --- one failing run per invalid-intent class -----------------------------------------
@@ -358,7 +507,7 @@ def test_an_invalid_record_fails_the_run(
     run_fails(data_root, entries, message)
 
 
-def test_positions_follow_the_filled_quantities(data_root: Path) -> None:
+def test_a_reducing_update_trades_without_a_risk_manager_decision(data_root: Path) -> None:
     # A reducing update (drop BBB) passes without a Risk manager decision under OneShare.
     tables = run_tables(
         data_root,
@@ -437,6 +586,21 @@ def test_a_scaled_ratio_changing_update_matches_the_hand_derived_values(data_roo
     assert [r.cash for r in tables.ledger_cash] == [Decimal("100000.00")] * 2 + [
         Decimal("100360.00")
     ] * 2
+    assert tables.audit_records == (
+        record("pair", S1, OPEN_, 1.0),
+        record("pair", S2, UPDATE_, 1.0, FateKind.SCALED, 0.75, "scripted cap"),
+    )
+    assert tables.audit_legs == (
+        leg("pair", S1, AAA, 1.0, 50, 50, 50),
+        leg("pair", S1, BBB, -1.0, -25, -25, -25),
+        leg("pair", S2, AAA, 1.0, 25, -25, 18),
+        leg("pair", S2, BBB, -3.0, -37, -12, -27),
+    )
+    # Netting receives end state minus filled: the allocations' quantities.
+    assert tables.allocations[2:] == (
+        filled("pair", S2, AAA, -32, 3, S3, "10.000000"),
+        filled("pair", S2, BBB, -2, 4, S3, "20.000000"),
+    )
 
 
 def test_a_leg_whose_scaled_end_state_rounds_to_zero_vetoes_the_intent(data_root: Path) -> None:
@@ -445,6 +609,21 @@ def test_a_leg_whose_scaled_end_state_rounds_to_zero_vetoes_the_intent(data_root
     entries = schedule((S1, (open_("pair", ("AAA", 1.0), ("BBB", -1.0)),)))
     tables = run_tables(data_root, entries, risk_manager=scripted_rm(scale(S1, "pair", 0.03125)))
     assert tables.orders == ()
+    assert tables.audit_records == (
+        record(
+            "pair",
+            S1,
+            OPEN_,
+            1.0,
+            FateKind.VETOED,
+            reason="end state rounds to zero on a leg with a nonzero target",
+        ),
+    )
+    assert tables.audit_legs == (
+        leg("pair", S1, AAA, 1.0, 50, 50, 0),
+        leg("pair", S1, BBB, -1.0, -25, -25, 0),
+    )
+    assert tables.allocations == ()
     run_fails(
         data_root / "again",
         (*entries, {"session": S2, "intents": (update("pair", ("AAA", 1.0)),)}),
@@ -478,6 +657,14 @@ def test_a_vetoed_mixed_update_leaves_the_holdings_unchanged(data_root: Path) ->
     )
     assert [o.decision_session for o in tables.orders] == [S1, S1]
     assert positions(tables, S4) == {AAA: 1, BBB: -1}
+    assert tables.audit_records[1] == record(
+        "x", S2, UPDATE_, 1.0, FateKind.VETOED, reason="scripted veto"
+    )
+    assert [r for r in tables.audit_legs if r.session == S2] == [
+        leg("x", S2, BBB, -1.0, -1, 0, -1),
+        leg("x", S2, CCC, 1.0, 1, 1, 0),
+        leg("x", S2, AAA, None, 0, -1, 1),
+    ]
 
 
 # --- the reducing classification (OneShare: every leg one share) ----------------------
@@ -610,3 +797,43 @@ def test_the_risk_manager_receives_the_processing_order(data_root: Path) -> None
         (BBB, -2),
         (CCC, 1),
     ]
+
+
+# --- allocations ----------------------------------------------------------------------
+
+
+def test_allocations_carry_outcome_price_and_commission_share(data_root: Path) -> None:
+    # IbkrFixed with a per-share brokerage of 0.01 (cap 100 % of the trade value) and a
+    # CAT fee of 0.0002 per share, everything else 0.
+    # S1 open AAA: 100 shares at 10.00, filled at the S2 open: brokerage 1.00, CAT fee
+    # 0.02, so the order's single market allocation takes 1.02 (constraint from #57).
+    # S4 open BBB: 50 shares; the (1, open) fill slot lies after the period end, so the
+    # allocation expires with no fill session, no price and a share of 0.00.
+    tables = run_tables(
+        data_root,
+        schedule((S1, (open_("a", ("AAA", 1.0)),)), (S4, (open_("b", ("BBB", 1.0)),))),
+        commission=commission(
+            per_share="0.01", max_pct_of_trade_value="1", cat_rate_per_share="0.0002"
+        ),
+    )
+    assert sorted((line.kind, line.amount) for line in tables.cost_lines if line.fill_id == 1) == [
+        (CostKind.BROKERAGE, Decimal("1.00")),
+        (CostKind.CAT_FEE, Decimal("0.02")),
+    ]
+    assert tables.allocations == (
+        filled("a", S1, AAA, 100, 1, S2, "10.000000", "1.02"),
+        AllocationRow(
+            "scripted",
+            "b",
+            S4,
+            BBB,
+            AllocationKind.MARKET,
+            50,
+            2,
+            None,
+            AllocationOutcome.EXPIRED,
+            ExpiryReason.AFTER_END_OF_PERIOD,
+            None,
+            Decimal("0.00"),
+        ),
+    )

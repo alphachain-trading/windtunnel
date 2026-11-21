@@ -3,7 +3,8 @@
 `manifest.json` (result schema version, run ID, run config ID, snapshot ID,
 `reproducible`, the fingerprint and the per-table digests), `run_config.json`,
 `provenance.json` (#63), `run_metadata.json` and `tables/*.parquet` (Stage 1 subset of
-the result tables, #53). The fingerprint is `windtunnel.persistence.fingerprint`.
+the result tables: #53, and the audit trail of #59). The fingerprint is
+`windtunnel.persistence.fingerprint`.
 
 Persistence never rounds: every `Decimal` is checked against its column's scale and
 precision before anything is written, and an off-scale value writes nothing.
@@ -29,14 +30,21 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from windtunnel.kernel import (
+    AllocationKind,
+    AllocationOutcome,
+    AllocationRow,
+    AuditLegRow,
+    AuditRecordRow,
     CostKind,
     CostLineRow,
     ExpiryReason,
+    FateKind,
     FillRow,
     Instrument,
     JsonValue,
     LedgerCashRow,
     LedgerPositionRow,
+    Lifecycle,
     OrderRow,
     OrderStatus,
     PriceField,
@@ -53,7 +61,7 @@ from windtunnel.persistence.errors import (
 )
 from windtunnel.persistence.fingerprint import fingerprint, table_digest
 
-RESULT_SCHEMA_VERSION: Final = 2
+RESULT_SCHEMA_VERSION: Final = 3
 MANIFEST_FILE: Final = "manifest.json"
 RUN_CONFIG_FILE: Final = "run_config.json"
 PROVENANCE_FILE: Final = "provenance.json"
@@ -72,7 +80,8 @@ def _schema(fields: list[tuple[str, pa.DataType]]) -> pa.Schema:
     return pa.schema(fields)
 
 
-# Result schema version 2, Stage 1 tables (ADR 0006, Result tables; amended precision).
+# Result schema version 3, Stage 1 tables (ADR 0006, Result tables; amended precision;
+# the audit trail of #59).
 SCHEMAS: Final = {
     "ledger_cash": _schema([("session", pa.date32()), ("cash", _CASH)]),
     "ledger_positions": _schema(
@@ -116,6 +125,47 @@ SCHEMAS: Final = {
             ("fill_price", _PRICE),
         ]
     ),
+    "audit_records": _schema(
+        [
+            ("strategy_id", pa.string()),
+            ("intent_id", pa.string()),
+            ("session", pa.date32()),
+            ("lifecycle", pa.string()),
+            ("strength", pa.float64()),
+            ("strategy_reference", pa.string()),
+            ("fate", pa.string()),
+            ("factor", pa.float64()),
+            ("reason", pa.string()),
+        ]
+    ),
+    "audit_legs": _schema(
+        [
+            ("strategy_id", pa.string()),
+            ("intent_id", pa.string()),
+            ("session", pa.date32()),
+            ("instrument", pa.string()),
+            ("weight", pa.float64()),
+            ("target", pa.int64()),
+            ("proposed_order", pa.int64()),
+            ("end_state", pa.int64()),
+        ]
+    ),
+    "allocations": _schema(
+        [
+            ("strategy_id", pa.string()),
+            ("intent_id", pa.string()),
+            ("session", pa.date32()),
+            ("instrument", pa.string()),
+            ("kind", pa.string()),
+            ("quantity", pa.int64()),
+            ("order_id", pa.int64()),
+            ("fill_session", pa.date32()),
+            ("outcome", pa.string()),
+            ("expiry_reason", pa.string()),
+            ("price", _PRICE),
+            ("commission_share", _CASH),
+        ]
+    ),
 }
 
 # The key of each result table (ADR 0006, Result tables); the fingerprint sorts by it.
@@ -125,6 +175,9 @@ KEYS: Final[dict[str, tuple[str, ...]]] = {
     "cost_lines": ("session", "instrument", "kind", "fill_id"),
     "orders": ("order_id",),
     "fills": ("fill_id",),
+    "audit_records": ("strategy_id", "intent_id", "session"),
+    "audit_legs": ("strategy_id", "intent_id", "session", "instrument"),
+    "allocations": ("strategy_id", "intent_id", "session", "instrument", "kind"),
 }
 
 # The keys of `manifest.json`; the writer writes exactly these.
@@ -217,6 +270,9 @@ def _arrow_tables(tables: ResultTables) -> dict[str, pa.Table]:
         "cost_lines": tables.cost_lines,
         "orders": tables.orders,
         "fills": tables.fills,
+        "audit_records": tables.audit_records,
+        "audit_legs": tables.audit_legs,
+        "allocations": tables.allocations,
     }
     # Check every table before building any, so an off-scale value writes nothing.
     columns = {name: _columns(name, table_rows) for name, table_rows in rows.items()}
@@ -385,6 +441,41 @@ _ROW_READERS: Final[dict[str, Callable[[dict[str, Any]], object]]] = {
         reference_price=r["reference_price"],
         fill_price=r["fill_price"],
     ),
+    "audit_records": lambda r: AuditRecordRow(
+        strategy_id=r["strategy_id"],
+        intent_id=r["intent_id"],
+        session=_session(r["session"]),
+        lifecycle=Lifecycle(r["lifecycle"]),
+        strength=r["strength"],
+        strategy_reference=r["strategy_reference"],
+        fate=FateKind(r["fate"]),
+        factor=r["factor"],
+        reason=r["reason"],
+    ),
+    "audit_legs": lambda r: AuditLegRow(
+        strategy_id=r["strategy_id"],
+        intent_id=r["intent_id"],
+        session=_session(r["session"]),
+        instrument=Instrument(r["instrument"]),
+        weight=r["weight"],
+        target=r["target"],
+        proposed_order=r["proposed_order"],
+        end_state=r["end_state"],
+    ),
+    "allocations": lambda r: AllocationRow(
+        strategy_id=r["strategy_id"],
+        intent_id=r["intent_id"],
+        session=_session(r["session"]),
+        instrument=Instrument(r["instrument"]),
+        kind=AllocationKind(r["kind"]),
+        quantity=r["quantity"],
+        order_id=r["order_id"],
+        fill_session=_optional_session(r["fill_session"]),
+        outcome=AllocationOutcome(r["outcome"]),
+        expiry_reason=None if r["expiry_reason"] is None else ExpiryReason(r["expiry_reason"]),
+        price=r["price"],
+        commission_share=r["commission_share"],
+    ),
 }
 
 
@@ -423,5 +514,8 @@ def read_run_result(run_dir: Path) -> StoredRunResult:
             cost_lines=_read_rows(run_dir, "cost_lines"),
             orders=_read_rows(run_dir, "orders"),
             fills=_read_rows(run_dir, "fills"),
+            audit_records=_read_rows(run_dir, "audit_records"),
+            audit_legs=_read_rows(run_dir, "audit_legs"),
+            allocations=_read_rows(run_dir, "allocations"),
         ),
     )

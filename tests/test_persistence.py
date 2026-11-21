@@ -20,12 +20,18 @@ import pytest
 
 from tests.cost_configs import ZERO_BORROW, ZERO_COMMISSION, ZERO_SLIPPAGE
 from windtunnel.kernel import (
+    AllocationKind,
+    AllocationOutcome,
+    AllocationRow,
+    AuditLegRow,
+    AuditRecordRow,
     ComponentConfig,
     CostKind,
     CostLineRow,
     Distribution,
     Environment,
     ExpiryReason,
+    FateKind,
     FillConvention,
     FillRow,
     InitialCapital,
@@ -33,6 +39,7 @@ from windtunnel.kernel import (
     Instrument,
     LedgerCashRow,
     LedgerPositionRow,
+    Lifecycle,
     LocalModule,
     OrderRow,
     OrderStatus,
@@ -99,6 +106,26 @@ TABLES = ResultTables(
     ),
     orders=(OrderRow(1, S1, AAA, 10, S2, PriceField.OPEN, OrderStatus.FILLED, None),),
     fills=(FillRow(1, 1, S2, AAA, 10, Decimal("10.000000"), Decimal("10.000000")),),
+    audit_records=(
+        AuditRecordRow("s", "x", S1, Lifecycle.OPEN, 1.0, None, FateKind.PASSED, None, None),
+    ),
+    audit_legs=(AuditLegRow("s", "x", S1, AAA, 1.0, 10, 10, 10),),
+    allocations=(
+        AllocationRow(
+            "s",
+            "x",
+            S1,
+            AAA,
+            AllocationKind.MARKET,
+            10,
+            1,
+            S2,
+            AllocationOutcome.FILLED,
+            None,
+            Decimal("10.000000"),
+            Decimal("1.00"),
+        ),
+    ),
 )
 
 PROVENANCE = Provenance(
@@ -149,15 +176,24 @@ def test_round_trip(tmp_path: Path) -> None:
     digests = manifest.pop("table_digests")
     fingerprint = manifest.pop("fingerprint")
     assert manifest == {
-        "result_schema_version": 2,
+        "result_schema_version": 3,
         "run_id": RUN_ID,
         "run_config_id": "b" * 64,
         "snapshot_id": "a" * 64,
         "reproducible": True,
     }
-    assert sorted(digests) == ["cost_lines", "fills", "ledger_cash", "ledger_positions", "orders"]
+    assert sorted(digests) == [
+        "allocations",
+        "audit_legs",
+        "audit_records",
+        "cost_lines",
+        "fills",
+        "ledger_cash",
+        "ledger_positions",
+        "orders",
+    ]
     assert fingerprint == sha256(
-        '{"result_schema_version":2,"tables":['
+        '{"result_schema_version":3,"tables":['
         + ",".join(f'["{name}","{digests[name]}"]' for name in sorted(digests))
         + "]}"
     )
@@ -301,7 +337,7 @@ def store_with_version(base: Path, version: int) -> Path:
     return run_dir
 
 
-OLD_VERSION_MESSAGE = r"result_schema_version 1, the current one is 2; re-run it on current code"
+OLD_VERSION_MESSAGE = r"result_schema_version 1, the current one is 3; re-run it on current code"
 
 
 def test_a_repeat_against_another_result_schema_version_is_refused(tmp_path: Path) -> None:
@@ -348,6 +384,15 @@ def test_the_table_digest_is_the_canonical_encoding(tmp_path: Path) -> None:
     assert digests["orders"] == sha256(
         '["1","2026-03-02","AAA","10","2026-03-03","open","filled",null]\n'
     )
+    # Floats in their shortest round-trip form, nulls as null.
+    assert digests["audit_records"] == sha256(
+        '["s","x","2026-03-02","open","1.0",null,"passed",null,null]\n'
+    )
+    assert digests["audit_legs"] == sha256('["s","x","2026-03-02","AAA","1.0","10","10","10"]\n')
+    assert digests["allocations"] == sha256(
+        '["s","x","2026-03-02","AAA","market","10","1","2026-03-03","filled",null,'
+        '"10.000000","1.00"]\n'
+    )
 
 
 def test_the_digests_do_not_depend_on_row_order(tmp_path: Path) -> None:
@@ -357,6 +402,9 @@ def test_the_digests_do_not_depend_on_row_order(tmp_path: Path) -> None:
         cost_lines=TABLES.cost_lines[::-1],
         orders=TABLES.orders[::-1],
         fills=TABLES.fills[::-1],
+        audit_records=TABLES.audit_records[::-1],
+        audit_legs=TABLES.audit_legs[::-1],
+        allocations=TABLES.allocations[::-1],
     )
     first = write_run_result(tmp_path / "a", RESULT).run_dir
     second = write_run_result(tmp_path / "b", replace(RESULT, tables=reversed_tables)).run_dir
@@ -378,6 +426,19 @@ CHANGED_TABLES = {
     ),
     "fills": replace(
         TABLES, fills=(FillRow(1, 1, S2, AAA, 10, Decimal("10.000000"), Decimal("10.000001")),)
+    ),
+    "audit_records": replace(
+        TABLES,
+        audit_records=(
+            AuditRecordRow(
+                "s", "x", S1, Lifecycle.OPEN, 1.0000000000000002, None, FateKind.PASSED, None, None
+            ),
+        ),
+    ),
+    "audit_legs": replace(TABLES, audit_legs=(AuditLegRow("s", "x", S1, AAA, 1.0, 10, 10, 9),)),
+    "allocations": replace(
+        TABLES,
+        allocations=(replace(TABLES.allocations[0], commission_share=Decimal("1.01")),),
     ),
 }
 
@@ -410,10 +471,19 @@ def test_a_duplicate_key_writes_nothing(tmp_path: Path) -> None:
 
 
 def test_a_column_type_without_an_encoding_fails() -> None:
-    # No result table has a float column yet; the encoding refuses any unhandled type.
-    table = pa.table({"x": pa.array([1.5], pa.float64())})
+    # No result table has a binary column; the encoding refuses any unhandled type.
+    table = pa.table({"x": pa.array([b"1"], pa.binary())})
     with pytest.raises(PersistenceError, match="has no canonical encoding"):
         table_digest("t", table, ("x",))
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_a_non_finite_float_writes_nothing(tmp_path: Path, value: float) -> None:
+    row = replace(TABLES.audit_records[0], strength=value)
+    base = tmp_path / "runs"
+    with pytest.raises(PersistenceError, match="has no canonical encoding"):
+        write_run_result(base, replace(RESULT, tables=replace(TABLES, audit_records=(row,))))
+    assert not base.exists() or [p for p in base.iterdir() if not p.name.startswith(".")] == []
 
 
 # --- result schema pin (ADR 0006, Result schema and versioning) --------------------------
@@ -464,6 +534,46 @@ REFERENCE_TABLES = ResultTables(
         ),
     ),
     fills=(FillRow(1, 1, S2, AAA, 10, Decimal("10.000000"), Decimal("10.010000")),),
+    audit_records=(
+        AuditRecordRow("s", "x", S1, Lifecycle.OPEN, 1.5, "cand-1", FateKind.PASSED, None, None),
+        AuditRecordRow("s", "x", S2, Lifecycle.UPDATE, 0.1, None, FateKind.SCALED, 0.75, "cap"),
+        AuditRecordRow("s", "y", S2, Lifecycle.CLOSE, None, None, FateKind.PASSED, None, None),
+    ),
+    audit_legs=(
+        AuditLegRow("s", "x", S1, AAA, 1.0, 10, 10, 10),
+        AuditLegRow("s", "x", S2, AAA, None, 0, -10, 0),
+        AuditLegRow("s", "z", S2, AAA, -2.5, None, None, 0),
+    ),
+    allocations=(
+        AllocationRow(
+            "s",
+            "x",
+            S1,
+            AAA,
+            AllocationKind.MARKET,
+            10,
+            1,
+            S2,
+            AllocationOutcome.FILLED,
+            None,
+            Decimal("10.010000"),
+            Decimal("1.00"),
+        ),
+        AllocationRow(
+            "s",
+            "x",
+            S2,
+            AAA,
+            AllocationKind.MARKET,
+            -3,
+            2,
+            None,
+            AllocationOutcome.EXPIRED,
+            ExpiryReason.AFTER_END_OF_PERIOD,
+            None,
+            Decimal("0.00"),
+        ),
+    ),
 )
 
 
@@ -471,9 +581,9 @@ def test_the_result_schema_is_pinned_to_its_version(tmp_path: Path) -> None:
     stored = write_run_result(tmp_path / "runs", replace(RESULT, tables=REFERENCE_TABLES))
 
     assert (RESULT_SCHEMA_VERSION, schema_digest(), stored.fingerprint) == (
-        2,
-        "c94d995c48aeaca0af340bd85c960f0c8b7c8a4d52a9c698e46600ed8daac880",
-        "ad1baad3c1767946e37bbb08f57c52c4dc5397873ac59f3ed651462029537a6d",
+        3,
+        "eaa00ecee0b93e685fb31624b663667ceed042a5410e01daab87cb7a32a1deb7",
+        "ba3e4172d93924bdbd34e57eedefedd6b391803bd62ae2417ce23d55ebed5774",
     ), (
         "result schema changed: bump RESULT_SCHEMA_VERSION (ADR 0006, Result schema and "
         "versioning) and update the pins"
