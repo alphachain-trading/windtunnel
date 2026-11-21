@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Protocol
 
 from windtunnel.kernel import Instrument, ParamValue, PortfolioView
@@ -18,9 +19,15 @@ from windtunnel.strategy_interface import (
 
 @dataclass(frozen=True, slots=True)
 class Target:
-    """The per-leg quantities sized from an intent (glossary: Target), signed shares."""
+    """The per-leg quantities sized from an intent (glossary: Target), signed shares.
+
+    Read-only, so no later step (e.g. a Risk manager) can enlarge it.
+    """
 
     quantities: Mapping[Instrument, int]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "quantities", MappingProxyType(dict(self.quantities)))
 
 
 class PortfolioConstruction(Protocol):

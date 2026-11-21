@@ -366,8 +366,6 @@ def test_a_misbehaving_portfolio_construction_fails_the_run(
     ("fault", "message"),
     [
         ("wrong_keys", "Risk manager returned fates"),
-        ("scaled", "Scaled.*scaling and veto are #59"),
-        ("vetoed", "Vetoed.*scaling and veto are #59"),
     ],
 )
 def test_a_misbehaving_risk_manager_fails_the_run(

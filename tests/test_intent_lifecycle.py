@@ -127,6 +127,7 @@ def make_config(snapshot_id: str, entries: tuple[Any, ...], **changes: Any) -> R
 def run_tables(
     data_root: Path,
     entries: tuple[Any, ...],
+    *,
     missing: dict[str, tuple[Session, ...]] | None = None,
     **changes: Any,
 ) -> ResultTables:
@@ -139,6 +140,7 @@ def run_fails(
     data_root: Path,
     entries: tuple[Any, ...],
     message: str,
+    *,
     missing: dict[str, tuple[Session, ...]] | None = None,
     **changes: Any,
 ) -> None:
@@ -371,4 +373,240 @@ def test_positions_follow_the_filled_quantities(data_root: Path) -> None:
     assert [r for r in tables.ledger_positions if r.session == S2] == [
         LedgerPositionRow(S2, AAA, 1, Decimal("10.000000"), False),
         LedgerPositionRow(S2, BBB, -1, Decimal("20.000000"), False),
+    ]
+
+
+# --- Risk manager paths ---------------------------------------------------------------
+
+SCRIPTED_RM = "tests.components.scripted_risk_manager"
+
+
+def scripted_rm(*entries: Any) -> ComponentConfig:
+    return ComponentConfig(f"{SCRIPTED_RM}:ScriptedRiskManager", {"schedule": entries})
+
+
+def scale(session: Session, intent_id: str, factor: float, reason: str = "scripted cap") -> Any:
+    return {
+        "session": session,
+        "strategy_id": "scripted",
+        "intent_id": intent_id,
+        "fate": "scaled",
+        "factor": factor,
+        "reason": reason,
+    }
+
+
+def veto(session: Session, intent_id: str, reason: str = "scripted veto") -> Any:
+    return {
+        "session": session,
+        "strategy_id": "scripted",
+        "intent_id": intent_id,
+        "fate": "vetoed",
+        "reason": reason,
+    }
+
+
+def pass_(session: Session, intent_id: str) -> Any:
+    return {"session": session, "strategy_id": "scripted", "intent_id": intent_id, "fate": "passed"}
+
+
+RATIO_CHANGE = schedule(
+    (S1, (open_("pair", ("AAA", 1.0), ("BBB", -1.0)),)),
+    (S2, (update("pair", ("AAA", 1.0), ("BBB", -3.0)),)),
+)
+
+
+def test_a_scaled_ratio_changing_update_matches_the_hand_derived_values(data_root: Path) -> None:
+    # ADR 0003, required test 2.
+    tables = run_tables(data_root, RATIO_CHANGE, risk_manager=scripted_rm(scale(S2, "pair", 0.75)))
+
+    # S1 open AAA +1 | BBB -1: targets 50 and -25, passed (unscheduled), filled at S2.
+    # S2 update AAA +1 | BBB -3, sum |w| = 4: target AAA 1000 * 1/4 / 10 = 25, BBB
+    # 1000 * -3/4 / 20 = -37.5 -> -37. Proposed order (25 - 50, -37 + 25) = (-25, -12);
+    # BBB grows, so non-reducing. f = 0.75 on the target: AAA trunc(18.75) = 18, BBB
+    # trunc(-27.75) = -27 (half-even would give 19 and -28, floor -28). Netting receives
+    # (18 - 50, -27 + 25) = (-32, -2); scaling the change would give (-18.75, -9).
+    assert tables.orders == (
+        OrderRow(1, S1, AAA, 50, S2, OPEN, FILLED, None),
+        OrderRow(2, S1, BBB, -25, S2, OPEN, FILLED, None),
+        OrderRow(3, S2, AAA, -32, S3, OPEN, FILLED, None),
+        OrderRow(4, S2, BBB, -2, S3, OPEN, FILLED, None),
+    )
+    assert positions(tables, S3) == positions(tables, S4) == {AAA: 18, BBB: -27}
+    # S3: 100000.00 + 32 * 10 + 2 * 20 = 100360.00.
+    assert [r.cash for r in tables.ledger_cash] == [Decimal("100000.00")] * 2 + [
+        Decimal("100360.00")
+    ] * 2
+
+
+def test_a_leg_whose_scaled_end_state_rounds_to_zero_vetoes_the_intent(data_root: Path) -> None:
+    # f = 1/32: AAA 50 / 32 = 1.5625 -> 1, BBB -25 / 32 = -0.78125 -> 0 on a nonzero
+    # target: vetoed, nothing trades, and the intent is final (vetoed).
+    entries = schedule((S1, (open_("pair", ("AAA", 1.0), ("BBB", -1.0)),)))
+    tables = run_tables(data_root, entries, risk_manager=scripted_rm(scale(S1, "pair", 0.03125)))
+    assert tables.orders == ()
+    run_fails(
+        data_root / "again",
+        (*entries, {"session": S2, "intents": (update("pair", ("AAA", 1.0)),)}),
+        "which is not active: it is vetoed",
+        risk_manager=scripted_rm(scale(S1, "pair", 0.03125)),
+    )
+
+
+def test_a_vetoed_open_is_final(data_root: Path) -> None:
+    entries = schedule((S1, (open_("x", ("AAA", 1.0)),)), (S2, (close("x"),)))
+    run_fails(
+        data_root,
+        entries,
+        "which is not active: it is vetoed",
+        risk_manager=scripted_rm(veto(S1, "x")),
+    )
+
+
+def test_a_vetoed_mixed_update_leaves_the_holdings_unchanged(data_root: Path) -> None:
+    # OneShare: open AAA +1 | BBB -1. The update drops AAA (reducing leg) and adds CCC
+    # (growing leg): mixed, so the Risk manager decides; its veto blocks the AAA
+    # reduction too (ADR 0003, Scaling and rounding).
+    tables = run_tables(
+        data_root,
+        schedule(
+            (S1, (open_("x", ("AAA", 1.0), ("BBB", -1.0)),)),
+            (S2, (update("x", ("BBB", -1.0), ("CCC", 1.0)),)),
+        ),
+        portfolio_construction=ONE_SHARE,
+        risk_manager=scripted_rm(veto(S2, "x")),
+    )
+    assert [o.decision_session for o in tables.orders] == [S1, S1]
+    assert positions(tables, S4) == {AAA: 1, BBB: -1}
+
+
+# --- the reducing classification (OneShare: every leg one share) ----------------------
+
+
+@pytest.mark.parametrize(
+    ("update_pairs", "reducing"),
+    [
+        ((("AAA", 1.0),), True),  # BBB dropped: -1 -> 0, AAA unchanged
+        ((("AAA", 1.0), ("BBB", -1.0)), True),  # every leg unchanged (D2)
+        ((("AAA", -1.0), ("BBB", -1.0)), False),  # AAA flips 1 -> -1
+        ((("AAA", 1.0), ("CCC", 1.0)), False),  # BBB dropped, CCC grows 0 -> 1
+    ],
+    ids=["drop-leg", "unchanged", "flip", "drop-and-add"],
+)
+def test_the_reducing_classification(data_root: Path, update_pairs: Any, reducing: bool) -> None:
+    # A scheduled veto on the update: a reducing update must get no decision, so the
+    # guard fails the run; a non-reducing one is vetoed and nothing trades at S2.
+    entries = schedule(
+        (S1, (open_("x", ("AAA", 1.0), ("BBB", -1.0)),)), (S2, (update("x", *update_pairs),))
+    )
+    changes: dict[str, Any] = {
+        "portfolio_construction": ONE_SHARE,
+        "risk_manager": scripted_rm(veto(S2, "x")),
+    }
+    if reducing:
+        run_fails(data_root, entries, "decided on the reducing update", **changes)
+        tables = run_tables(
+            data_root / "unscheduled",
+            entries,
+            portfolio_construction=ONE_SHARE,
+            risk_manager=scripted_rm(),
+        )
+        assert positions(tables, S4) == {Instrument(i): 1 if w > 0 else -1 for i, w in update_pairs}
+    else:
+        tables = run_tables(data_root, entries, **changes)
+        assert [o.decision_session for o in tables.orders] == [S1, S1]
+
+
+# --- the guard ------------------------------------------------------------------------
+
+
+def test_a_risk_manager_decision_on_a_close_fails_the_run(data_root: Path) -> None:
+    entries = schedule((S1, (open_("x", ("AAA", 1.0)),)), (S2, (close("x"),)))
+    run_fails(
+        data_root,
+        entries,
+        "decided on the close of intent",
+        risk_manager=scripted_rm(pass_(S2, "x")),
+    )
+
+
+def test_a_risk_manager_scaling_a_reducing_update_fails_the_run(data_root: Path) -> None:
+    entries = schedule(
+        (S1, (open_("x", ("AAA", 1.0), ("BBB", -1.0)),)), (S2, (update("x", ("AAA", 1.0)),))
+    )
+    run_fails(
+        data_root,
+        entries,
+        "decided on the reducing update of intent",
+        portfolio_construction=ONE_SHARE,
+        risk_manager=scripted_rm(scale(S2, "x", 0.5)),
+    )
+
+
+@pytest.mark.parametrize("factor", [0.0, 1.0, 1.5, -0.5])
+def test_a_scale_factor_outside_the_open_unit_interval_fails_the_run(
+    data_root: Path, factor: float
+) -> None:
+    entries = schedule((S1, (open_("x", ("AAA", 1.0)),)))
+    run_fails(
+        data_root,
+        entries,
+        "a scale factor lies in \\(0, 1\\)",
+        risk_manager=scripted_rm(scale(S1, "x", factor)),
+    )
+
+
+@pytest.mark.parametrize("fate", ["scaled", "vetoed"])
+def test_a_scale_or_veto_without_a_reason_fails_the_run(data_root: Path, fate: str) -> None:
+    entry = scale(S1, "x", 0.5, reason="") if fate == "scaled" else veto(S1, "x", reason="")
+    entries = schedule((S1, (open_("x", ("AAA", 1.0)),)))
+    run_fails(data_root, entries, "without a reason", risk_manager=scripted_rm(entry))
+
+
+def test_a_risk_manager_cannot_enlarge_a_target(data_root: Path) -> None:
+    risk_manager = ComponentConfig(
+        "tests.components.misbehaving:MisbehavingRiskManager", {"fault": "enlarge_target"}
+    )
+    snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, bars())
+    config = make_config(
+        snapshot_id, schedule((S1, (open_("x", ("AAA", 1.0)),))), risk_manager=risk_manager
+    )
+    with pytest.raises(TypeError, match="does not support item assignment"):
+        run(config, data_root=data_root)
+
+
+def test_the_risk_manager_receives_the_processing_order(data_root: Path) -> None:
+    # OneShare. S1 opens c (AAA), u (BBB), r (CCC). S2 emits: open "o" (CCC), close "c",
+    # update "u" flipping BBB (non-reducing) and update "r" with CCC unchanged (reducing).
+    # ADR 0003: closes and reducing updates first, then the rest, each in emission order.
+    entries = schedule(
+        (S1, (open_("c", ("AAA", 1.0)), open_("u", ("BBB", 1.0)), open_("r", ("CCC", 1.0)))),
+        (
+            S2,
+            (
+                open_("o", ("CCC", 1.0)),
+                close("c"),
+                update("u", ("BBB", -1.0)),
+                update("r", ("CCC", 1.0)),
+            ),
+        ),
+    )
+    risk_manager = ComponentConfig(
+        f"{SCRIPTED_RM}:OrderCheckingRiskManager",
+        {
+            "schedule": (),
+            "expected_review_orders": (
+                {"session": S1, "intent_ids": ("c", "u", "r")},
+                {"session": S2, "intent_ids": ("c", "r", "o", "u")},
+            ),
+        },
+    )
+    tables = run_tables(
+        data_root, entries, portfolio_construction=ONE_SHARE, risk_manager=risk_manager
+    )
+    # S2: AAA -1 (close c), BBB -2 (u flips), CCC +1 (open o; r has no change).
+    assert [(o.instrument, o.quantity) for o in tables.orders if o.decision_session == S2] == [
+        (AAA, -1),
+        (BBB, -2),
+        (CCC, 1),
     ]

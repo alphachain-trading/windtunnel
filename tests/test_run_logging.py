@@ -97,6 +97,9 @@ def test_the_run_log_is_written_by_default_and_holds_the_session_summaries(
     assert "2 orders placed, 0 fills" in summaries[0]
     assert "0 orders placed, 2 fills" in summaries[1]
     assert "2 positions" in summaries[1]
+    # The fates of each session's decision join the same summary (D7 on #59).
+    assert summaries[0].endswith("; fates passed 2, scaled 0, vetoed 0, rejected_unsizable 0")
+    assert summaries[1].endswith("; fates passed 0, scaled 0, vetoed 0, rejected_unsizable 0")
     assert any("run started" in line for line in text)
     assert any("run result stored" in line for line in text)
     assert any("run finished" in line for line in text)

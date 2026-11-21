@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from fractions import Fraction
+from typing import Final
 
 from windtunnel.decision_pipeline.portfolio_construction import PortfolioConstruction, Target
 from windtunnel.decision_pipeline.risk_manager import ProposedOrder, RiskManager
@@ -57,6 +59,32 @@ def _reducing(target: Mapping[Instrument, int], filled: Mapping[Instrument, int]
         else filled[instrument] <= quantity <= 0
         for instrument, quantity in target.items()
     )
+
+
+# The fixed reason of a veto because a nonzero-target leg rounds to zero (ADR 0006).
+ROUNDS_TO_ZERO: Final = "end state rounds to zero on a leg with a nonzero target"
+
+
+def _settle(
+    proposed: ProposedOrder, fate: Passed | Scaled | Vetoed, held: Mapping[Instrument, int]
+) -> tuple[Passed | Scaled | Vetoed, Mapping[Instrument, int]]:
+    """The fate and the end state per leg (ADR 0003, Scaling and rounding).
+
+    The one place of rounding: f · target, exact, rounded toward zero. A leg with a
+    nonzero target whose end state rounds to zero vetoes the intent; a veto leaves the
+    holdings unchanged. A close ends at 0 on every leg.
+    """
+    if proposed.target is None:
+        return fate, dict.fromkeys(held, 0)
+    target = proposed.target.quantities
+    if isinstance(fate, Passed):
+        return fate, dict(target)
+    if isinstance(fate, Vetoed):
+        return fate, dict(held)
+    end_state = {i: math.trunc(Fraction(fate.factor) * q) for i, q in target.items()}
+    if any(target[i] != 0 and end_state[i] == 0 for i in target):
+        return Vetoed(ROUNDS_TO_ZERO), dict(held)
+    return fate, end_state
 
 
 class DecisionPipeline:
@@ -119,14 +147,15 @@ class DecisionPipeline:
         by_key = {(p.strategy_id, p.intent.intent_id): p for p in proposed}
         for key, record in records.items():
             fate: Fate
+            end_state: Mapping[Instrument, int]
             if key in by_key:
-                fate = fates.get(key, Passed())
-                end_states[key] = self._end_state(key, by_key[key], fate, filled[key])
+                fate, end_state = _settle(by_key[key], fates.get(key, Passed()), filled[key])
+                end_states[key] = end_state
             else:
                 result = sized[key]
                 assert isinstance(result, RejectedUnsizable)  # no proposed order: rejected
-                fate = result
-            rows = self._audit(session, key, record, by_key.get(key), fate, filled[key])
+                fate, end_state = result, filled[key]
+            rows = self._audit(session, key, record, by_key.get(key), fate, end_state, filled[key])
             record_rows.append(rows[0])
             leg_rows.extend(rows[1])
         self._order_management.record_audit(record_rows, leg_rows)
@@ -242,32 +271,41 @@ class DecisionPipeline:
         data_view: DataView,
         portfolio_view: PortfolioView,
     ) -> Mapping[IntentKey, Passed | Scaled | Vetoed]:
+        """The Risk manager's decisions; the guard of ADR 0003 fails the run on any breach."""
         fates = self._risk_manager.review(proposed_orders, data_view, portfolio_view)
-        # One fate per `open` and non-reducing `update` (ADR 0003).
-        expected = {
-            (p.strategy_id, p.intent.intent_id) for p in proposed_orders if p.needs_decision
-        }
+        by_key = {(p.strategy_id, p.intent.intent_id): p for p in proposed_orders}
+        # Never a decision on a close or a reducing update (ADR 0003, Responsibilities).
+        for key in fates:
+            proposed = by_key.get(key)
+            if proposed is not None and not proposed.needs_decision:
+                what = "close" if proposed.target is None else "reducing update"
+                raise DecisionPipelineError(
+                    f"Risk manager decided on the {what} of intent {key}; ADR 0003 forbids it"
+                )
+        # Exactly one decision per open and non-reducing update.
+        expected = {key for key, p in by_key.items() if p.needs_decision}
         if set(fates) != expected:
             raise DecisionPipelineError(
                 f"Risk manager returned fates for {sorted(fates)}, expected {sorted(expected)}"
             )
         for key, fate in fates.items():
-            if not isinstance(fate, Passed):
+            if isinstance(fate, Scaled):
+                factor = fate.factor
+                # f = 1 is a pass, not a scale (D3 on #59); f = 0 would be a liquidation.
+                if not isinstance(factor, float) or not 0 < factor < 1:
+                    raise DecisionPipelineError(
+                        f"Risk manager scaled intent {key} by {factor!r}; a scale factor "
+                        "lies in (0, 1), f = 1 is Passed"
+                    )
+            elif not isinstance(fate, Passed | Vetoed):
+                raise DecisionPipelineError(f"Risk manager returned {fate!r} for intent {key}")
+            if not isinstance(fate, Passed) and (
+                not isinstance(fate.reason, str) or not fate.reason
+            ):
                 raise DecisionPipelineError(
-                    f"fate {fate!r} of intent {key}: scaling and veto are #59"
+                    f"Risk manager returned {fate!r} for intent {key} without a reason"
                 )
         return fates
-
-    def _end_state(
-        self,
-        key: IntentKey,
-        proposed: ProposedOrder,
-        fate: Fate,
-        held: Mapping[Instrument, int],
-    ) -> Mapping[Instrument, int]:
-        if proposed.target is None:
-            return dict.fromkeys(held, 0)
-        return dict(proposed.target.quantities)
 
     def _audit(
         self,
@@ -276,6 +314,7 @@ class DecisionPipeline:
         record: Intent,
         proposed: ProposedOrder | None,
         fate: Fate,
+        end_state: Mapping[Instrument, int],
         held: Mapping[Instrument, int],
     ) -> tuple[AuditRecordRow, list[AuditLegRow]]:
         strategy_id, intent_id = key
@@ -304,7 +343,6 @@ class DecisionPipeline:
             else {leg.instrument: leg.weight for leg in record.legs}
         )
         legs = [*weights, *sorted(i for i in held if i not in weights)]
-        end_state = self._end_state(key, proposed, fate, held) if proposed else held
         leg_rows = [
             AuditLegRow(
                 strategy_id=strategy_id,

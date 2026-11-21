@@ -157,7 +157,8 @@ def reference_session_loop(
         orders = pipeline.decide(session, view, accounting.portfolio_view())
         # Step 4: queue the orders at their fill slots; None lies after the period end.
         queued.extend((o, fill_slot(session, config.fill_convention, sessions)) for o in orders)
-        _log_summary(f"session {session}", len(orders), counts, accounting)
+        fates = _fates(session, order_management)
+        _log_summary(f"session {session}", len(orders), counts, accounting, fates)
     if view is None:
         raise SessionLoopError("the period has no session")
     # Final step: book the remaining (0, close) fills of `period_end`, expire the orders
@@ -177,16 +178,28 @@ def reference_session_loop(
     _log_summary("final step", 0, counts, accounting)
 
 
-def _log_summary(step: str, orders: int, counts: _Counts, accounting: PortfolioAccounting) -> None:
-    # The one log call per session (#83), plus one for the final step: what it booked.
-    # Statuses and fates of later issues (#59) join this summary, not new log calls.
+def _log_summary(
+    step: str,
+    orders: int,
+    counts: _Counts,
+    accounting: PortfolioAccounting,
+    fates: str = "",
+) -> None:
+    # The one log call per session (#83), plus one for the final step: what it booked
+    # and, for a session, the fates of its decision (D7 on #59).
     portfolio = accounting.portfolio_view()
     _logger.info(
-        "%s: %d orders placed, %d fills, %d expiries, cash %s, %d positions",
+        "%s: %d orders placed, %d fills, %d expiries, cash %s, %d positions%s",
         step,
         orders,
         counts.fills,
         counts.expiries,
         portfolio.cash,
         len(portfolio.positions),
+        fates,
     )
+
+
+def _fates(session: Session, order_management: OrderManagement) -> str:
+    counts = order_management.fate_counts(session)
+    return "; fates " + ", ".join(f"{kind} {n}" for kind, n in counts.items())

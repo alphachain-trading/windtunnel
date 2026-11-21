@@ -10,6 +10,7 @@ from windtunnel.kernel import (
     AuditLegRow,
     AuditRecordRow,
     ExpiryReason,
+    FateKind,
     Fill,
     FillRow,
     Instrument,
@@ -85,6 +86,14 @@ class OrderManagement(Protocol):
 
         `fill_session` and `price_field` are its fill slot; `fill_session` is None if the
         slot lies after the period end. An expiry reaches only Order management.
+        """
+        ...
+
+    def fate_counts(self, session: Session) -> Mapping[FateKind, int]:
+        """The number of records per fate decided on `session`, every fate listed.
+
+        For the Engine's session summary (decision 1 on #83, D7 on #59): counts only,
+        no intent keys, so the Engine still knows no intents.
         """
         ...
 

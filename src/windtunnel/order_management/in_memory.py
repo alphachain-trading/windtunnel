@@ -188,6 +188,10 @@ class InMemoryOrderManagement:
         """The market allocations an order carries (the mapping order → allocation → intent)."""
         return self._entries[order_id].allocations
 
+    def fate_counts(self, session: Session) -> Mapping[FateKind, int]:
+        rows = [r for r in self._audit_records if r.session == session]
+        return {kind: sum(r.fate is kind for r in rows) for kind in FateKind}
+
     def audit_records_table(self) -> tuple[AuditRecordRow, ...]:
         return tuple(self._audit_records)
 

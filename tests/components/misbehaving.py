@@ -7,7 +7,7 @@ tests can drive the pipeline's guards through Run (#53, #59).
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Final
+from typing import Final, cast
 
 from windtunnel.decision_pipeline import ProposedOrder, Target
 from windtunnel.kernel import Instrument, ParamValue, PortfolioView
@@ -90,11 +90,10 @@ class MisbehavingRiskManager:
     Parameter `fault`, required:
 
     - `wrong_keys`: returns `Passed` under the intent ID suffixed with `-wrong`;
-    - `scaled`: scales every intent by 0.5;
-    - `vetoed`: vetoes every intent.
+    - `enlarge_target`: doubles each target it is given in place, then passes.
     """
 
-    FAULTS: Final = frozenset({"wrong_keys", "scaled", "vetoed"})
+    FAULTS: Final = frozenset({"wrong_keys", "enlarge_target"})
 
     @classmethod
     def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
@@ -114,8 +113,11 @@ class MisbehavingRiskManager:
             key = (proposed.strategy_id, proposed.intent.intent_id)
             if self._fault == "wrong_keys":
                 fates[(key[0], f"{key[1]}-wrong")] = Passed()
-            elif self._fault == "scaled":
-                fates[key] = Scaled(0.5, "scripted scale")
-            else:
-                fates[key] = Vetoed("scripted veto")
+                continue
+            if proposed.target is not None:
+                target = cast(dict[Instrument, int], proposed.target.quantities)
+                for instrument in list(target):
+                    target[instrument] *= 2
+            if proposed.needs_decision:
+                fates[key] = Passed()
         return fates

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Protocol
 
 from windtunnel.decision_pipeline.portfolio_construction import Target
@@ -35,6 +36,9 @@ class ProposedOrder:
     target: Target | None
     quantities: Mapping[Instrument, int]
     reducing: bool
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "quantities", MappingProxyType(dict(self.quantities)))
 
     @property
     def needs_decision(self) -> bool:
