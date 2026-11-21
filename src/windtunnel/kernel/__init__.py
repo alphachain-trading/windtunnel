@@ -44,6 +44,8 @@ from windtunnel.kernel.run_result import (
     OrderRow,
     OrderStatus,
     ResultTables,
+    RunMetadata,
+    RunOutcome,
     RunResult,
 )
 from windtunnel.kernel.session import Session
@@ -85,6 +87,8 @@ __all__ = [
     "ResultTables",
     "RunConfig",
     "RunConfigError",
+    "RunMetadata",
+    "RunOutcome",
     "RunResult",
     "Session",
     "SourceKind",

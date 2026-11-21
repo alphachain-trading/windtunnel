@@ -7,6 +7,8 @@ schema. Stage 1 subset (#53): `ledger_cash`, `ledger_positions`, `cost_lines`, `
 
 from __future__ import annotations
 
+import math
+import re
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
@@ -119,6 +121,40 @@ class ResultTables:
     cost_lines: tuple[CostLineRow, ...]
     orders: tuple[OrderRow, ...]
     fills: tuple[FillRow, ...]
+
+
+class RunOutcome(StrEnum):
+    """What a run reports about its run result (glossary: Run outcome; ADR 0006, Repeat runs)."""
+
+    NEW = "new"
+    REPRODUCED = "reproduced"
+    SKIPPED = "skipped"
+
+
+_STARTED_AT = re.compile(r"\d{8}T\d{6}\.\d{6}Z")
+
+
+@dataclass(frozen=True, slots=True)
+class RunMetadata:
+    """The documentary part of a run result (ADR 0006, Deterministic part and run metadata).
+
+    `started_at` is the compact UTC form with microseconds (`%Y%m%dT%H%M%S.%fZ`) that also
+    names the run log and the mismatch directory; `os_kernel_release` is for diagnosis
+    only. Part of no ID, of the provenance or of the fingerprint.
+    """
+
+    started_at: str
+    duration_seconds: float
+    hostname: str
+    os_kernel_release: str
+
+    def __post_init__(self) -> None:
+        if not _STARTED_AT.fullmatch(self.started_at):
+            raise ValueError(
+                f"started_at {self.started_at!r} is not in the form YYYYMMDDTHHMMSS.ffffffZ"
+            )
+        if not math.isfinite(self.duration_seconds) or self.duration_seconds < 0:
+            raise ValueError(f"duration_seconds {self.duration_seconds!r} is not a duration")
 
 
 @dataclass(frozen=True, slots=True)

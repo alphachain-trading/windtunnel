@@ -24,6 +24,7 @@ from windtunnel.kernel import (
     RefitSchedule,
     RunConfig,
     RunConfigError,
+    RunMetadata,
     Session,
     StrategyEntry,
     canonical_run_config,
@@ -229,3 +230,25 @@ class TestFillConvention:
     def test_invalid(self, offset: int, field: str) -> None:
         with pytest.raises(ValueError, match=r"before the decision|bar_offset"):
             FillConvention(offset, PriceField(field))
+
+
+# --- run metadata (ADR 0006, Started at) -------------------------------------------------
+
+
+def test_run_metadata_takes_the_compact_started_at() -> None:
+    metadata = RunMetadata("20261121T101500.123456Z", 1.5, "host", "6.8.0")
+    assert metadata.started_at == "20261121T101500.123456Z"
+
+
+@pytest.mark.parametrize(
+    ("started_at", "duration"),
+    [
+        ("2026-11-21T10:15:00Z", 1.0),
+        ("20261121T101500Z", 1.0),
+        ("20261121T101500.123456Z", -1.0),
+        ("20261121T101500.123456Z", float("nan")),
+    ],
+)
+def test_run_metadata_rejects_another_form(started_at: str, duration: float) -> None:
+    with pytest.raises(ValueError, match=r"started_at|duration_seconds"):
+        RunMetadata(started_at, duration, "host", "6.8.0")
