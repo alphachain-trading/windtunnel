@@ -159,7 +159,7 @@ class RunMetadata:
 
 @dataclass(frozen=True, slots=True)
 class RunResult:
-    """The deterministic part of a run result (ADR 0006); run metadata is #64.
+    """A run result (ADR 0006): its deterministic part and its run metadata.
 
     The snapshot ID is `run_config.snapshot_id`.
     """
@@ -169,3 +169,4 @@ class RunResult:
     run_id: str
     provenance: Provenance
     tables: ResultTables
+    run_metadata: RunMetadata

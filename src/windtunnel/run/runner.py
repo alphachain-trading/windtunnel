@@ -15,6 +15,9 @@ import dataclasses
 import hashlib
 import json
 import logging
+import platform
+import socket
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +31,7 @@ from windtunnel.kernel import (
     Provenance,
     ResultTables,
     RunConfig,
+    RunMetadata,
     RunResult,
     StrategyEntry,
     canonical_run_config,
@@ -45,6 +49,26 @@ from windtunnel.snapshot import read_snapshot
 from windtunnel.strategy_interface import Strategy
 
 _logger = logging.getLogger(__name__)
+
+# One started-at form for the run log, the mismatch directory and `run_metadata.json`
+# (ADR 0006, Started at).
+STARTED_AT_FORMAT = "%Y%m%dT%H%M%S.%fZ"
+
+
+@dataclass(frozen=True, slots=True)
+class _Clock:
+    """Started at, and the monotonic time it was taken, for the run's duration."""
+
+    started_at: str
+    monotonic_start: float
+
+    def run_metadata(self) -> RunMetadata:
+        return RunMetadata(
+            started_at=self.started_at,
+            duration_seconds=round(time.monotonic() - self.monotonic_start, 6),
+            hostname=socket.gethostname(),
+            os_kernel_release=platform.release(),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,7 +150,8 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
     run_config_id = hashlib.sha256(canonical_run_config(config)).hexdigest()
     provenance, loaded_at_start = record_provenance(_component_modules(config))
     run_id = _run_id(run_config_id, provenance)
-    started_at = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+    started_at = datetime.now(UTC).strftime(STARTED_AT_FORMAT)
+    started = time.monotonic()
     log_path = resolved.logs_dir / f"{run_id}-{started_at}.log" if log_file else None
     with run_logging(run_id, log_path):
         _logger.info(
@@ -143,7 +168,14 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
             _logger.info("not reproducible: %s %s %s", reason.kind, reason.subject, reason.detail)
         try:
             completed = _execute(
-                config, resolved, backend, run_config_id, run_id, provenance, loaded_at_start
+                config,
+                resolved,
+                backend,
+                run_config_id,
+                run_id,
+                provenance,
+                loaded_at_start,
+                _Clock(started_at, started),
             )
         except BaseException as error:
             _logger.error("run failed: %s", error, exc_info=True)
@@ -160,6 +192,7 @@ def _execute(
     run_id: str,
     provenance: Provenance,
     loaded_at_start: frozenset[str],
+    clock: _Clock,
 ) -> CompletedRun:
     base = root.runs_dir
     if (base / run_id).exists():
@@ -208,6 +241,7 @@ def _execute(
             orders=order_management.orders_table(),
             fills=order_management.fills_table(),
         ),
+        run_metadata=clock.run_metadata(),
     )
     run_dir = write_run_result(base, result)
     # Analysis reads the stored run result, so fresh and stored runs take one path.

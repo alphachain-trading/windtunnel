@@ -1,17 +1,21 @@
-"""Persistence at its entry points (ADR 0006, Layout and writing; amended precision).
+"""Persistence at its entry points (ADR 0006, Layout and writing, Fingerprint).
 
-An off-scale `Decimal` cannot arise through Run, because every amount is quantized
-before booking; so the guard is tested on `write_run_result` itself.
+An off-scale `Decimal` and a duplicate key cannot arise through Run, because every amount
+is quantized before booking and the pipeline assigns unique keys; so these guards are
+tested on `write_run_result` itself. The canonical encoding is a pure formula, tested on
+Persistence (ADR 0007).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
+import pyarrow as pa
 import pytest
 
 from tests.cost_configs import ZERO_BORROW, ZERO_COMMISSION, ZERO_SLIPPAGE
@@ -38,6 +42,7 @@ from windtunnel.kernel import (
     RefitSchedule,
     ResultTables,
     RunConfig,
+    RunMetadata,
     RunResult,
     Session,
     SourceKind,
@@ -45,12 +50,14 @@ from windtunnel.kernel import (
     canonical_run_config,
 )
 from windtunnel.persistence import (
+    DuplicateKeyError,
     OffScaleDecimalError,
     PersistenceError,
     RunResultExistsError,
     read_run_result,
     write_run_result,
 )
+from windtunnel.persistence.fingerprint import table_digest
 
 AAA = Instrument("AAA")
 S1, S2 = Session(date(2026, 3, 2)), Session(date(2026, 3, 3))
@@ -105,7 +112,17 @@ RESULT = RunResult(
     run_id=RUN_ID,
     provenance=PROVENANCE,
     tables=TABLES,
+    run_metadata=RunMetadata("20261121T101500.123456Z", 1.25, "host", "6.8.0-1-generic"),
 )
+
+
+def sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def table_digests(run_dir: Path) -> dict[str, str]:
+    digests: dict[str, str] = json.loads((run_dir / "manifest.json").read_bytes())["table_digests"]
+    return digests
 
 
 def test_round_trip(tmp_path: Path) -> None:
@@ -116,14 +133,30 @@ def test_round_trip(tmp_path: Path) -> None:
         "manifest.json",
         "provenance.json",
         "run_config.json",
+        "run_metadata.json",
         "tables",
     ]
-    assert json.loads((run_dir / "manifest.json").read_bytes()) == {
+    manifest = json.loads((run_dir / "manifest.json").read_bytes())
+    digests = manifest.pop("table_digests")
+    fingerprint = manifest.pop("fingerprint")
+    assert manifest == {
         "result_schema_version": 1,
         "run_id": RUN_ID,
         "run_config_id": "b" * 64,
         "snapshot_id": "a" * 64,
         "reproducible": True,
+    }
+    assert sorted(digests) == ["cost_lines", "fills", "ledger_cash", "ledger_positions", "orders"]
+    assert fingerprint == sha256(
+        '{"result_schema_version":1,"tables":['
+        + ",".join(f'["{name}","{digests[name]}"]' for name in sorted(digests))
+        + "]}"
+    )
+    assert json.loads((run_dir / "run_metadata.json").read_bytes()) == {
+        "started_at": "20261121T101500.123456Z",
+        "duration_seconds": 1.25,
+        "hostname": "host",
+        "os_kernel_release": "6.8.0-1-generic",
     }
     assert json.loads((run_dir / "provenance.json").read_bytes()) == {
         "code_identity": "c" * 64,
@@ -222,3 +255,93 @@ def test_another_result_schema_version_is_rejected(tmp_path: Path) -> None:
     (run_dir / "manifest.json").write_text(json.dumps({**manifest, "result_schema_version": 2}))
     with pytest.raises(PersistenceError, match="result_schema_version"):
         read_run_result(run_dir)
+
+
+# --- fingerprint (ADR 0006, Fingerprint) -------------------------------------------------
+
+
+def test_the_table_digest_is_the_canonical_encoding(tmp_path: Path) -> None:
+    # Two brokerage lines on one key prefix: the null fill_id sorts first, although it
+    # was created last.
+    tables = replace(
+        TABLES,
+        cost_lines=(
+            CostLineRow(S2, AAA, CostKind.BROKERAGE, 1, Decimal("1.00")),
+            CostLineRow(S2, AAA, CostKind.BROKERAGE, None, Decimal("0.05")),
+        ),
+    )
+    digests = table_digests(write_run_result(tmp_path / "runs", replace(RESULT, tables=tables)))
+
+    assert digests["cost_lines"] == sha256(
+        '["2026-03-03","AAA","brokerage",null,"0.05"]\n'
+        '["2026-03-03","AAA","brokerage","1","1.00"]\n'
+    )
+    assert digests["ledger_positions"] == sha256('["2026-03-03","AAA","10","10.000000",false]\n')
+    assert digests["ledger_cash"] == sha256('["2026-03-02","1000.00"]\n["2026-03-03","900.00"]\n')
+    assert digests["orders"] == sha256(
+        '["1","2026-03-02","AAA","10","2026-03-03","open","filled",null]\n'
+    )
+
+
+def test_the_digests_do_not_depend_on_row_order(tmp_path: Path) -> None:
+    reversed_tables = ResultTables(
+        ledger_cash=TABLES.ledger_cash[::-1],
+        ledger_positions=TABLES.ledger_positions[::-1],
+        cost_lines=TABLES.cost_lines[::-1],
+        orders=TABLES.orders[::-1],
+        fills=TABLES.fills[::-1],
+    )
+    first = write_run_result(tmp_path / "a", RESULT)
+    second = write_run_result(tmp_path / "b", replace(RESULT, tables=reversed_tables))
+    assert (first / "manifest.json").read_bytes() == (second / "manifest.json").read_bytes()
+
+
+CHANGED_TABLES = {
+    "ledger_cash": replace(
+        TABLES, ledger_cash=(LedgerCashRow(S1, Decimal("1000.00")), LedgerCashRow(S2, Decimal("0")))
+    ),
+    "ledger_positions": replace(
+        TABLES, ledger_positions=(LedgerPositionRow(S2, AAA, 10, Decimal("10.000000"), True),)
+    ),
+    "cost_lines": replace(
+        TABLES, cost_lines=(CostLineRow(S2, AAA, CostKind.BROKERAGE, 1, Decimal("1.00")),)
+    ),
+    "orders": replace(
+        TABLES, orders=(OrderRow(1, S1, AAA, 11, S2, PriceField.OPEN, OrderStatus.FILLED, None),)
+    ),
+    "fills": replace(
+        TABLES, fills=(FillRow(1, 1, S2, AAA, 10, Decimal("10.000000"), Decimal("10.000001")),)
+    ),
+}
+
+
+@pytest.mark.parametrize("changed", sorted(CHANGED_TABLES))
+def test_a_changed_table_changes_its_digest_and_the_fingerprint(
+    tmp_path: Path, changed: str
+) -> None:
+    base = write_run_result(tmp_path / "a", RESULT)
+    other = write_run_result(tmp_path / "b", replace(RESULT, tables=CHANGED_TABLES[changed]))
+    before, after = table_digests(base), table_digests(other)
+    assert [name for name in sorted(before) if before[name] != after[name]] == [changed]
+    fingerprints = [
+        json.loads((d / "manifest.json").read_bytes())["fingerprint"] for d in (base, other)
+    ]
+    assert fingerprints[0] != fingerprints[1]
+
+
+def test_a_duplicate_key_writes_nothing(tmp_path: Path) -> None:
+    tables = replace(
+        TABLES,
+        ledger_cash=(LedgerCashRow(S1, Decimal("1000.00")), LedgerCashRow(S1, Decimal("900.00"))),
+    )
+    base = tmp_path / "runs"
+    with pytest.raises(DuplicateKeyError, match=r"ledger_cash: key \(session\) is not unique"):
+        write_run_result(base, replace(RESULT, tables=tables))
+    assert not base.exists() or list(base.iterdir()) == []
+
+
+def test_a_column_type_without_an_encoding_fails() -> None:
+    # No result table has a float column yet; the encoding refuses any unhandled type.
+    table = pa.table({"x": pa.array([1.5], pa.float64())})
+    with pytest.raises(PersistenceError, match="has no canonical encoding"):
+        table_digest("t", table, ("x",))

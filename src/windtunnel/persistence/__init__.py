@@ -3,10 +3,13 @@
 See docs/adr/0008-architecture.md
 """
 
-from windtunnel.persistence.run_result_store import (
-    RESULT_SCHEMA_VERSION,
+from windtunnel.persistence.errors import (
+    DuplicateKeyError,
     OffScaleDecimalError,
     PersistenceError,
+)
+from windtunnel.persistence.run_result_store import (
+    RESULT_SCHEMA_VERSION,
     RunResultExistsError,
     StoredRunResult,
     read_run_result,
@@ -15,6 +18,7 @@ from windtunnel.persistence.run_result_store import (
 
 __all__ = [
     "RESULT_SCHEMA_VERSION",
+    "DuplicateKeyError",
     "OffScaleDecimalError",
     "PersistenceError",
     "RunResultExistsError",

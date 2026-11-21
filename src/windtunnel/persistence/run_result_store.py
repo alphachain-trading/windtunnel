@@ -1,9 +1,9 @@
 """Writing and reading run results (ADR 0006, Layout and writing).
 
-Stage 1 subset (#53): `manifest.json` (result schema version, run ID, run config ID,
-snapshot ID, `reproducible`), `run_config.json`, `provenance.json` (#63) and
-`tables/*.parquet`; the fingerprint, the repeat-run check and `run_metadata.json` are
-#64.
+`manifest.json` (result schema version, run ID, run config ID, snapshot ID,
+`reproducible`, the fingerprint and the per-table digests), `run_config.json`,
+`provenance.json` (#63), `run_metadata.json` and `tables/*.parquet` (Stage 1 subset of
+the result tables, #53). The fingerprint is `windtunnel.persistence.fingerprint`.
 
 Persistence never rounds: every `Decimal` is checked against its column's scale and
 precision before anything is written, and an off-scale value writes nothing.
@@ -43,11 +43,14 @@ from windtunnel.kernel import (
     Session,
     canonical_run_config,
 )
+from windtunnel.persistence.errors import OffScaleDecimalError, PersistenceError
+from windtunnel.persistence.fingerprint import fingerprint, table_digest
 
 RESULT_SCHEMA_VERSION: Final = 1
 MANIFEST_FILE: Final = "manifest.json"
 RUN_CONFIG_FILE: Final = "run_config.json"
 PROVENANCE_FILE: Final = "provenance.json"
+RUN_METADATA_FILE: Final = "run_metadata.json"
 TABLES_DIR: Final = "tables"
 
 _logger = logging.getLogger(__name__)
@@ -107,13 +110,14 @@ SCHEMAS: Final = {
     ),
 }
 
-
-class PersistenceError(RuntimeError):
-    """A run result cannot be written or read; nothing is left under the base."""
-
-
-class OffScaleDecimalError(PersistenceError):
-    """A `Decimal` is not exactly representable in its decimal column."""
+# The key of each result table (ADR 0006, Result tables); the fingerprint sorts by it.
+KEYS: Final[dict[str, tuple[str, ...]]] = {
+    "ledger_cash": ("session",),
+    "ledger_positions": ("session", "instrument"),
+    "cost_lines": ("session", "instrument", "kind", "fill_id"),
+    "orders": ("order_id",),
+    "fills": ("fill_id",),
+}
 
 
 class RunResultExistsError(PersistenceError):
@@ -196,15 +200,22 @@ def write_run_result(base: Path, result: RunResult) -> Path:
     fails (`RunResultExistsError`).
     """
     arrow_tables = _arrow_tables(result.tables)
+    # Digests before anything is written, so a duplicate key writes nothing.
+    table_digests = {
+        name: table_digest(name, table, KEYS[name]) for name, table in arrow_tables.items()
+    }
     manifest: JsonValue = {
         "result_schema_version": RESULT_SCHEMA_VERSION,
         "run_id": result.run_id,
         "run_config_id": result.run_config_id,
         "snapshot_id": result.run_config.snapshot_id,
         "reproducible": result.provenance.reproducible,
+        "fingerprint": fingerprint(RESULT_SCHEMA_VERSION, table_digests),
+        "table_digests": cast(JsonValue, table_digests),
     }
     # asdict keeps enums as str subclasses and tuples, which encode as JSON lists.
     provenance = cast(JsonValue, dataclasses.asdict(result.provenance))
+    run_metadata = cast(JsonValue, dataclasses.asdict(result.run_metadata))
     final = base / result.run_id
     if final.exists():
         raise RunResultExistsError(f"run result {final} already exists; repeat runs are #64")
@@ -217,6 +228,7 @@ def write_run_result(base: Path, result: RunResult) -> Path:
             pq.write_table(table, temporary / TABLES_DIR / f"{name}.parquet")
         (temporary / RUN_CONFIG_FILE).write_bytes(canonical_run_config(result.run_config))
         (temporary / PROVENANCE_FILE).write_bytes(_canonical_json(provenance))
+        (temporary / RUN_METADATA_FILE).write_bytes(_canonical_json(run_metadata))
         (temporary / MANIFEST_FILE).write_bytes(_canonical_json(manifest))
         try:
             temporary.rename(final)
