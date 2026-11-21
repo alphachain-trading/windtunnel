@@ -27,7 +27,7 @@ end to end first; every later issue widens exactly one aspect and is tested thro
 | [#60 Intent book and feedback](https://github.com/alphachain-trading/windtunnel/issues/60) | what the strategy sees of its intents |
 | [#61 Internal crosses and commission split](https://github.com/alphachain-trading/windtunnel/issues/61) | crossed allocations, pro-rata commission |
 | [#62 Run config file and run config ID](https://github.com/alphachain-trading/windtunnel/issues/62) | TOML, full validation, canonical form |
-| [#63 Provenance, run ID and strict mode](https://github.com/alphachain-trading/windtunnel/issues/63) | provenance, run ID, strict mode |
+| [#63 Provenance, run ID and reproducibility flag](https://github.com/alphachain-trading/windtunnel/issues/63) | provenance, run ID, reproducibility flag |
 | [#64 Fingerprint and repeat runs](https://github.com/alphachain-trading/windtunnel/issues/64) | fingerprint, repeat-run check, quarantine |
 | [#65 Artifacts, per_intent_pnl v1 and versioning](https://github.com/alphachain-trading/windtunnel/issues/65) | artifact versioning, `per_intent_pnl` |
 | [#66 Causality contract test](https://github.com/alphachain-trading/windtunnel/issues/66) | Probe strategy, contract test |
@@ -121,7 +121,7 @@ Two ADR 0008 checklist items are split into halves a and b, each mapped once.
 | #7 Float/Decimal boundary | decided in #17 (ADR 0006) |
 | #8 TOML loader, validation, canonical JSON, run config ID, one strategy, `USD` | #62 |
 | #8 `IbkrFixed`, `FlatBorrow`, `FixedBpsSlippage` | #57 |
-| #8 Provenance, run ID, strict mode, `allow_unreproducible`, no lockfile | #63 |
+| #8 Provenance, run ID, strict mode, `allow_unreproducible`, no lockfile | #63 (strict mode and `allow_unreproducible` superseded on #63) |
 | #8 Reproducibility check on a repeat run ID | #64 |
 | #9 Strategy protocol `decide`, `price_basis` and `min_history` declared | #53 |
 | #9 `refit` | #56 |
