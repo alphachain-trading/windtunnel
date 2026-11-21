@@ -141,7 +141,7 @@ def test_round_trip(tmp_path: Path) -> None:
     digests = manifest.pop("table_digests")
     fingerprint = manifest.pop("fingerprint")
     assert manifest == {
-        "result_schema_version": 1,
+        "result_schema_version": 2,
         "run_id": RUN_ID,
         "run_config_id": "b" * 64,
         "snapshot_id": "a" * 64,
@@ -149,7 +149,7 @@ def test_round_trip(tmp_path: Path) -> None:
     }
     assert sorted(digests) == ["cost_lines", "fills", "ledger_cash", "ledger_positions", "orders"]
     assert fingerprint == sha256(
-        '{"result_schema_version":1,"tables":['
+        '{"result_schema_version":2,"tables":['
         + ",".join(f'["{name}","{digests[name]}"]' for name in sorted(digests))
         + "]}"
     )
@@ -283,23 +283,34 @@ def test_a_differing_repeat_goes_to_the_mismatch_directory(tmp_path: Path) -> No
     assert sorted(p.name for p in base.iterdir()) == [".mismatch", RUN_ID]
 
 
-def test_a_stored_result_without_a_fingerprint_cannot_be_compared(tmp_path: Path) -> None:
-    base = tmp_path / "runs"
+def store_with_version(base: Path, version: int) -> Path:
+    """A stored run result whose manifest claims another result schema version."""
     run_dir = write_run_result(base, RESULT).run_dir
     manifest = json.loads((run_dir / "manifest.json").read_bytes())
-    del manifest["fingerprint"]
-    (run_dir / "manifest.json").write_text(json.dumps(manifest))
+    (run_dir / "manifest.json").write_text(
+        json.dumps({**manifest, "result_schema_version": version})
+    )
+    return run_dir
 
-    with pytest.raises(PersistenceError, match="has no fingerprint"):
+
+OLD_VERSION_MESSAGE = r"result_schema_version 1, the current one is 2; re-run it on current code"
+
+
+def test_a_repeat_against_another_result_schema_version_is_refused(tmp_path: Path) -> None:
+    base = tmp_path / "runs"
+    run_dir = store_with_version(base, 1)
+    before = files_of(run_dir)
+
+    with pytest.raises(PersistenceError, match=OLD_VERSION_MESSAGE):
         write_run_result(base, RESULT)
+
     assert [p.name for p in base.iterdir()] == [RUN_ID]
+    assert files_of(run_dir) == before
 
 
 def test_another_result_schema_version_is_rejected(tmp_path: Path) -> None:
-    run_dir = write_run_result(tmp_path / "runs", RESULT).run_dir
-    manifest = json.loads((run_dir / "manifest.json").read_bytes())
-    (run_dir / "manifest.json").write_text(json.dumps({**manifest, "result_schema_version": 2}))
-    with pytest.raises(PersistenceError, match="result_schema_version"):
+    run_dir = store_with_version(tmp_path / "runs", 1)
+    with pytest.raises(PersistenceError, match=OLD_VERSION_MESSAGE):
         read_run_result(run_dir)
 
 

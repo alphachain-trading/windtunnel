@@ -52,7 +52,7 @@ from windtunnel.persistence.errors import (
 )
 from windtunnel.persistence.fingerprint import fingerprint, table_digest
 
-RESULT_SCHEMA_VERSION: Final = 1
+RESULT_SCHEMA_VERSION: Final = 2
 MANIFEST_FILE: Final = "manifest.json"
 RUN_CONFIG_FILE: Final = "run_config.json"
 PROVENANCE_FILE: Final = "provenance.json"
@@ -71,7 +71,7 @@ def _schema(fields: list[tuple[str, pa.DataType]]) -> pa.Schema:
     return pa.schema(fields)
 
 
-# Result schema version 1, Stage 1 tables (ADR 0006, Result tables; amended precision).
+# Result schema version 2, Stage 1 tables (ADR 0006, Result tables; amended precision).
 SCHEMAS: Final = {
     "ledger_cash": _schema([("session", pa.date32()), ("cash", _CASH)]),
     "ledger_positions": _schema(
@@ -227,7 +227,9 @@ def write_run_result(base: Path, result: RunResult) -> StoredRun:
     comparison with the fingerprint and per-table digests in the stored manifest. Equal:
     the new result is discarded and the outcome is `reproduced`. Different: the new
     result goes to `<base>/.mismatch/<run ID>-<started at>/` and
-    `FingerprintMismatchError` is raised; the existing run result stays untouched.
+    `FingerprintMismatchError` is raised; the existing run result stays untouched. A
+    stored run result of another result schema version is never compared: the same
+    `PersistenceError` as from `read_run_result`, and the new result is discarded.
     """
     arrow_tables = _arrow_tables(result.tables)
     # Digests before anything is written, so a duplicate key writes nothing.
@@ -279,15 +281,14 @@ def _compare(
     new_fingerprint: str,
     table_digests: dict[str, str],
 ) -> StoredRun:
-    """Compare a new run result with the stored one; the stored tables are not re-hashed."""
-    stored = json.loads((existing / MANIFEST_FILE).read_bytes())
-    stored_fingerprint = stored.get("fingerprint")
-    stored_digests = stored.get("table_digests")
-    if not isinstance(stored_fingerprint, str) or not isinstance(stored_digests, dict):
-        raise PersistenceError(
-            f"{existing}: the stored manifest has no fingerprint, so the repeat run cannot "
-            f"be compared"
-        )
+    """Compare a new run result with the stored one; the stored tables are not re-hashed.
+
+    A stored run result of another result schema version is refused by the same check as
+    in `read_run_result`, before any comparison; the caller discards the new result.
+    """
+    stored = _read_manifest(existing)
+    stored_fingerprint: str = stored["fingerprint"]
+    stored_digests: dict[str, str] = stored["table_digests"]
     if stored_fingerprint == new_fingerprint:
         shutil.rmtree(temporary)
         return StoredRun(RunOutcome.REPRODUCED, existing, new_fingerprint)
@@ -296,8 +297,6 @@ def _compare(
         for name in sorted(set(stored_digests) | set(table_digests))
         if stored_digests.get(name) != table_digests.get(name)
     ]
-    if stored.get("result_schema_version") != RESULT_SCHEMA_VERSION:
-        differing.append("result_schema_version")
     mismatch_dir = (
         existing.parent / MISMATCH_DIR / f"{result.run_id}-{result.run_metadata.started_at}"
     )
@@ -357,16 +356,23 @@ def _read_rows(run_dir: Path, name: str) -> tuple[Any, ...]:
     return tuple(_ROW_READERS[name](row) for row in table.to_pylist())
 
 
-def read_run_result(run_dir: Path) -> StoredRunResult:
-    """Load a stored run result; any other result schema version is rejected."""
-    manifest = json.loads((run_dir / MANIFEST_FILE).read_bytes())
-    version = manifest["result_schema_version"]
+def _read_manifest(run_dir: Path) -> dict[str, Any]:
+    """The stored manifest; the one check of the result schema version (ADR 0006)."""
+    manifest: dict[str, Any] = json.loads((run_dir / MANIFEST_FILE).read_bytes())
+    version = manifest.get("result_schema_version")
     if version != RESULT_SCHEMA_VERSION:
         raise PersistenceError(
-            f"{run_dir}: result_schema_version {version!r}; only {RESULT_SCHEMA_VERSION} is read"
+            f"{run_dir}: the stored run result has result_schema_version {version!r}, the "
+            f"current one is {RESULT_SCHEMA_VERSION}; re-run it on current code"
         )
+    return manifest
+
+
+def read_run_result(run_dir: Path) -> StoredRunResult:
+    """Load a stored run result; any other result schema version is rejected."""
+    manifest = _read_manifest(run_dir)
     return StoredRunResult(
-        result_schema_version=version,
+        result_schema_version=manifest["result_schema_version"],
         run_id=manifest["run_id"],
         run_config_id=manifest["run_config_id"],
         snapshot_id=manifest["snapshot_id"],
