@@ -74,13 +74,18 @@ PRICES: Mapping[Instrument, tuple[tuple[float, float], ...]] = {
 class LongShortStrategy:
     """Opens one long intent on AAA and one short intent on BBB at its first decision.
 
-    Run builds it as `LongShortStrategy(params)` from the run config; it takes no
-    parameters.
+    It takes no parameters. Run calls `normalize_params` on the class before it computes
+    the run config ID, then builds it as `LongShortStrategy(normalized params)`.
     """
 
-    def __init__(self, params: Mapping[str, ParamValue]) -> None:
+    @classmethod
+    def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
         if params:
             raise ValueError(f"LongShortStrategy takes no parameters, got {sorted(params)}")
+        return {}
+
+    def __init__(self, params: Mapping[str, ParamValue]) -> None:
+        self.normalize_params(params)
         self._opened = False
 
     @property

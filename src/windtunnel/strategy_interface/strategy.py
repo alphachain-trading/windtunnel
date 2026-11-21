@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Protocol
 
+from windtunnel.kernel import ParamValue
 from windtunnel.strategy_interface.decision_context import DecisionContext
 from windtunnel.strategy_interface.intent import Intent
 from windtunnel.strategy_interface.price_basis import PriceBasis
@@ -14,9 +15,20 @@ from windtunnel.strategy_interface.refit_context import RefitContext
 class Strategy(Protocol):
     """A stateful strategy; Run builds a fresh instance per run (ADR 0005).
 
-    Run constructs it as `Class(params)` from the run config entry; the class validates
-    and normalizes its own parameters, with no defaults.
+    Run constructs it as `Class(normalized params)` from the run config entry; the class
+    validates and normalizes its own parameters, with no defaults.
     """
+
+    @classmethod
+    def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
+        """The normalized form of `params` (ADR 0004, Canonical form; decision 2 on #62).
+
+        Pure and idempotent, needs no instance: Run calls it on the class before the run
+        config ID is computed and constructs the component from its result. No defaults;
+        unknown or missing keys and invalid values raise `ValueError`. A Decimal parameter
+        is accepted as a str or a `Decimal` and normalized to a `Decimal`.
+        """
+        ...
 
     @property
     def price_basis(self) -> PriceBasis:

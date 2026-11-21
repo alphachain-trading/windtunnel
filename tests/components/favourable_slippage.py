@@ -15,9 +15,14 @@ from windtunnel.kernel import ParamValue
 class FavourableSlippage:
     """Fills a buy one cent below and a sell one cent above the reference price."""
 
-    def __init__(self, params: Mapping[str, ParamValue]) -> None:
+    @classmethod
+    def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
         if params:
             raise ValueError(f"FavourableSlippage takes no parameters, got {sorted(params)}")
+        return {}
+
+    def __init__(self, params: Mapping[str, ParamValue]) -> None:
+        self.normalize_params(params)
 
     def fill_price(self, quantity: int, reference_price: Decimal) -> Decimal:
         cent = Decimal("0.010000")

@@ -13,6 +13,7 @@ import threading
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -30,6 +31,7 @@ from tests.test_walking_skeleton import (
     make_config,
     open_intent,
 )
+from windtunnel.kernel import ComponentConfig, RunConfigError
 from windtunnel.persistence import read_run_result
 from windtunnel.run import CompletedRun, RunError, configure_console_logging, run
 
@@ -122,19 +124,40 @@ def test_the_run_log_is_kept_when_the_run_fails_at_run_start(
     assert "session" not in failed[0].read_text(encoding="utf-8")
 
 
-def test_a_bad_slippage_parameter_fails_the_run_and_is_written_to_the_run_log(
-    data_root: Path, snapshot_id: str
+# An invalid run config yields no run: it fails before the run ID, with no run log and no
+# run result; failures during a run go to the run log (decision 1 on the implementation
+# plan of #62, replacing the rationale of decision 2 on #57). The failure during a run is
+# `test_the_run_log_is_kept_when_the_run_fails` above.
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        pytest.param(
+            {"slippage": slippage("-1")},
+            r"invalid parameters for .*FixedBpsSlippage.*0 <= bps < 10000",
+            id="bad-parameter",
+        ),
+        pytest.param(
+            {"slippage": ComponentConfig("tests.components.one_share:OneShare", {})},
+            r"component .*OneShare' lacks \['fill_price'\]",
+            id="missing-interface-member",
+        ),
+        pytest.param(
+            {"risk_manager": ComponentConfig("tests.components.nowhere:Missing", {})},
+            r"cannot load component .*nowhere:Missing",
+            id="unloadable-component",
+        ),
+    ],
+)
+def test_an_invalid_run_config_fails_before_the_run_id_without_run_log_or_run_result(
+    data_root: Path, snapshot_id: str, changes: dict[str, Any], message: str
 ) -> None:
-    # Decision 2 on #57: the slippage component is loaded with the other components,
-    # after the run ID is known, so its failure is logged like theirs.
-    config = make_config(snapshot_id, LONG_AND_SHORT, slippage=slippage("-1"))
-    with pytest.raises(RunError, match=r"invalid parameters for .*FixedBpsSlippage"):
+    config = make_config(snapshot_id, LONG_AND_SHORT, **changes)
+    with pytest.raises(RunConfigError, match=message):
         run(config, data_root=data_root, log_file=True)
 
-    [log] = log_files(data_root)
-    text = log.read_text(encoding="utf-8")
-    assert "run failed" in text and "0 <= bps < 10000" in text
-    assert "session" not in text
+    assert log_files(data_root) == []
     assert not (data_root / "runs").exists() or list((data_root / "runs").iterdir()) == []
 
 

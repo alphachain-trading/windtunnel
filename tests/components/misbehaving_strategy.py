@@ -13,9 +13,14 @@ from windtunnel.strategy_interface import DecisionContext, Intent, PriceBasis, R
 
 
 class _NoIntents:
-    def __init__(self, params: Mapping[str, ParamValue]) -> None:
+    @classmethod
+    def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
         if params:
-            raise ValueError(f"{type(self).__name__} takes no parameters, got {sorted(params)}")
+            raise ValueError(f"{cls.__name__} takes no parameters, got {sorted(params)}")
+        return {}
+
+    def __init__(self, params: Mapping[str, ParamValue]) -> None:
+        self.normalize_params(params)
 
     @property
     def price_basis(self) -> PriceBasis:
