@@ -24,6 +24,9 @@ encoding names every column type and refuses duplicate keys; the run option
 `<base>/.mismatch/<run ID>-<started at>/`; no copy of the run log enters the run
 directory.
 
+Amended: 2026-11-21 ([#78](https://github.com/alphachain-trading/windtunnel/issues/78)):
+`intent_id` is the strategy's string, as in ADR 0005, not an `int64`.
+
 ## Context
 
 [#10](https://github.com/alphachain-trading/windtunnel/issues/10) asks what a run result
@@ -142,10 +145,11 @@ cash, cost amounts, dividend amounts and commission shares at scale 2
 `fill_price`, `price`) at scale 6 (`decimal128(38, 6)`). Persistence checks every
 `Decimal` against its column's scale and precision before writing anything. Shares
 (`quantity`, `target`, `proposed_order`, `end_state`) are `int64`. `weight`, `strength`
-and `factor` are `float64`. `strategy_id` is a string; `intent_id`, `order_id` and
-`fill_id` are `int64` assigned in a deterministic creation order. Enumerations
-(`lifecycle`, `fate`, `kind`, `status`, `outcome`, `price_field`) are strings from a
-closed set per `result_schema_version`.
+and `factor` are `float64`. `strategy_id` and `intent_id` are strings (the intent ID is
+the strategy's, [ADR 0005](0005-strategy-interface.md)); `order_id` and `fill_id` are
+`int64` assigned in a deterministic creation order. Enumerations (`lifecycle`, `fate`,
+`kind`, `status`, `outcome`, `price_field`) are strings from a closed set per
+`result_schema_version`.
 
 **Persistence never rounds.** A `Decimal` that is not exactly representable at its
 column's scale is an error and the run result is not written. Every amount is quantized
