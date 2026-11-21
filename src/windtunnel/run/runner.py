@@ -40,7 +40,7 @@ from windtunnel.run.data_root import ResolvedDataRoot, resolve_data_root
 from windtunnel.run.errors import RunError
 from windtunnel.run.logs import run_logging
 from windtunnel.run.normalization import normalize_run_config, resolve_component
-from windtunnel.run.provenance import record_provenance
+from windtunnel.run.provenance import local_modules_loaded_since, record_provenance
 from windtunnel.snapshot import read_snapshot
 from windtunnel.strategy_interface import Strategy
 
@@ -116,14 +116,15 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
     an interface member, or invalid parameters, all raised as `RunConfigError`) and
     failures of the data root or provenance happen before the run ID and produce no run
     log. Failures during the run are written to it (ADR 0004, Checks before and after
-    the run ID). Logging never affects the run result.
+    the run ID), including local modules loaded during the run, which fail it before
+    the run result is written. Logging never affects the run result.
     """
     resolved = resolve_data_root(data_root)
     config = normalize_run_config(config)
     # normalize_run_config checked the backend, so the lookup cannot fail.
     backend = BACKENDS[config.backend]
     run_config_id = hashlib.sha256(canonical_run_config(config)).hexdigest()
-    provenance, _loaded_at_start = record_provenance(_component_modules(config))
+    provenance, loaded_at_start = record_provenance(_component_modules(config))
     run_id = _run_id(run_config_id, provenance)
     started_at = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     log_path = resolved.logs_dir / f"{run_id}-{started_at}.log" if log_file else None
@@ -135,8 +136,15 @@ def run(config: RunConfig, *, data_root: Path | None = None, log_file: bool = Tr
             config.snapshot_id,
         )
         _logger.info("data root %s", resolved)
+        _logger.info(
+            "code identity %s, reproducible %s", provenance.code_identity, provenance.reproducible
+        )
+        for reason in provenance.not_reproducible:
+            _logger.info("not reproducible: %s %s %s", reason.kind, reason.subject, reason.detail)
         try:
-            completed = _execute(config, resolved, backend, run_config_id, run_id, provenance)
+            completed = _execute(
+                config, resolved, backend, run_config_id, run_id, provenance, loaded_at_start
+            )
         except BaseException as error:
             _logger.error("run failed: %s", error, exc_info=True)
             raise
@@ -151,6 +159,7 @@ def _execute(
     run_config_id: str,
     run_id: str,
     provenance: Provenance,
+    loaded_at_start: frozenset[str],
 ) -> CompletedRun:
     base = root.runs_dir
     if (base / run_id).exists():
@@ -179,6 +188,13 @@ def _execute(
         order_management=order_management,
     )
     backend.run(config, snapshot, pipeline, accounting, order_management)
+    # The code identity covers only what was loaded at run start (decision 4 on #63).
+    loaded_during_run = local_modules_loaded_since(loaded_at_start)
+    if loaded_during_run:
+        raise RunError(
+            f"local modules were loaded during the run, after the code identity was "
+            f"recorded: {loaded_during_run}; import them before the run starts"
+        )
 
     result = RunResult(
         run_config=config,
