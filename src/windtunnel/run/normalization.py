@@ -1,14 +1,16 @@
 """Run's normalization of a run config and the run config ID (ADR 0004, Canonical form).
 
-Run is the single place where component parameters are normalized (decision 1 on #62):
-it resolves each component by import path, checks its interface members on the class
-and replaces its parameters by `Class.normalize_params(params)`; only then is the
-canonical form computed. A run config read from TOML and one built in Python thus give
+Run is the single place where the run config is checked and component parameters are
+normalized (decision 1 on #62, decision on #100): it first checks that the backend is
+known and supports the fill convention, on the backend class; then it resolves each
+component by import path, checks its interface members on the class and replaces its
+parameters by `Class.normalize_params(params)`; only then is the canonical form
+computed. A run config read from TOML and one built in Python thus give
 the same run config ID, and the ID is computable without executing a run.
 
 Every failure here means an invalid run config: it raises `RunConfigError` before the
-run ID is known, so it leaves no run log and no run result (decision 1 on the
-implementation plan of #62).
+run ID is known, so it leaves no run log and no run result (ADR 0004, Checks before and
+after the run ID).
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from windtunnel.kernel import (
     StrategyEntry,
     canonical_run_config,
 )
+from windtunnel.run.backend_registry import backend_class
 
 NORMALIZE: Final = "normalize_params"
 
@@ -80,9 +83,11 @@ def _normalized_entry(entry: StrategyEntry) -> StrategyEntry:
 def normalize_run_config(config: RunConfig) -> RunConfig:
     """`config` with every component's parameters normalized by the component itself.
 
-    Idempotent. Raises `RunConfigError` if a component cannot be loaded, lacks a member
-    of its interface or rejects its parameters.
+    Idempotent. Raises `RunConfigError` if the backend is unknown or does not support the
+    fill convention, or if a component cannot be loaded, lacks a member of its interface
+    or rejects its parameters.
     """
+    backend_class(config)
     return dataclasses.replace(
         config,
         strategies=tuple(_normalized_entry(entry) for entry in config.strategies),

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Protocol
+from typing import ClassVar, Protocol
 
 from windtunnel.kernel import FillConvention, Order, PortfolioView, RunConfig, Session
 from windtunnel.order_management import OrderManagement
@@ -29,10 +29,9 @@ class DecisionPipeline(Protocol):
 class Engine(Protocol):
     """A backend behind its backend adapter, named by the run config's `backend` field."""
 
-    @property
-    def fill_conventions(self) -> frozenset[FillConvention]:
-        """The fill conventions this backend supports; Run checks before the first step."""
-        ...
+    # The fill conventions this backend supports, declared on the backend class so Run
+    # can check them without constructing the backend, before the run ID (ADR 0008).
+    fill_conventions: ClassVar[frozenset[FillConvention]]
 
     def run(
         self,

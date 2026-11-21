@@ -15,7 +15,8 @@ import pytest
 from tests.synthetic_paths import constant
 from tests.synthetic_snapshots import build_snapshot
 from tests.test_walking_skeleton import LONG_AND_SHORT, SESSIONS, make_config
-from windtunnel.kernel import RunConfigError
+from windtunnel.backends.native import NativeBackend
+from windtunnel.kernel import FillConvention, PriceField, RunConfigError
 from windtunnel.persistence import read_run_result
 from windtunnel.run import load_run_config, run, run_config_id
 
@@ -479,6 +480,37 @@ class TestNormalizationFailures:
     def test_fails_before_the_id(self, tmp_path: Path, old: str, new: str, message: str) -> None:
         config = load_run_config(write(tmp_path, replaced(BASE, old, new)))
         with pytest.raises(RunConfigError, match=message):
+            run_config_id(config)
+
+
+class TestBackendChecks:
+    """The backend name and its fill conventions, checked before the run config ID (#100)."""
+
+    def test_an_unknown_backend_fails_before_the_id(self, tmp_path: Path) -> None:
+        config = load_run_config(
+            write(tmp_path, replaced(BASE, 'backend = "native"', 'backend = "nautilus"'))
+        )
+        with pytest.raises(RunConfigError, match="unknown backend 'nautilus'"):
+            run_config_id(config)
+
+    def test_a_fill_convention_the_backend_does_not_declare_fails_before_the_id(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The native backend declares all three conventions; one declaring fewer stands in.
+        monkeypatch.setattr(
+            NativeBackend, "fill_conventions", frozenset({FillConvention(1, PriceField.OPEN)})
+        )
+        config = load_run_config(
+            write(
+                tmp_path,
+                replaced(
+                    BASE,
+                    'fill_convention = { bar_offset = 1, price_field = "open" }',
+                    'fill_convention = { bar_offset = 1, price_field = "close" }',
+                ),
+            )
+        )
+        with pytest.raises(RunConfigError, match="'native' does not support fill convention"):
             run_config_id(config)
 
 

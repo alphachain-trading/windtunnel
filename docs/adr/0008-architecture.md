@@ -27,6 +27,11 @@ only `kernel` and `snapshot`, no framework package imports it, and only it impor
 `yfinance` and `exchange_calendars`. Data acquisition no longer lives in or below
 `windtunnel.snapshot`.
 
+Amended: 2026-11-21 ([#100](https://github.com/alphachain-trading/windtunnel/issues/100)): a
+backend declares its supported fill conventions on the backend class, readable without
+constructing it; the Run layer rejects an unsupported one before the run ID, not before the
+first step.
+
 ## Context
 
 [#4](https://github.com/alphachain-trading/windtunnel/issues/4) decided windtunnel's
@@ -153,8 +158,9 @@ signatures are fixed in code by the walking skeleton
 - For each session, the step order of ADR 0001: book fills, run the mark-to-market,
   refit on sessions the refit schedule picks, run the decision pipeline, queue orders
   ([ADR 0001](0001-causality-contract.md)). Whoever drives the loop.
-- Declare the supported fill conventions; the Run layer fails before the first step
-  on an unsupported one ([ADR 0001](0001-causality-contract.md)).
+- Declare the supported fill conventions on the backend class, readable without
+  constructing the backend; the Run layer fails before the run ID on an unsupported one
+  ([ADR 0001](0001-causality-contract.md), [ADR 0004](0004-run-config-and-provenance.md)).
 - Build the data view and evaluate the refit schedule with the shared functions of
   `windtunnel.engine`, never from backend data
   ([ADR 0001](0001-causality-contract.md), [ADR 0005](0005-strategy-interface.md)).
