@@ -101,10 +101,10 @@ class _Settlement:
                 reference,
                 self._fill_price(order, reference),
             )
-            # Portfolio accounting computes the commission, Order management attributes it
-            # to the fill's allocations (D1 on #60).
-            commission = self._accounting.book_fill(fill)
-            self._order_management.record_commission(fill.fill_id, commission)
+            # Portfolio accounting computes the commission lines, Order management splits
+            # them onto the fill's market allocations (D1 on #60, D2 on #61).
+            lines = self._accounting.book_fill(fill)
+            self._order_management.record_commission(fill.fill_id, lines)
             counts.fills += 1
 
 

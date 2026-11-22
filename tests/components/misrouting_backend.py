@@ -8,12 +8,13 @@ never reports it, `DoubledCommissionBackend` reports it twice. Tests register th
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from decimal import Decimal
 from typing import cast
 
 from windtunnel.backends.native import NativeBackend
 from windtunnel.engine import DecisionPipeline
-from windtunnel.kernel import RunConfig
+from windtunnel.kernel import CostKind, RunConfig
 from windtunnel.order_management import OrderManagement
 from windtunnel.portfolio_accounting import PortfolioAccounting
 from windtunnel.snapshot import Snapshot
@@ -29,9 +30,9 @@ class _Misrouting:
     def __getattr__(self, name: str) -> object:
         return getattr(self._inner, name)
 
-    def record_commission(self, fill_id: int, commission: Decimal) -> None:
+    def record_commission(self, fill_id: int, lines: Mapping[CostKind, Decimal]) -> None:
         for _ in range(self._times):
-            self._inner.record_commission(fill_id, commission)
+            self._inner.record_commission(fill_id, lines)
 
 
 class _MisroutingBackend(NativeBackend):

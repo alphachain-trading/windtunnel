@@ -10,6 +10,7 @@ from windtunnel.kernel import (
     AllocationRow,
     AuditLegRow,
     AuditRecordRow,
+    CostKind,
     ExpiryReason,
     FateKind,
     Fill,
@@ -98,12 +99,15 @@ class OrderManagement(Protocol):
         """
         ...
 
-    def record_commission(self, fill_id: int, commission: Decimal) -> None:
-        """Engine, right after Portfolio accounting booked the fill: attribute the fill's
-        commission, which Portfolio accounting computed, to its allocations (D1 on #60).
+    def record_commission(self, fill_id: int, lines: Mapping[CostKind, Decimal]) -> None:
+        """Engine, right after Portfolio accounting booked the fill: split the fill's
+        commission lines, which Portfolio accounting computed and checked, onto the
+        order's market allocations (D1 on #60, D2 on #61).
 
-        Until #61 an order has one market allocation, whose share is the whole
-        commission. An unknown fill or a second report for one fill fails the run.
+        Each line is apportioned pro rata by quantity in cents by the largest-remainder
+        method, ties in processing order; an allocation's commission share is the sum of
+        its shares (ADR 0003, Fills of net orders; ADR 0006, Commission shares). An
+        unknown fill or a second report for one fill fails the run.
         """
         ...
 
