@@ -68,20 +68,21 @@ ruff check . && ruff format --check . && mypy . && python -m pytest -q \
 `set -o pipefail` keeps a failing step failing when the gate's output is piped (e.g.
 into `tail`); without it a pipe returns only the last command's status.
 
+If the diff touches `src/`, `tests/`, `scripts/` or `demos/`, then run `/code-review` on the branch diff; fix each finding or justify it in the PR.
+
 `pre-commit` (ruff) runs on commit. Tests are never weakened or skipped to get green.
 
 Test guards and invariants through the real entry point, not through internal helpers.
 
 ## PR description
 
-- What and why.
-- `Fixes #n`.
+Use `.github/pull_request_template.md`; write "none" where a section does not apply. The `pr` skill may shape the prose; the template's sections and order take precedence.
 
 ## Wayfinder tickets
 
 The PR is the single review artifact.
 
-- The PR description contains the ticket's full decision summary and the exact text of
+- The PR description contains the ticket's full decision summary (under "What and why") and the exact text of
   every planned comment on other tickets (constraints, open points).
 - Those comments are posted only after the merge.
 - The PR uses `Fixes #n`; the merge is the approval and closes the ticket. After the
