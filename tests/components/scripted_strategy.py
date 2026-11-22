@@ -1,25 +1,46 @@
 """The Scripted strategy (glossary: Scripted strategy; ADR 0007, Test components).
 
-Records of all three lifecycles (#59); expectations on feedback and intent book are #60.
+Records of all three lifecycles (#59); `ExpectationCheckingStrategy` checks feedback and
+intent book (#60), `RefitCheckingStrategy` the refit sessions.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from typing import ClassVar
 
-from windtunnel.kernel import Instrument, ParamValue, Session
+from windtunnel.kernel import (
+    AllocationKind,
+    ExpiryReason,
+    Instrument,
+    ParamValue,
+    Session,
+)
 from windtunnel.strategy_interface import (
+    AllocationFeedback,
     CloseIntent,
     DecisionContext,
+    Expired,
+    Fate,
+    Filled,
     Intent,
+    IntentBookEntry,
+    IntentBookLeg,
+    IntentPnl,
+    IntentStatus,
     Leg,
     Lifecycle,
     OpenIntent,
+    Passed,
     PriceBasis,
+    RecordFeedback,
     RefitContext,
+    RejectedUnsizable,
+    Scaled,
     UpdateIntent,
+    Vetoed,
 )
 
 # The keys of an intent table per lifecycle: exactly the fields of its record type.
@@ -253,3 +274,307 @@ class RefitCheckingStrategy(ScriptedStrategy):
         raise ScriptedExpectationError(
             f"{what}: expected refit sessions {expected}, actual {actual}"
         )
+
+
+# --- ExpectationCheckingStrategy (#60) ------------------------------------------------
+
+_FATE_KEYS: dict[str, set[str]] = {
+    "passed": set(),
+    "scaled": {"factor", "reason"},
+    "vetoed": {"reason"},
+    "rejected_unsizable": {"reason"},
+}
+_RECORD_KEYS = {"intent_id", "lifecycle", "fate", "allocations"}
+_OUTCOME_KEYS: dict[str, set[str]] = {
+    "filled": {"outcome", "instrument", "kind", "quantity", "price", "commission_share"},
+    "expired": {"outcome", "instrument", "kind", "quantity", "reason"},
+}
+_ENTRY_KEYS = {
+    "intent_id",
+    "strategy_reference",
+    "status",
+    "open_session",
+    "strength",
+    "legs",
+    "intent_pnl",
+    "stale",
+}
+_LEG_KEYS = {
+    "instrument",
+    "weight",
+    "filled_quantity",
+    "average_entry_price",
+    "realized_pnl",
+    "commission",
+}
+
+# The expected feedback and intent book entries (in book order) of one session.
+type _Expectation = tuple[tuple[RecordFeedback, ...], tuple[IntentBookEntry, ...]]
+
+
+def _int(value: ParamValue, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{where} must be an int, got {value!r}")
+    return value
+
+
+def _decimal(value: ParamValue, where: str) -> Decimal:
+    if not isinstance(value, str | Decimal) or isinstance(value, bool):
+        raise ValueError(f"{where} must be a Decimal written as a str, got {value!r}")
+    try:
+        result = Decimal(value)
+    except InvalidOperation:
+        raise ValueError(f"{where} is not a decimal number: {value!r}") from None
+    if not result.is_finite():
+        raise ValueError(f"{where} must be finite, got {value!r}")
+    return result
+
+
+def _choice(value: ParamValue, where: str, choices: Mapping[str, set[str]]) -> str:
+    if not isinstance(value, str) or value not in choices:
+        raise ValueError(f"{where} must be one of {sorted(choices)}, got {value!r}")
+    return value
+
+
+def _tagged(raw: ParamValue, where: str, tag: str) -> ParamValue:
+    if not isinstance(raw, Mapping) or tag not in raw:
+        raise ValueError(f"{where} must be a table with {tag!r}, got {raw!r}")
+    return raw[tag]
+
+
+def _expected_fate(kind: str, entry: Mapping[str, ParamValue], where: str) -> Fate:
+    if kind == "passed":
+        return Passed()
+    reason = _string(entry["reason"], f"{where}.reason")
+    if kind == "scaled":
+        return Scaled(_number(entry["factor"], f"{where}.factor"), reason)
+    return Vetoed(reason) if kind == "vetoed" else RejectedUnsizable(reason)
+
+
+def _expected_outcome(raw: ParamValue, where: str) -> AllocationFeedback:
+    outcome = _choice(_tagged(raw, where, "outcome"), f"{where}.outcome", _OUTCOME_KEYS)
+    entry = _mapping(raw, where, _OUTCOME_KEYS[outcome])
+    instrument = Instrument(_string(entry["instrument"], f"{where}.instrument"))
+    try:
+        kind = AllocationKind(_string(entry["kind"], f"{where}.kind"))
+    except ValueError:
+        raise ValueError(f"{where}.kind is not an allocation kind: {entry['kind']!r}") from None
+    quantity = _int(entry["quantity"], f"{where}.quantity")
+    if outcome == "filled":
+        return Filled(
+            instrument,
+            kind,
+            quantity,
+            _decimal(entry["price"], f"{where}.price"),
+            _decimal(entry["commission_share"], f"{where}.commission_share"),
+        )
+    try:
+        reason = ExpiryReason(_string(entry["reason"], f"{where}.reason"))
+    except ValueError:
+        raise ValueError(f"{where}.reason is not an expiry reason: {entry['reason']!r}") from None
+    return Expired(instrument, kind, quantity, reason)
+
+
+def _expected_record(raw: ParamValue, where: str) -> RecordFeedback:
+    kind = _choice(_tagged(raw, where, "fate"), f"{where}.fate", _FATE_KEYS)
+    entry = _mapping(raw, where, _RECORD_KEYS | _FATE_KEYS[kind])
+    try:
+        lifecycle = Lifecycle(_string(entry["lifecycle"], f"{where}.lifecycle"))
+    except ValueError:
+        raise ValueError(f"{where}.lifecycle is not a lifecycle: {entry['lifecycle']!r}") from None
+    allocations = _sequence(entry["allocations"], f"{where}.allocations")
+    return RecordFeedback(
+        _string(entry["intent_id"], f"{where}.intent_id"),
+        lifecycle,
+        _expected_fate(kind, entry, where),
+        tuple(_expected_outcome(a, f"{where}.allocations[{i}]") for i, a in enumerate(allocations)),
+    )
+
+
+def _optional_number(value: ParamValue, where: str) -> float | None:
+    return None if value == "" else _number(value, where)
+
+
+def _expected_leg(raw: ParamValue, where: str) -> IntentBookLeg:
+    entry = _mapping(raw, where, _LEG_KEYS)
+    average = entry["average_entry_price"]
+    return IntentBookLeg(
+        instrument=Instrument(_string(entry["instrument"], f"{where}.instrument")),
+        weight=_optional_number(entry["weight"], f"{where}.weight"),
+        filled_quantity=_int(entry["filled_quantity"], f"{where}.filled_quantity"),
+        average_entry_price=None
+        if average == ""
+        else _decimal(average, f"{where}.average_entry_price"),
+        realized_pnl=_decimal(entry["realized_pnl"], f"{where}.realized_pnl"),
+        commission=_decimal(entry["commission"], f"{where}.commission"),
+    )
+
+
+def _expected_entry(raw: ParamValue, where: str) -> IntentBookEntry:
+    entry = _mapping(raw, where, _ENTRY_KEYS)
+    try:
+        status = IntentStatus(_string(entry["status"], f"{where}.status"))
+    except ValueError:
+        raise ValueError(f"{where}.status is not an intent status: {entry['status']!r}") from None
+    stale = entry["stale"]
+    if not isinstance(stale, bool):
+        raise ValueError(f"{where}.stale must be a bool, got {stale!r}")
+    reference = entry["strategy_reference"]
+    legs = _sequence(entry["legs"], f"{where}.legs")
+    return IntentBookEntry(
+        intent_id=_string(entry["intent_id"], f"{where}.intent_id"),
+        strategy_reference=None
+        if reference == ""
+        else _string(reference, f"{where}.strategy_reference"),
+        status=status,
+        open_session=_session(entry["open_session"], f"{where}.open_session"),
+        strength=_optional_number(entry["strength"], f"{where}.strength"),
+        legs=tuple(_expected_leg(x, f"{where}.legs[{i}]") for i, x in enumerate(legs)),
+        intent_pnl=IntentPnl(_decimal(entry["intent_pnl"], f"{where}.intent_pnl"), stale),
+    )
+
+
+def _expectations(value: ParamValue) -> dict[Session, _Expectation]:
+    expectations: dict[Session, _Expectation] = {}
+    for i, raw in enumerate(_sequence(value, "expectations")):
+        where = f"expectations[{i}]"
+        entry = _mapping(raw, where, {"session", "feedback", "intent_book"})
+        session = _session(entry["session"], f"{where}.session")
+        if session in expectations:
+            raise ValueError(f"expectations has two entries for {session}")
+        feedback = _sequence(entry["feedback"], f"{where}.feedback")
+        book = _sequence(entry["intent_book"], f"{where}.intent_book")
+        expectations[session] = (
+            tuple(_expected_record(r, f"{where}.feedback[{j}]") for j, r in enumerate(feedback)),
+            tuple(_expected_entry(e, f"{where}.intent_book[{j}]") for j, e in enumerate(book)),
+        )
+    return expectations
+
+
+def _optional(value: float | str | None) -> ParamValue:
+    return "" if value is None else value
+
+
+def _record_params(record: RecordFeedback) -> Mapping[str, ParamValue]:
+    fate = record.fate
+    params: dict[str, ParamValue] = {
+        "intent_id": record.intent_id,
+        "lifecycle": str(record.lifecycle),
+        "fate": {
+            Passed: "passed",
+            Scaled: "scaled",
+            Vetoed: "vetoed",
+            RejectedUnsizable: "rejected_unsizable",
+        }[type(fate)],
+        "allocations": tuple(_outcome_params(a) for a in record.allocations),
+    }
+    if isinstance(fate, Scaled):
+        params["factor"] = fate.factor
+    if not isinstance(fate, Passed):
+        params["reason"] = fate.reason
+    return params
+
+
+def _outcome_params(outcome: AllocationFeedback) -> Mapping[str, ParamValue]:
+    params: dict[str, ParamValue] = {
+        "instrument": str(outcome.instrument),
+        "kind": str(outcome.kind),
+        "quantity": outcome.quantity,
+    }
+    if isinstance(outcome, Filled):
+        return params | {
+            "outcome": "filled",
+            "price": outcome.price,
+            "commission_share": outcome.commission_share,
+        }
+    return params | {"outcome": "expired", "reason": str(outcome.reason)}
+
+
+def _entry_params(entry: IntentBookEntry) -> Mapping[str, ParamValue]:
+    return {
+        "intent_id": entry.intent_id,
+        "strategy_reference": _optional(entry.strategy_reference),
+        "status": str(entry.status),
+        "open_session": entry.open_session,
+        "strength": _optional(entry.strength),
+        "legs": tuple(
+            {
+                "instrument": str(leg.instrument),
+                "weight": _optional(leg.weight),
+                "filled_quantity": leg.filled_quantity,
+                "average_entry_price": ""
+                if leg.average_entry_price is None
+                else leg.average_entry_price,
+                "realized_pnl": leg.realized_pnl,
+                "commission": leg.commission,
+            }
+            for leg in entry.legs
+        ),
+        "intent_pnl": entry.intent_pnl.amount,
+        "stale": entry.intent_pnl.stale,
+    }
+
+
+class ExpectationCheckingStrategy(ScriptedStrategy):
+    """`ScriptedStrategy` that checks its feedback and intent book per session.
+
+    Parameters: those of `ScriptedStrategy` plus `expectations`, required (D14 on #60):
+    an array of `{session, feedback, intent_book}`, one per session at most.
+
+    - `feedback`: the expected records of the previous decision in emission order, each
+      `{intent_id, lifecycle, fate, allocations}` plus `factor` and `reason` for
+      `scaled`, `reason` for `vetoed` and `rejected_unsizable`; each allocation
+      `{outcome = "filled", instrument, kind, quantity, price, commission_share}` or
+      `{outcome = "expired", instrument, kind, quantity, reason}`.
+    - `intent_book`: the expected entries in book order, each `{intent_id,
+      strategy_reference, status, open_session, strength, legs, intent_pnl, stale}`,
+      each leg `{instrument, weight, filled_quantity, average_entry_price, realized_pnl,
+      commission}`; "" stands for none.
+
+    Decimals are written as strings. On a session with an entry, `decide` compares the
+    whole feedback and the whole intent book by `repr`, so a Decimal must match its scale
+    too, and raises `ScriptedExpectationError` with expected and actual values.
+    Sessions without an entry are not checked.
+    """
+
+    KEYS: ClassVar[frozenset[str]] = ScriptedStrategy.KEYS | {"expectations"}
+
+    @classmethod
+    def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
+        if set(params) != cls.KEYS:
+            raise ValueError(
+                f"{cls.__name__} takes exactly {sorted(cls.KEYS)}, got {sorted(params)}"
+            )
+        scripted = {k: v for k, v in params.items() if k != "expectations"}
+        expectations = _expectations(params["expectations"])
+        return {
+            **ScriptedStrategy.normalize_params(scripted),
+            "expectations": tuple(
+                {
+                    "session": session,
+                    "feedback": tuple(_record_params(r) for r in feedback),
+                    "intent_book": tuple(_entry_params(e) for e in book),
+                }
+                for session, (feedback, book) in sorted(expectations.items())
+            ),
+        }
+
+    def __init__(self, params: Mapping[str, ParamValue]) -> None:
+        normalized = self.normalize_params(params)
+        self._min_history, self._schedule = _parse(normalized)
+        self._expectations = _expectations(normalized["expectations"])
+
+    def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
+        expected = self._expectations.get(ctx.session)
+        if expected is not None:
+            feedback, book = expected
+            self._check(ctx.session, "feedback", feedback, ctx.feedback)
+            self._check(ctx.session, "intent book", book, tuple(ctx.intent_book.values()))
+        return super().decide(ctx)
+
+    @staticmethod
+    def _check(session: Session, what: str, expected: object, actual: object) -> None:
+        if repr(expected) != repr(actual):
+            raise ScriptedExpectationError(
+                f"decide on {session}: {what} mismatch:\nexpected {expected!r}\nactual   {actual!r}"
+            )
