@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import ClassVar, Protocol
 
-from windtunnel.kernel import FillConvention, Order, PortfolioView, RunConfig, Session
+from windtunnel.kernel import (
+    FillConvention,
+    Instrument,
+    MarkPrice,
+    Order,
+    PortfolioView,
+    RunConfig,
+    Session,
+)
 from windtunnel.order_management import OrderManagement
 from windtunnel.portfolio_accounting import PortfolioAccounting
 from windtunnel.snapshot import Snapshot
@@ -20,9 +28,17 @@ class DecisionPipeline(Protocol):
         ...
 
     def decide(
-        self, session: Session, data_view: DataView, portfolio_view: PortfolioView
+        self,
+        session: Session,
+        data_view: DataView,
+        portfolio_view: PortfolioView,
+        marks: Mapping[Instrument, MarkPrice],
     ) -> Sequence[Order]:
-        """Run strategy, Portfolio construction, Risk manager and netting for one session."""
+        """Run strategy, Portfolio construction, Risk manager and netting for one session.
+
+        `marks` are the marks of step 2, the ones Portfolio accounting booked; the intent
+        book values its legs with them (D2 on #60).
+        """
         ...
 
 

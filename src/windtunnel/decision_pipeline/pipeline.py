@@ -19,6 +19,7 @@ from windtunnel.kernel import (
     AuditRecordRow,
     FateKind,
     Instrument,
+    MarkPrice,
     Order,
     PortfolioView,
     Session,
@@ -107,6 +108,8 @@ class DecisionPipeline:
         self._portfolio_construction = portfolio_construction
         self._risk_manager = risk_manager
         self._order_management = order_management
+        # The session of the previous decision, whose records the feedback reports.
+        self._previous: Session | None = None
 
     def refit(self, session: Session, data_view: DataView) -> None:
         ctx = RefitContext(session=session, universe=self._universe, data_view=data_view)
@@ -116,12 +119,21 @@ class DecisionPipeline:
             raise DecisionPipelineError(f"refit must return None, got {returned!r}")
 
     def decide(
-        self, session: Session, data_view: DataView, portfolio_view: PortfolioView
+        self,
+        session: Session,
+        data_view: DataView,
+        portfolio_view: PortfolioView,
+        marks: Mapping[Instrument, MarkPrice],
     ) -> Sequence[Order]:
+        # The intent book and the feedback come from Order management, valued with the
+        # marks of step 2 (D2 on #60).
+        previous, self._previous = self._previous, session
         ctx = DecisionContext(
             session=session,
             universe=self._universe,
             data_view=data_view,
+            intent_book=self._order_management.intent_book(self._strategy_id, previous, marks),
+            feedback=self._order_management.feedback(self._strategy_id, previous),
             trace_sink=NoOpTraceSink(),
             trace_enabled=False,
         )
