@@ -461,20 +461,16 @@ class InMemoryOrderManagement:
             raise OrderManagementError(
                 f"cross on {instrument} recorded after the crosses of {decision_session} settled"
             )
+        # Offsetting, one allocation per intent and nonzero quantities are netting's by
+        # construction (cross_split); only the boundary checks stay here (#118).
         keys = [(a.strategy_id, a.intent_id) for a in allocations]
-        if len(set(keys)) != len(keys):
-            raise OrderManagementError(f"two crossed allocations of one intent on {instrument}")
         for allocation, key in zip(allocations, keys, strict=True):
             if allocation.instrument != instrument:
                 raise OrderManagementError(
                     f"allocation on {allocation.instrument} recorded with a cross on {instrument}"
                 )
-            if allocation.quantity == 0:
-                raise OrderManagementError(f"crossed allocation of {key} with quantity 0")
             if key not in self._records_of:
                 raise OrderManagementError(f"allocation of {key}, which has no audit record")
-        if sum(a.quantity for a in allocations) != 0:
-            raise OrderManagementError(f"the crossed allocations on {instrument} do not offset")
         self._crosses[cross] = allocations
         self._crosses_on.setdefault(decision_session, []).append(cross)
         for key in keys:

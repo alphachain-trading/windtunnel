@@ -93,8 +93,9 @@ class OrderManagement(Protocol):
         """Netting: record the crossed allocations on `instrument` from one decision, in
         processing order (ADR 0003, Netting; D4 on #61).
 
-        They offset exactly; an intent leg has at most one crossed allocation. They stay
-        unsettled until the Engine calls `settle_crosses` or `expire_crosses`.
+        Netting guarantees that they are nonzero, offset exactly and include at most one
+        per intent leg. They stay unsettled until the Engine calls `settle_crosses` or
+        `expire_crosses`.
         """
         ...
 
