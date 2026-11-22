@@ -8,6 +8,8 @@ invented.
 
 from __future__ import annotations
 
+import importlib
+import re
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
@@ -38,7 +40,7 @@ from windtunnel.kernel import (
     StrategyEntry,
 )
 from windtunnel.persistence import read_run_result
-from windtunnel.run import OnExistingRun, RunError, run
+from windtunnel.run import OnExistingRun, RunError, run, run_config_id
 from windtunnel.snapshot import Bar
 
 AAA, BBB = Instrument("AAA"), Instrument("BBB")
@@ -372,3 +374,66 @@ def test_a_misbehaving_risk_manager_fails_the_run(
     with pytest.raises(RuntimeError, match=message):
         run(config, data_root=data_root)
     assert visible_entries(data_root / "runs") == []
+
+
+# Built-in components: slot, internal module, class (ADR 0004, component naming; #90).
+BUILT_INS = (
+    ("portfolio_construction", "equal_size", "EqualSize"),
+    ("risk_manager", "pass_through", "PassThrough"),
+    ("commission", "ibkr_fixed", "IbkrFixed"),
+    ("borrow", "flat_borrow", "FlatBorrow"),
+    ("slippage", "fixed_bps", "FixedBpsSlippage"),
+)
+
+
+@pytest.mark.parametrize(("kind", "module", "name"), BUILT_INS)
+def test_a_built_in_component_named_by_its_internal_path_fails_before_the_run_id(
+    data_root: Path, snapshot_id: str, kind: str, module: str, name: str
+) -> None:
+    internal = f"windtunnel.components.{kind}.{module}:{name}"
+    config = make_config(snapshot_id, LONG_AND_SHORT, **{kind: ComponentConfig(internal, {})})
+    message = (
+        f"component '{internal}' is an internal path; "
+        f"use the public path 'windtunnel.components.{kind}:{name}'"
+    )
+    with pytest.raises(RunConfigError, match=f"^{re.escape(message)}$"):
+        run(config, data_root=data_root, log_file=True)
+    assert run_leaves_nothing(data_root)
+
+
+def test_a_strategy_named_by_an_internal_path_fails_before_the_run_id(
+    data_root: Path, snapshot_id: str
+) -> None:
+    base = make_config(snapshot_id, LONG_AND_SHORT)
+    entry = replace(base.strategies[0], component="windtunnel.components.strategy.statarb:StatArb")
+    config = replace(base, strategies=(entry,))
+    with pytest.raises(
+        RunConfigError,
+        match=re.escape(
+            "component 'windtunnel.components.strategy.statarb:StatArb' is an internal path; "
+            "use the public path 'windtunnel.components.strategy:StatArb'"
+        ),
+    ):
+        run(config, data_root=data_root, log_file=True)
+    assert run_leaves_nothing(data_root)
+
+
+@pytest.mark.parametrize(("kind", "module", "name"), BUILT_INS)
+def test_a_built_in_component_loads_by_its_public_path(
+    snapshot_id: str, kind: str, module: str, name: str
+) -> None:
+    public = f"windtunnel.components.{kind}:{name}"
+    config = make_config(snapshot_id, LONG_AND_SHORT)
+    assert getattr(config, kind).component == public
+    assert len(run_config_id(config)) == 64
+    exported = getattr(importlib.import_module(f"windtunnel.components.{kind}"), name)
+    assert exported is getattr(
+        importlib.import_module(f"windtunnel.components.{kind}.{module}"), name
+    )
+
+
+def test_a_component_outside_windtunnel_components_is_not_checked(snapshot_id: str) -> None:
+    # The strategy of `make_config` lives in tests/components; its path is not rewritten.
+    config = make_config(snapshot_id, LONG_AND_SHORT)
+    assert config.strategies[0].component.startswith("tests.components.")
+    assert len(run_config_id(config)) == 64
