@@ -13,7 +13,7 @@ import pytest
 from windtunnel.order_management.average_cost import (
     FLAT,
     LegPosition,
-    apply_fill,
+    apply_allocation,
     unrealized_pnl,
 )
 
@@ -25,7 +25,7 @@ def leg(quantity: int, average: str | None, realized: str) -> LegPosition:
 def fills(*steps: tuple[int, str]) -> LegPosition:
     position = FLAT
     for quantity, price in steps:
-        position = apply_fill(position, quantity, Decimal(price))
+        position = apply_allocation(position, quantity, Decimal(price))
     return position
 
 
@@ -43,7 +43,7 @@ def test_a_growing_fill_rounds_the_average_half_even_at_scale_6() -> None:
 def test_a_reducing_fill_realizes_at_scale_2_and_keeps_the_average() -> None:
     # (10.001562 - 15.50) * (-24) = 131.962512 -> 131.96.
     start = leg(64, "10.001562", "0.00")
-    assert apply_fill(start, -24, Decimal("15.500000")) == leg(40, "10.001562", "131.96")
+    assert apply_allocation(start, -24, Decimal("15.500000")) == leg(40, "10.001562", "131.96")
 
 
 def test_realized_pnl_is_quantized_per_fill_and_summed() -> None:
@@ -69,7 +69,7 @@ def test_the_average_restarts_from_zero_quantity() -> None:
     # Buy at 10, sell all at 12 (+200.00), buy again at 11: the average is 11, not a blend.
     position = fills((100, "10.000000"), (-100, "12.000000"))
     assert position == leg(0, None, "200.00")
-    assert apply_fill(position, 50, Decimal("11.000000")) == leg(50, "11.000000", "200.00")
+    assert apply_allocation(position, 50, Decimal("11.000000")) == leg(50, "11.000000", "200.00")
 
 
 def test_unrealized_pnl_is_mark_minus_average_times_quantity_at_scale_2() -> None:

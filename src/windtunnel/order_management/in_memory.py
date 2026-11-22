@@ -1,14 +1,16 @@
 """The in-memory Order management of one run (ADR 0003, Order management).
 
-Stage 1 subset: market allocations, one complete fill per order; crosses are #61.
-Filled quantities and statuses are derived here from allocation outcomes and the audit
-trail (decision 2 on #59), so the pipeline and the intent book share one count. The
-commission of each fill comes from Portfolio accounting through the Engine (D1 on #60).
+Stage 1 subset: one complete fill per order. Filled quantities and statuses are derived
+here from allocation outcomes, crossed and market, and the audit trail (decision 2 on
+#59, D11 on #61), so the pipeline and the intent book share one count. The commission
+lines of each fill come from Portfolio accounting through the Engine (D1 on #60, D2 on
+#61); the Engine triggers the settlement of internal crosses and supplies the reference
+price (D1 on #61).
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from types import MappingProxyType
@@ -19,10 +21,12 @@ from windtunnel.kernel import (
     AllocationRow,
     AuditLegRow,
     AuditRecordRow,
+    CostKind,
     ExpiryReason,
     FateKind,
     Fill,
     FillRow,
+    FillSlot,
     Instrument,
     Lifecycle,
     MarkPrice,
@@ -33,10 +37,11 @@ from windtunnel.kernel import (
     Session,
 )
 from windtunnel.order_management.allocation import Allocation
+from windtunnel.order_management.apportionment import commission_shares
 from windtunnel.order_management.average_cost import (
     FLAT,
     LegPosition,
-    apply_fill,
+    apply_allocation,
     exact_sum,
     unrealized_pnl,
 )
@@ -77,6 +82,40 @@ class _Expiry:
     reason: ExpiryReason
 
 
+@dataclass(frozen=True, slots=True)
+class _CrossOutcome:
+    """A settled cross: filled at the reference price, or expired (price None)."""
+
+    fill_session: Session | None
+    price: Decimal | None
+    reason: ExpiryReason | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Settled:
+    """One settled allocation, crossed or market, with its outcome; `price` is None when
+    it expired."""
+
+    allocation: Allocation
+    decision_session: Session
+    kind: AllocationKind
+    order_id: int | None
+    fill_session: Session | None
+    price: Decimal | None
+    commission_share: Decimal
+    reason: ExpiryReason | None
+
+
+def _table_order(settled: _Settled) -> tuple[Session, Instrument, bool]:
+    """Per decision and instrument, the crossed allocations before the market ones (D7 on
+    #61); a stable sort keeps the processing order within each."""
+    return (
+        settled.decision_session,
+        settled.allocation.instrument,
+        (settled.kind is AllocationKind.MARKET),
+    )
+
+
 class InMemoryOrderManagement:
     """Implements `OrderManagement`. Order and fill IDs count up from 1 in creation order."""
 
@@ -84,9 +123,9 @@ class InMemoryOrderManagement:
         self._entries: dict[int, _Entry] = {}
         self._fills: dict[int, Fill] = {}
         self._fill_of_order: dict[int, int] = {}
-        # The commission attributed to each fill (D1 on #60); read only through
-        # `_commission_of`.
-        self._commission: dict[int, Decimal] = {}
+        # The commission shares of each fill, one per market allocation of its order in
+        # processing order (D1 on #60, D2 on #61); read only through `_commission_of`.
+        self._commission: dict[int, tuple[Decimal, ...]] = {}
         self._expiries: dict[int, _Expiry] = {}
         # The audit trail, and per intent its records in session order, its orders and
         # its nonzero filled quantities per leg.
@@ -97,6 +136,14 @@ class InMemoryOrderManagement:
         self._legs_of: dict[tuple[IntentKey, Session], list[AuditLegRow]] = {}
         self._orders_of: dict[IntentKey, list[int]] = {}
         self._filled: dict[IntentKey, dict[Instrument, int]] = {}
+        # Crossed allocations per (decision session, instrument), in processing order; the
+        # outcome of each settled cross; the decisions whose crosses were settled; and per
+        # intent the crosses it takes part in.
+        self._crosses: dict[tuple[Session, Instrument], tuple[Allocation, ...]] = {}
+        self._crosses_on: dict[Session, list[tuple[Session, Instrument]]] = {}
+        self._cross_outcomes: dict[tuple[Session, Instrument], _CrossOutcome] = {}
+        self._settled_decisions: set[Session] = set()
+        self._crosses_of: dict[IntentKey, list[tuple[Session, Instrument]]] = {}
 
     def record_audit(self, records: Sequence[AuditRecordRow], legs: Sequence[AuditLegRow]) -> None:
         for record in records:
@@ -128,15 +175,13 @@ class InMemoryOrderManagement:
             return IntentStatus.VETOED
         if records[0].fate is FateKind.REJECTED_UNSIZABLE:
             return IntentStatus.REJECTED
-        orders = self._orders_of.get(key, [])
-        unsettled = [o for o in orders if o not in self._fill_of_order and o not in self._expiries]
-        if unsettled:
-            raise OrderManagementError(f"status of {key} asked with unsettled orders {unsettled}")
+        # Crossed allocations count like market ones (D11 on #61); an unsettled one raises.
+        settled = self._settled_of(key)
         if records[-1].lifecycle is Lifecycle.CLOSE and not self._filled.get(key):
             return IntentStatus.CLOSED
-        if any(o in self._fill_of_order for o in orders):
+        if any(s.price is not None for s in settled):
             return IntentStatus.ACTIVE
-        if not orders:
+        if not settled:
             # A passed `open` always has allocations (decision D4 on #59).
             raise OrderManagementError(f"intent {key} passed its open without allocations")
         return IntentStatus.EXPIRED
@@ -226,29 +271,101 @@ class InMemoryOrderManagement:
     def _replay(
         self, key: IntentKey
     ) -> tuple[dict[Instrument, LegPosition], dict[Instrument, Decimal]]:
-        """Each leg the intent ever filled, replayed in fill order, and its commission."""
-        fills = []
-        for order_id in self._orders_of.get(key, []):
-            fill_id = self._fill_of_order.get(order_id)
-            if fill_id is None:
-                continue
-            for allocation in self._entries[order_id].allocations:
-                if (allocation.strategy_id, allocation.intent_id) == key:
-                    fills.append((fill_id, allocation))
+        """Each leg the intent ever filled, replayed, and its commission.
+
+        The filled allocations, crossed or market, are replayed in decision order, a
+        crossed allocation before the market allocation of the same decision (D9 on #61).
+        Per leg and decision there is at most one of each, so the order is fixed by data,
+        not by the order in which the Engine settled them.
+        """
+        filled = [s for s in self._settled_of(key) if s.price is not None]
         positions: dict[Instrument, LegPosition] = {}
         commissions: dict[Instrument, Decimal] = {}
-        for fill_id, allocation in sorted(fills, key=lambda f: f[0]):
-            instrument = allocation.instrument
-            positions[instrument] = apply_fill(
-                positions.get(instrument, FLAT),
-                allocation.quantity,
-                self._fills[fill_id].fill_price,
+        for settled in sorted(
+            filled, key=lambda s: (s.decision_session, s.kind is AllocationKind.MARKET)
+        ):
+            instrument = settled.allocation.instrument
+            assert settled.price is not None  # filtered above
+            positions[instrument] = apply_allocation(
+                positions.get(instrument, FLAT), settled.allocation.quantity, settled.price
             )
-            # One market allocation per order until #61: its share is the whole commission.
             commissions[instrument] = exact_sum(
-                commissions.get(instrument, exact_sum()), self._commission_of(fill_id)
+                commissions.get(instrument, exact_sum()), settled.commission_share
             )
         return positions, commissions
+
+    def _settled_of(self, key: IntentKey, decision: Session | None = None) -> list[_Settled]:
+        """The intent's allocations, crossed and market, with their outcomes, in table
+        order; only those of `decision` if given. An unsettled one fails the run."""
+        crossed = (
+            settled
+            for cross in self._crosses_of.get(key, [])
+            if decision is None or cross[0] == decision
+            for settled in self._crossed(cross)
+            if (settled.allocation.strategy_id, settled.allocation.intent_id) == key
+        )
+        market = (
+            settled
+            for order_id in self._orders_of.get(key, [])
+            if decision is None or self._entries[order_id].order.decision_session == decision
+            for settled in self._market(order_id)
+            if (settled.allocation.strategy_id, settled.allocation.intent_id) == key
+        )
+        return sorted([*crossed, *market], key=_table_order)
+
+    def _settled_all(self) -> list[_Settled]:
+        """Every allocation of the run with its outcome, in table order."""
+        crossed = (s for cross in self._crosses for s in self._crossed(cross))
+        market = (s for order_id in self._entries for s in self._market(order_id))
+        return sorted([*crossed, *market], key=_table_order)
+
+    def _crossed(self, cross: tuple[Session, Instrument]) -> Iterable[_Settled]:
+        outcome = self._cross_outcomes.get(cross)
+        if outcome is None:
+            raise OrderManagementError(
+                f"unsettled crossed allocations on {cross[1]} from the decision of {cross[0]}"
+            )
+        for allocation in self._crosses[cross]:
+            yield _Settled(
+                allocation=allocation,
+                decision_session=cross[0],
+                kind=AllocationKind.CROSSED,
+                order_id=None,
+                fill_session=outcome.fill_session,
+                price=outcome.price,
+                # Internal crosses carry no commission (ADR 0003).
+                commission_share=Decimal("0.00"),
+                reason=outcome.reason,
+            )
+
+    def _market(self, order_id: int) -> Iterable[_Settled]:
+        entry = self._entries[order_id]
+        fill_id = self._fill_of_order.get(order_id)
+        expiry = self._expiries.get(order_id)
+        if fill_id is None and expiry is None:
+            raise OrderManagementError(f"unsettled order {order_id}: neither a fill nor an expiry")
+        fill_session: Session | None
+        price: Decimal | None
+        reason: ExpiryReason | None
+        if fill_id is not None:
+            fill = self._fills[fill_id]
+            fill_session, price, reason = fill.session, fill.fill_price, None
+            shares = self._commission_of(fill_id)
+        else:
+            assert expiry is not None  # checked above
+            fill_session, price, reason = expiry.fill_session, None, expiry.reason
+            shares = (Decimal("0.00"),) * len(entry.allocations)
+        for allocation, share in zip(entry.allocations, shares, strict=True):
+            yield _Settled(
+                allocation=allocation,
+                decision_session=entry.order.decision_session,
+                kind=AllocationKind.MARKET,
+                order_id=order_id,
+                fill_session=fill_session,
+                price=price,
+                commission_share=share,
+                reason=reason,
+            )
 
     def feedback(self, strategy_id: str, previous: Session | None) -> Feedback:
         if previous is None:
@@ -258,36 +375,12 @@ class InMemoryOrderManagement:
             if record.strategy_id != strategy_id:
                 continue
             key = (record.strategy_id, record.intent_id)
-            outcomes: list[AllocationFeedback] = []
-            for order_id in self._orders_of.get(key, []):
-                entry = self._entries[order_id]
-                if entry.order.decision_session != previous:
-                    continue
-                for allocation in entry.allocations:
-                    if (allocation.strategy_id, allocation.intent_id) == key:
-                        outcomes.append(self._outcome(order_id, allocation))
+            # By instrument, crossed before market (D7 on #61).
+            outcomes = tuple(_outcome(s) for s in self._settled_of(key, previous))
             result.append(
-                RecordFeedback(record.intent_id, record.lifecycle, _fate(record), tuple(outcomes))
+                RecordFeedback(record.intent_id, record.lifecycle, _fate(record), outcomes)
             )
         return tuple(result)
-
-    def _outcome(self, order_id: int, allocation: Allocation) -> AllocationFeedback:
-        fill_id = self._fill_of_order.get(order_id)
-        if fill_id is not None:
-            return Filled(
-                allocation.instrument,
-                AllocationKind.MARKET,
-                allocation.quantity,
-                self._fills[fill_id].fill_price,
-                # One market allocation per order until #61: the whole commission.
-                self._commission_of(fill_id),
-            )
-        expiry = self._expiries.get(order_id)
-        if expiry is None:
-            raise OrderManagementError(f"order {order_id} has neither a fill nor an expiry")
-        return Expired(
-            allocation.instrument, AllocationKind.MARKET, allocation.quantity, expiry.reason
-        )
 
     def place_order(
         self, decision_session: Session, instrument: Instrument, allocations: Sequence[Allocation]
@@ -341,32 +434,93 @@ class InMemoryOrderManagement:
         )
         self._fills[fill.fill_id] = fill
         self._fill_of_order[order_id] = fill.fill_id
-        for allocation in entry.allocations:
+        self._add_filled(entry.allocations)
+        return fill
+
+    def _add_filled(self, allocations: Iterable[Allocation]) -> None:
+        for allocation in allocations:
             filled = self._filled.setdefault((allocation.strategy_id, allocation.intent_id), {})
             quantity = filled.get(allocation.instrument, 0) + allocation.quantity
             if quantity:
                 filled[allocation.instrument] = quantity
             else:
                 del filled[allocation.instrument]
-        return fill
 
-    def record_commission(self, fill_id: int, commission: Decimal) -> None:
+    def record_crosses(
+        self, decision_session: Session, instrument: Instrument, allocations: Sequence[Allocation]
+    ) -> None:
+        allocations = tuple(allocations)
+        cross = (decision_session, instrument)
+        if not allocations:
+            raise OrderManagementError(f"a cross on {instrument} needs at least one allocation")
+        if cross in self._crosses:
+            raise OrderManagementError(
+                f"crosses on {instrument} from the decision of {decision_session} recorded twice"
+            )
+        if decision_session in self._settled_decisions:
+            raise OrderManagementError(
+                f"cross on {instrument} recorded after the crosses of {decision_session} settled"
+            )
+        # Offsetting, one allocation per intent and nonzero quantities are netting's by
+        # construction (cross_split); only the boundary checks stay here (#118).
+        keys = [(a.strategy_id, a.intent_id) for a in allocations]
+        for allocation, key in zip(allocations, keys, strict=True):
+            if allocation.instrument != instrument:
+                raise OrderManagementError(
+                    f"allocation on {allocation.instrument} recorded with a cross on {instrument}"
+                )
+            if key not in self._records_of:
+                raise OrderManagementError(f"allocation of {key}, which has no audit record")
+        self._crosses[cross] = allocations
+        self._crosses_on.setdefault(decision_session, []).append(cross)
+        for key in keys:
+            self._crosses_of.setdefault(key, []).append(cross)
+
+    def settle_crosses(
+        self,
+        decision_session: Session,
+        slot: FillSlot,
+        reference_price: Callable[[Instrument], Decimal | None],
+    ) -> None:
+        for cross in self._start_settlement(decision_session):
+            price = reference_price(cross[1])
+            if price is None:
+                outcome = _CrossOutcome(slot.session, None, ExpiryReason.MISSING_PRICE)
+            else:
+                outcome = _CrossOutcome(slot.session, price, None)
+                self._add_filled(self._crosses[cross])
+            self._cross_outcomes[cross] = outcome
+
+    def expire_crosses(self, decision_session: Session) -> None:
+        for cross in self._start_settlement(decision_session):
+            self._cross_outcomes[cross] = _CrossOutcome(
+                None, None, ExpiryReason.AFTER_END_OF_PERIOD
+            )
+
+    def _start_settlement(self, decision_session: Session) -> list[tuple[Session, Instrument]]:
+        """The decision's crosses in instrument order; settling a decision twice fails."""
+        if decision_session in self._settled_decisions:
+            raise OrderManagementError(
+                f"the crosses of the decision of {decision_session} are already settled"
+            )
+        self._settled_decisions.add(decision_session)
+        return sorted(self._crosses_on.get(decision_session, []))
+
+    def record_commission(self, fill_id: int, lines: Mapping[CostKind, Decimal]) -> None:
         # Only Order management's own invariants; scale and sign of the commission lines
-        # are Portfolio accounting's (D11 on #60).
+        # are Portfolio accounting's (D11 on #60, D2 on #61).
         fill = self._fills.get(fill_id)
         if fill is None:
             raise OrderManagementError(f"commission for unknown fill {fill_id}")
         if fill_id in self._commission:
             raise OrderManagementError(f"commission for fill {fill_id} is already attributed")
-        if len(self._entries[fill.order_id].allocations) != 1:
-            # Until #61 the order's single market allocation takes the whole commission
-            # (constraint from #57); the pro-rata split is #61.
-            raise OrderManagementError(f"order {fill.order_id}: the commission split is #61")
-        self._commission[fill_id] = commission
+        allocations = self._entries[fill.order_id].allocations
+        self._commission[fill_id] = commission_shares(lines, [a.quantity for a in allocations])
 
-    def _commission_of(self, fill_id: int) -> Decimal:
-        """The one accessor of a fill's attributed commission: a fill without it must not
-        reach the intent book, the feedback or the result tables (D1 on #60)."""
+    def _commission_of(self, fill_id: int) -> tuple[Decimal, ...]:
+        """The one accessor of a fill's commission shares, one per market allocation of
+        its order: a fill without them must not reach the intent book, the feedback or the
+        result tables (D1 on #60)."""
         commission = self._commission.get(fill_id)
         if commission is None:
             raise OrderManagementError(f"fill {fill_id} has no attributed commission")
@@ -407,40 +561,25 @@ class InMemoryOrderManagement:
         return tuple(self._audit_legs)
 
     def allocations_table(self) -> tuple[AllocationRow, ...]:
-        rows = []
-        for order_id, entry in self._entries.items():
-            fill_id = self._fill_of_order.get(order_id)
-            expiry = self._expiries.get(order_id)
-            for allocation in entry.allocations:
-                if fill_id is not None:
-                    fill = self._fills[fill_id]
-                    fill_session: Session | None = fill.session
-                    outcome, reason = AllocationOutcome.FILLED, None
-                    price: Decimal | None = fill.fill_price
-                    # One market allocation per order until #61: the whole commission.
-                    share = self._commission_of(fill_id)
-                elif expiry is not None:
-                    fill_session, outcome = expiry.fill_session, AllocationOutcome.EXPIRED
-                    reason, price, share = expiry.reason, None, Decimal("0.00")
-                else:
-                    raise OrderManagementError(f"order {order_id} has neither a fill nor an expiry")
-                rows.append(
-                    AllocationRow(
-                        strategy_id=allocation.strategy_id,
-                        intent_id=allocation.intent_id,
-                        session=entry.order.decision_session,
-                        instrument=allocation.instrument,
-                        kind=AllocationKind.MARKET,
-                        quantity=allocation.quantity,
-                        order_id=order_id,
-                        fill_session=fill_session,
-                        outcome=outcome,
-                        expiry_reason=reason,
-                        price=price,
-                        commission_share=share,
-                    )
-                )
-        return tuple(rows)
+        return tuple(
+            AllocationRow(
+                strategy_id=settled.allocation.strategy_id,
+                intent_id=settled.allocation.intent_id,
+                session=settled.decision_session,
+                instrument=settled.allocation.instrument,
+                kind=settled.kind,
+                quantity=settled.allocation.quantity,
+                order_id=settled.order_id,
+                fill_session=settled.fill_session,
+                outcome=AllocationOutcome.EXPIRED
+                if settled.price is None
+                else AllocationOutcome.FILLED,
+                expiry_reason=settled.reason,
+                price=settled.price,
+                commission_share=settled.commission_share,
+            )
+            for settled in self._settled_all()
+        )
 
     def orders_table(self) -> tuple[OrderRow, ...]:
         rows = []
@@ -485,6 +624,21 @@ class InMemoryOrderManagement:
             )
             for f in self._fills.values()
         )
+
+
+def _outcome(settled: _Settled) -> AllocationFeedback:
+    """The outcome of a settled allocation as the strategy's feedback type."""
+    allocation = settled.allocation
+    if settled.price is None:
+        assert settled.reason is not None  # an expired allocation has its reason
+        return Expired(allocation.instrument, settled.kind, allocation.quantity, settled.reason)
+    return Filled(
+        allocation.instrument,
+        settled.kind,
+        allocation.quantity,
+        settled.price,
+        settled.commission_share,
+    )
 
 
 def _fate(record: AuditRecordRow) -> Fate:

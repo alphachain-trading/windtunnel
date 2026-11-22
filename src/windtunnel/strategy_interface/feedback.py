@@ -38,7 +38,8 @@ type AllocationFeedback = Filled | Expired
 @dataclass(frozen=True, slots=True)
 class RecordFeedback:
     """The fate of one record of the previous decision and the outcomes of its
-    allocations, in order-ID order; a record without allocations has none."""
+    allocations by instrument, crossed before market (D7 on #61); a record without
+    allocations has none."""
 
     intent_id: str
     lifecycle: Lifecycle

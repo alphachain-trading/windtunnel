@@ -25,6 +25,11 @@ stored decimal form.
 Amended: 2026-11-22 ([#60](https://github.com/alphachain-trading/windtunnel/issues/60)): the Engine passes each fill's
 commission to Order management, which attributes it to the fill's allocations.
 
+Amended: 2026-11-22 ([#61](https://github.com/alphachain-trading/windtunnel/issues/61)):
+the Engine triggers the settlement of internal crosses and supplies the reference price;
+crosses settle in the step 1 that settles their decision's net orders; crossed quantities
+and commission lines are apportioned by the largest-remainder method.
+
 ## Context
 
 [#7](https://github.com/alphachain-trading/windtunnel/issues/7) asks where sizing,
@@ -136,16 +141,18 @@ nothing flows back into Portfolio construction.
 Portfolio construction, the Risk manager, netting and the audit trail key by (strategy
 ID, intent ID).
 
-**Netting.** Netting is a fixed, deterministic framework step after the Risk manager,
-not pluggable. Positions after trading are the same with or without netting; only
-orders and costs differ, so per-intent risk decisions stay valid. Per instrument, the
-legs of all approved intents become allocations (strategy ID, intent ID, signed
-quantity). The offsetting part of opposite allocations is an internal cross; only the
-net remainder becomes an order, carrying its market allocations. An intent's leg on one
-instrument has at most one crossed and one market allocation. On the larger side the
-crossed quantity is shared pro rata by quantity in whole shares, with the remainder
-handed out one share at a time in the processing order (closes and reducing updates
-first, then emission order). An instrument whose allocations cancel out completely sends no order.
+**Netting.** Netting is a fixed, deterministic framework step after the Risk manager, not
+pluggable. Positions after trading are the same with or without netting; only orders and
+costs differ, so per-intent risk decisions stay valid. Per instrument, the legs of all
+approved intents become allocations (strategy ID, intent ID, signed quantity). The
+offsetting part of opposite allocations is an internal cross; only the net remainder
+becomes an order, carrying its market allocations. An intent's leg on one instrument has
+at most one crossed and one market allocation. On the larger side the crossed quantity is
+shared pro rata by quantity in whole shares by the largest-remainder method: each
+allocation first gets its pro-rata share rounded down, and the remaining shares go one at
+a time to the allocations with the largest fractional parts, ties in the processing order
+(closes and reducing updates first, then emission order). An instrument whose allocations
+cancel out completely sends no order.
 
 Example: X sells 100 A; Y and Z each buy 60 A. X has 100 crossed; Y and Z each have 50
 crossed and 10 market; one order buys 20 A.
@@ -156,19 +163,23 @@ selects at the fill slot. It is the only interpretation of the fill convention: 
 native backend uses it for fill prices before slippage, and internal crosses settle at
 it.
 
-**Internal crosses.** A cross is resolved in step 1 of the session that holds its fill
-slot (ADR 0001), when that price is known under every fill convention, by
-Order management, at the reference price with no commission and no slippage. If the
-price is missing, the crossed allocations expire. A cross's outcome depends only on the
+**Internal crosses.** A cross is resolved by Order management in the step 1 that settles
+its decision's net orders (ADR 0001; for (0, close) that is step 1 of the next session),
+when the price at the fill slot is known under every fill convention, at the reference
+price with no commission and no slippage. The Engine triggers it per decision whose fill
+slot is due and supplies the reference price at the slot; it still knows no intents. If
+the price is missing, the crossed allocations expire; a decision whose fill slot lies
+after the period end expires them in the final step. A cross's outcome depends only on the
 reference price; the market part's outcome is whatever the Engine reports for the net
 order. Both are independent per allocation, so no backend needs special handling.
-Portfolio accounting never books crosses, because they change no position and no cash;
-it books only the Engine's fills of net orders.
+Portfolio accounting never books crosses, because they change no position and no cash; it
+books only the Engine's fills of net orders.
 
-**Fills of net orders.** A fill goes to the order's market allocations in full;
-commission is shared pro rata by quantity, rounded to the cent, with the last
-allocation taking the difference so the shares add up exactly. An expired order
-expires all its market allocations.
+**Fills of net orders.** A fill goes to the order's market allocations in full; each
+commission line is shared pro rata by quantity in cents by the largest-remainder method of
+Netting, so the shares add up to each line exactly and none is negative; an allocation's
+commission share is the sum of its shares (ADR 0006). An expired order expires all its
+market allocations.
 
 **Expiry.** An allocation expires when it is not filled at its fill slot: a market
 allocation when its net order expires, a crossed allocation when the reference price is
@@ -178,22 +189,24 @@ missing. It is not carried forward (ADR 0001). Stage 1 causes: no price at the f
 **Money.** Monetary amounts (price times quantity, commission, cash, commission shares)
 are `Decimal`, not float, so the remainder rules add up exactly.
 
-**Order management.** In normal mode, not only in trace mode, Order management, a
-module outside the Engine like Portfolio accounting, keeps the blotter (all orders with
-their fills and expiries) and the audit trail. The audit trail records explicitly, per strategy
-record (`open`, `update` or `close`) and leg: the record itself (lifecycle, legs,
-weights, strength), the target (Portfolio construction), the proposed order, the fate
-(factor f and reason), the end state, the allocations (crossed or market), the order,
-and the fill or expiry. Reconstructing an intent's history never depends on recomputing
-targets or end states. The pipeline feeds it records, targets, proposed orders, fates,
-end states, allocations, crosses and the decision's marks; the Engine feeds it orders,
-fills and expiries by order ID and, per fill, the commission Portfolio accounting
-computed, which Order management attributes to the fill's allocations. Portfolio
-accounting stays the only place that computes commission. The mapping order → allocation → intent lives there. It
-also derives each intent's filled quantity per leg and its status from the allocation
-outcomes; the pipeline and the intent book query it, so there is no second count. The audit chain is
-strategy record → target → proposed order → fate → end state → allocation (crossed or
-market) → order → fill or expiry. Run puts the blotter and the audit trail into the run result.
+**Order management.** In normal mode, not only in trace mode, Order management, a module
+outside the Engine like Portfolio accounting, keeps the blotter (all orders with their
+fills and expiries) and the audit trail. The audit trail records explicitly, per strategy
+record (`open`, `update` or `close`) and leg: the record itself (lifecycle, legs, weights,
+strength), the target (Portfolio construction), the proposed order, the fate (factor f and
+reason), the end state, the allocations (crossed or market), the order, and the fill or
+expiry. Reconstructing an intent's history never depends on recomputing targets or end
+states. The pipeline feeds it records, targets, proposed orders, fates, end states,
+allocations, crosses and the decision's marks; the Engine feeds it orders, fills and
+expiries by order ID; per fill, the commission lines Portfolio accounting computed, which
+Order management splits onto the fill's market allocations; and, per decision whose fill
+slot is due, the reference price at that slot, at which Order management settles the
+decision's crosses. Portfolio accounting stays the only place that computes commission.
+The mapping order → allocation → intent lives there. It also derives each intent's filled
+quantity per leg and its status from the allocation outcomes; the pipeline and the intent
+book query it, so there is no second count. The audit chain is strategy record → target →
+proposed order → fate → end state → allocation (crossed or market) → order → fill or
+expiry. Run puts the blotter and the audit trail into the run result.
 
 **Feedback to the strategy.** At its next decision time, through the same channel as
 fills and expiries (ADR 0001), the strategy receives per `open`, `update` or `close` of

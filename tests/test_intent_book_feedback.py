@@ -117,22 +117,22 @@ def record(
     }
 
 
-def filled(instrument: str, quantity: int, price: str, share: str) -> Any:
+def filled(instrument: str, quantity: int, price: str, share: str, kind: str = "market") -> Any:
     return {
         "outcome": "filled",
         "instrument": instrument,
-        "kind": "market",
+        "kind": kind,
         "quantity": quantity,
         "price": price,
         "commission_share": share,
     }
 
 
-def expired(instrument: str, quantity: int, reason: str) -> Any:
+def expired(instrument: str, quantity: int, reason: str, kind: str = "market") -> Any:
     return {
         "outcome": "expired",
         "instrument": instrument,
-        "kind": "market",
+        "kind": kind,
         "quantity": quantity,
         "reason": reason,
     }

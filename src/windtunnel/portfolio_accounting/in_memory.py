@@ -62,7 +62,7 @@ class InMemoryPortfolioAccounting:
         self._ledger_positions: list[LedgerPositionRow] = []
         self._cost_lines: list[CostLineRow] = []
 
-    def book_fill(self, fill: Fill) -> Decimal:
+    def book_fill(self, fill: Fill) -> Mapping[CostKind, Decimal]:
         _check_scale(fill.fill_price, PRICE_QUANTUM, "fill price")
         if self._closed is not None and fill.session <= self._closed:
             raise PortfolioAccountingError(
@@ -88,12 +88,13 @@ class InMemoryPortfolioAccounting:
             raise PortfolioAccountingError(
                 f"fill {fill.fill_id}: {unknown} are no commission lines"
             )
-        commission = Decimal("0.00")
+        booked: dict[CostKind, Decimal] = {}
         for kind in _COMMISSION_KINDS:
-            if kind in lines:
-                self._book_cost(fill.session, fill.instrument, kind, fill.fill_id, lines[kind])
-                commission += lines[kind]
-        return commission
+            if kind in lines and self._book_cost(
+                fill.session, fill.instrument, kind, fill.fill_id, lines[kind]
+            ):
+                booked[kind] = lines[kind]
+        return booked
 
     def mark_to_market(self, session: Session, marks: Mapping[Instrument, MarkPrice]) -> None:
         if self._open is not None:
@@ -147,16 +148,18 @@ class InMemoryPortfolioAccounting:
         kind: CostKind,
         fill_id: int | None,
         amount: Decimal,
-    ) -> None:
+    ) -> bool:
+        """Book a checked cost line; False if its amount is 0 and nothing is booked."""
         if not isinstance(amount, Decimal):
             raise PortfolioAccountingError(f"{kind} of {instrument} in {session} is no Decimal")
         _check_scale(amount, CASH_QUANTUM, f"{kind} of {instrument} in {session}")
         if amount < 0:
             raise PortfolioAccountingError(f"{kind} of {instrument} in {session} is negative")
         if amount == 0:
-            return
+            return False
         self._cash -= amount
         self._cost_lines.append(CostLineRow(session, instrument, kind, fill_id, amount))
+        return True
 
     def portfolio_view(self) -> PortfolioView:
         return PortfolioView(cash=self._cash, positions=dict(self._positions))

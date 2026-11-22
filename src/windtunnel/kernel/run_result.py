@@ -41,7 +41,7 @@ class FateKind(StrEnum):
 
 
 class AllocationKind(StrEnum):
-    """The closed set of `allocations.kind`; crossed allocations are #61."""
+    """The closed set of `allocations.kind`."""
 
     MARKET = "market"
     CROSSED = "crossed"
