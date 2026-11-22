@@ -2,3 +2,7 @@
 
 See docs/adr/0008-architecture.md
 """
+
+from windtunnel.components.portfolio_construction.equal_size import EqualSize
+
+__all__ = ["EqualSize"]
