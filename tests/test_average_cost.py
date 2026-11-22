@@ -10,7 +10,7 @@ from decimal import Decimal, Inexact
 
 import pytest
 
-from windtunnel.order_management.average_cost import (
+from windtunnel.intent_pnl import (
     FLAT,
     LegPosition,
     apply_allocation,

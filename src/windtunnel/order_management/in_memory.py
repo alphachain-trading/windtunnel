@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from types import MappingProxyType
 
+from windtunnel.intent_pnl import FLAT, ReplayedLeg, exact_sum, replay, unrealized_pnl
 from windtunnel.kernel import (
     AllocationKind,
     AllocationOutcome,
@@ -38,13 +39,6 @@ from windtunnel.kernel import (
 )
 from windtunnel.order_management.allocation import Allocation
 from windtunnel.order_management.apportionment import commission_shares
-from windtunnel.order_management.average_cost import (
-    FLAT,
-    LegPosition,
-    apply_allocation,
-    exact_sum,
-    unrealized_pnl,
-)
 from windtunnel.strategy_interface import (
     AllocationFeedback,
     Expired,
@@ -225,16 +219,17 @@ class InMemoryOrderManagement:
             for row in self._legs_of.get((key, in_force.session), []):
                 if row.weight is not None:
                     weights[row.instrument] = row.weight
-        positions, commissions = self._replay(key)
+        replayed = self._replay(key)
         filled = self._filled.get(key, {})
         legs = []
         unrealized = []
         stale = False
-        for instrument in [*weights, *sorted(i for i in positions if i not in weights)]:
+        for instrument in [*weights, *sorted(i for i in replayed if i not in weights)]:
             # The filled quantity is Order management's one count (ADR 0003); the replay
             # of the same allocations gives the average entry price and realized PnL.
             quantity = filled.get(instrument, 0)
-            position = positions.get(instrument, FLAT)
+            leg = replayed.get(instrument)
+            position = FLAT if leg is None else leg.position
             if quantity != 0:
                 mark = marks.get(instrument)
                 if mark is None:
@@ -250,7 +245,7 @@ class InMemoryOrderManagement:
                     filled_quantity=quantity,
                     average_entry_price=position.average_entry_price,
                     realized_pnl=position.realized_pnl,
-                    commission=commissions.get(instrument, exact_sum()),
+                    commission=exact_sum() if leg is None else leg.commission,
                 )
             )
         pnl = exact_sum(
@@ -268,31 +263,11 @@ class InMemoryOrderManagement:
             intent_pnl=IntentPnl(pnl, stale),
         )
 
-    def _replay(
-        self, key: IntentKey
-    ) -> tuple[dict[Instrument, LegPosition], dict[Instrument, Decimal]]:
-        """Each leg the intent ever filled, replayed, and its commission.
-
-        The filled allocations, crossed or market, are replayed in decision order, a
-        crossed allocation before the market allocation of the same decision (D9 on #61).
-        Per leg and decision there is at most one of each, so the order is fixed by data,
-        not by the order in which the Engine settled them.
-        """
-        filled = [s for s in self._settled_of(key) if s.price is not None]
-        positions: dict[Instrument, LegPosition] = {}
-        commissions: dict[Instrument, Decimal] = {}
-        for settled in sorted(
-            filled, key=lambda s: (s.decision_session, s.kind is AllocationKind.MARKET)
-        ):
-            instrument = settled.allocation.instrument
-            assert settled.price is not None  # filtered above
-            positions[instrument] = apply_allocation(
-                positions.get(instrument, FLAT), settled.allocation.quantity, settled.price
-            )
-            commissions[instrument] = exact_sum(
-                commissions.get(instrument, exact_sum()), settled.commission_share
-            )
-        return positions, commissions
+    def _replay(self, key: IntentKey) -> dict[Instrument, ReplayedLeg]:
+        """Each leg the intent ever filled, replayed by `windtunnel.intent_pnl` from its
+        allocation rows (D9 on #61; D1 on #65)."""
+        rows = (_allocation_row(settled) for settled in self._settled_of(key))
+        return {leg_key[2]: leg for leg_key, leg in replay(rows).items()}
 
     def _settled_of(self, key: IntentKey, decision: Session | None = None) -> list[_Settled]:
         """The intent's allocations, crossed and market, with their outcomes, in table
@@ -561,25 +536,7 @@ class InMemoryOrderManagement:
         return tuple(self._audit_legs)
 
     def allocations_table(self) -> tuple[AllocationRow, ...]:
-        return tuple(
-            AllocationRow(
-                strategy_id=settled.allocation.strategy_id,
-                intent_id=settled.allocation.intent_id,
-                session=settled.decision_session,
-                instrument=settled.allocation.instrument,
-                kind=settled.kind,
-                quantity=settled.allocation.quantity,
-                order_id=settled.order_id,
-                fill_session=settled.fill_session,
-                outcome=AllocationOutcome.EXPIRED
-                if settled.price is None
-                else AllocationOutcome.FILLED,
-                expiry_reason=settled.reason,
-                price=settled.price,
-                commission_share=settled.commission_share,
-            )
-            for settled in self._settled_all()
-        )
+        return tuple(_allocation_row(settled) for settled in self._settled_all())
 
     def orders_table(self) -> tuple[OrderRow, ...]:
         rows = []
@@ -624,6 +581,24 @@ class InMemoryOrderManagement:
             )
             for f in self._fills.values()
         )
+
+
+def _allocation_row(settled: _Settled) -> AllocationRow:
+    """A settled allocation as its `allocations` row."""
+    return AllocationRow(
+        strategy_id=settled.allocation.strategy_id,
+        intent_id=settled.allocation.intent_id,
+        session=settled.decision_session,
+        instrument=settled.allocation.instrument,
+        kind=settled.kind,
+        quantity=settled.allocation.quantity,
+        order_id=settled.order_id,
+        fill_session=settled.fill_session,
+        outcome=AllocationOutcome.EXPIRED if settled.price is None else AllocationOutcome.FILLED,
+        expiry_reason=settled.reason,
+        price=settled.price,
+        commission_share=settled.commission_share,
+    )
 
 
 def _outcome(settled: _Settled) -> AllocationFeedback:

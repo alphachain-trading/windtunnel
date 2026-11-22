@@ -68,7 +68,7 @@ class OrderManagement(Protocol):
         Holds its active intents and those that are final and had a record in the
         `previous` decision (D4 on #60). Legs are valued at `marks`, the marks of step 2
         (D2 on #60); a leg with nonzero filled quantity without a mark fails the run
-        (D13 on #60). Arithmetic as in `average_cost` (D5, D9, D10 on #60).
+        (D13 on #60). Arithmetic as in `windtunnel.intent_pnl` (D5, D9, D10 on #60; D1 on #65).
         """
         ...
 

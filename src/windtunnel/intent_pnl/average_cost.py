@@ -1,4 +1,5 @@
-"""Average-cost arithmetic of the intent book (ADR 0005, Intent book; D5, D9, D10 on #60).
+"""Average-cost arithmetic of the intent book (ADR 0005, Intent book; D5, D9, D10 on #60;
+moved here by D1 on #65).
 
 Products run in a local context with precision 38 and `Inexact` trapped, so they are
 exact or the run fails; rounding to scale 6 or 2 with ROUND_HALF_EVEN runs outside that
