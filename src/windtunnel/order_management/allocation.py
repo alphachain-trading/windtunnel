@@ -1,4 +1,4 @@
-"""Allocation (glossary: Allocation). Stage 1 subset (#53): market allocations only (#61)."""
+"""Allocation (glossary: Allocation)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,12 @@ from windtunnel.kernel import Instrument
 
 @dataclass(frozen=True, slots=True)
 class Allocation:
-    """The share of one intent in the order on one instrument from one decision."""
+    """The share of one intent in the trading of one instrument from one decision.
+
+    One type for crossed and market allocations: the kind follows from the routing, a
+    market allocation travels with its net order, a crossed one is recorded per decision
+    and instrument (D4 on #61).
+    """
 
     strategy_id: str
     intent_id: str

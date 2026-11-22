@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from typing import Protocol
 
@@ -15,6 +15,7 @@ from windtunnel.kernel import (
     FateKind,
     Fill,
     FillRow,
+    FillSlot,
     Instrument,
     MarkPrice,
     Order,
@@ -30,8 +31,8 @@ class OrderManagement(Protocol):
     """The blotter, the audit trail and the mapping order → allocation → intent.
 
     Order and fill IDs come from counters here, in creation order (decision 1 on #53).
-    Each intent's filled quantities and status are derived here from allocation outcomes
-    (decision 2 on #59).
+    Each intent's filled quantities and status are derived here from allocation outcomes,
+    crossed and market alike (decision 2 on #59, D11 on #61).
     """
 
     def record_audit(self, records: Sequence[AuditRecordRow], legs: Sequence[AuditLegRow]) -> None:
@@ -49,8 +50,10 @@ class OrderManagement(Protocol):
     def intent_status(self, key: IntentKey) -> IntentStatus | None:
         """The intent's status (ADR 0005, Status), None if it was never opened.
 
-        Only defined when every allocation of the intent is settled, which ADR 0001
-        guarantees at decision time; otherwise it raises.
+        Crossed allocations count like market ones: active if any allocation filled,
+        expired if all expired (D11 on #61). Only defined when every allocation of the
+        intent, crossed or market, is settled, which ADR 0001 guarantees at decision time;
+        otherwise it raises.
         """
         ...
 
@@ -71,8 +74,8 @@ class OrderManagement(Protocol):
 
     def feedback(self, strategy_id: str, previous: Session | None) -> Feedback:
         """The strategy's feedback: per record of the `previous` decision, in emission
-        order, its fate and its allocations' outcomes in order-ID order (ADR 0005,
-        Feedback); empty if `previous` is None."""
+        order, its fate and its allocations' outcomes by instrument, crossed before market
+        (ADR 0005, Feedback; D7 on #61); empty if `previous` is None."""
         ...
 
     def place_order(
@@ -81,6 +84,41 @@ class OrderManagement(Protocol):
         """Netting: record an order carrying its market allocations and assign its ID.
 
         The order's quantity is the sum of the allocations' quantities.
+        """
+        ...
+
+    def record_crosses(
+        self, decision_session: Session, instrument: Instrument, allocations: Sequence[Allocation]
+    ) -> None:
+        """Netting: record the crossed allocations on `instrument` from one decision, in
+        processing order (ADR 0003, Netting; D4 on #61).
+
+        They offset exactly; an intent leg has at most one crossed allocation. They stay
+        unsettled until the Engine calls `settle_crosses` or `expire_crosses`.
+        """
+        ...
+
+    def settle_crosses(
+        self,
+        decision_session: Session,
+        slot: FillSlot,
+        reference_price: Callable[[Instrument], Decimal | None],
+    ) -> None:
+        """Engine, step 1: settle the crosses of the decision of `decision_session`, whose
+        fill slot `slot` is due, in the same pass as its net orders (D1 on #61).
+
+        Each crossed allocation fills at `reference_price(instrument)`, the Engine's
+        reference price at `slot`, with no commission and no slippage, or expires with
+        "missing price" if it is None (ADR 0003, Internal crosses). A decision without
+        crosses is a no-op; settling one decision twice fails the run.
+        """
+        ...
+
+    def expire_crosses(self, decision_session: Session) -> None:
+        """Engine, final step: expire the crosses of the decision of `decision_session`,
+        whose fill slot lies after the period end, with "after end of period" (D1 on #61).
+
+        A decision without crosses is a no-op; settling one decision twice fails the run.
         """
         ...
 
@@ -142,11 +180,12 @@ class OrderManagement(Protocol):
         ...
 
     def allocations_table(self) -> tuple[AllocationRow, ...]:
-        """The `allocations` result table, every allocation settled.
+        """The `allocations` result table, every allocation, crossed or market, settled.
 
-        `commission_share` of a filled market allocation is its attributed share of the
-        fill's commission; 0.00 when expired. A fill without attributed commission fails
-        the run (D1 on #60).
+        Per decision and instrument the crossed allocations come before the market ones,
+        each in processing order. `commission_share` of a filled market allocation is its
+        share of the fill's commission lines; 0.00 when crossed or expired. A fill without
+        commission lines recorded fails the run (D1 on #60).
         """
         ...
 

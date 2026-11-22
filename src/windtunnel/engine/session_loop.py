@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from functools import partial
 from typing import cast
 
 from windtunnel.engine.data_view import data_view, load_market_data
@@ -38,8 +39,11 @@ class SessionLoopError(RuntimeError):
     """The session loop cannot continue; the run fails."""
 
 
-# An order waiting for its fill slot; the slot is None if it lies after the period end.
-type _Queued = tuple[Order, FillSlot | None]
+# A decision waiting for its fill slot, with its orders; the slot is None if it lies after
+# the period end. Every decision is queued, also one without orders, whose allocations may
+# all be crossed (D1 on #61).
+type _Queued = tuple[Session, tuple[Order, ...], FillSlot | None]
+type _Due = tuple[Session, tuple[Order, ...], FillSlot]
 
 
 @dataclass(slots=True)
@@ -81,44 +85,56 @@ class _Settlement:
             self._accounting.close_ledger(self.open)
             self.open = None
 
-    def settle(self, due: list[tuple[Order, FillSlot]], view: DataView, counts: _Counts) -> None:
-        """Fill each due order at its fill slot, or expire it if the price is missing."""
-        for order, slot in sorted(due, key=lambda q: q[1].session):
+    def settle(self, due: list[_Due], view: DataView, counts: _Counts) -> None:
+        """Per due decision in slot order: settle its internal crosses at the reference
+        price, then fill each of its orders at the fill slot, or expire it if the price is
+        missing (D1 on #61)."""
+        for decision_session, orders, slot in sorted(due, key=lambda q: q[2].session):
             if self.open is not None and slot.session > self.open:
                 self.close()
-            reference = reference_price(order.instrument, slot, view)
-            if reference is None:
-                self._order_management.record_expiry(
-                    order.order_id, slot.session, slot.price_field, ExpiryReason.MISSING_PRICE
-                )
-                counts.expiries += 1
-                continue
-            fill = self._order_management.record_fill(
-                order.order_id,
-                slot.session,
-                slot.price_field,
-                order.quantity,
-                reference,
-                self._fill_price(order, reference),
+            # Order management settles the decision's crosses; the Engine knows neither
+            # intents nor crossed instruments and supplies only the reference price.
+            self._order_management.settle_crosses(
+                decision_session,
+                slot,
+                partial(reference_price, slot=slot, data_view=view),
             )
-            # Portfolio accounting computes the commission lines, Order management splits
-            # them onto the fill's market allocations (D1 on #60, D2 on #61).
-            lines = self._accounting.book_fill(fill)
-            self._order_management.record_commission(fill.fill_id, lines)
-            counts.fills += 1
+            for order in orders:
+                self._settle_order(order, slot, view, counts)
+
+    def _settle_order(self, order: Order, slot: FillSlot, view: DataView, counts: _Counts) -> None:
+        """Fill the order at its fill slot, or expire it if the price is missing."""
+        reference = reference_price(order.instrument, slot, view)
+        if reference is None:
+            self._order_management.record_expiry(
+                order.order_id, slot.session, slot.price_field, ExpiryReason.MISSING_PRICE
+            )
+            counts.expiries += 1
+            return
+        fill = self._order_management.record_fill(
+            order.order_id,
+            slot.session,
+            slot.price_field,
+            order.quantity,
+            reference,
+            self._fill_price(order, reference),
+        )
+        # Portfolio accounting computes the commission lines, Order management splits
+        # them onto the fill's market allocations (D1 on #60, D2 on #61).
+        lines = self._accounting.book_fill(fill)
+        self._order_management.record_commission(fill.fill_id, lines)
+        counts.fills += 1
 
 
-def _split(
-    queued: list[_Queued], session: Session
-) -> tuple[list[tuple[Order, FillSlot]], list[_Queued]]:
-    """The orders due at or before `session`, and the rest."""
-    due: list[tuple[Order, FillSlot]] = []
+def _split(queued: list[_Queued], session: Session) -> tuple[list[_Due], list[_Queued]]:
+    """The decisions due at or before `session`, and the rest."""
+    due: list[_Due] = []
     rest: list[_Queued] = []
-    for order, slot in queued:
+    for decision_session, orders, slot in queued:
         if slot is not None and slot.session <= session:
-            due.append((order, slot))
+            due.append((decision_session, orders, slot))
         else:
-            rest.append((order, slot))
+            rest.append((decision_session, orders, slot))
     return due, rest
 
 
@@ -170,25 +186,31 @@ def reference_session_loop(
         if session in refits:
             pipeline.refit(session, view)
         orders = pipeline.decide(session, view, accounting.portfolio_view(), marks)
-        # Step 4: queue the orders at their fill slots; None lies after the period end.
-        queued.extend((o, fill_slot(session, config.fill_convention, sessions)) for o in orders)
+        # Step 4: queue the decision with its orders at its fill slot; None lies after the
+        # period end.
+        queued.append(
+            (session, tuple(orders), fill_slot(session, config.fill_convention, sessions))
+        )
         fates = _fates(session, order_management)
         _log_summary(f"session {session}", len(orders), counts, accounting, fates)
     if view is None:
         raise SessionLoopError("the period has no session")
-    # Final step: book the remaining (0, close) fills of `period_end`, expire the orders
-    # whose fill slot lies after it, close the ledger rows of `period_end`.
+    # Final step: book the remaining (0, close) fills of `period_end`, expire the crosses
+    # and orders of the decisions whose fill slot lies after it, close the ledger rows of
+    # `period_end`.
     counts = _Counts()
     due, after_end = _split(queued, config.period_end)
     settlement.settle(due, view, counts)
-    for order, _ in after_end:
-        order_management.record_expiry(
-            order.order_id,
-            None,
-            config.fill_convention.price_field,
-            ExpiryReason.AFTER_END_OF_PERIOD,
-        )
-        counts.expiries += 1
+    for decision_session, orders_after_end, _ in after_end:
+        order_management.expire_crosses(decision_session)
+        for order in orders_after_end:
+            order_management.record_expiry(
+                order.order_id,
+                None,
+                config.fill_convention.price_field,
+                ExpiryReason.AFTER_END_OF_PERIOD,
+            )
+            counts.expiries += 1
     settlement.close()
     _log_summary("final step", 0, counts, accounting)
 
