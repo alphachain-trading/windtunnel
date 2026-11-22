@@ -11,7 +11,8 @@
 
 ## Evidence
 <!-- Tests that pin the new behaviour; mutation probes with the observed failures;
-     fingerprint of demos/first_run before and after. -->
+     every test added for a fix or guard, shown to fail with the fix reverted (observed
+     failure here); fingerprint of demos/first_run before and after. -->
 
 ## Merge danger
 <!-- Door: one-way (hard to reverse: schema, stored data, public interface) or two-way.
