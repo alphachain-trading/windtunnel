@@ -19,7 +19,8 @@ ADR 0006 and is no longer an open point.
 
 Amended: 2026-11-21 ([#59](https://github.com/alphachain-trading/windtunnel/issues/59)): one record type per lifecycle; "reducing"
 made precise; every leg with a nonzero weight gets a nonzero target; the pipeline guard;
-Order management derives filled quantities and status.
+Order management derives filled quantities and status; the scale factor enters at its
+stored decimal form.
 
 ## Context
 
@@ -111,7 +112,9 @@ is a pass, not a scale. A scale or veto applies to all legs of an intent togethe
 
 **Scaling and rounding.** The scale factor applies to the target, not to the change:
 the end state per leg is f · target quantity, rounded toward zero to whole shares, and
-netting receives per leg the end state minus the intent's filled quantity. The proposed
+netting receives per leg the end state minus the intent's filled quantity. f enters the
+product exactly in its shortest round-trip decimal form, the form the audit trail stores
+(ADR 0006), so every end state can be checked by hand from its row. The proposed
 order stays target minus filled; there is no separate term for the quantity after the
 Risk manager. Scaling
 the change instead would mix old and new leg ratios (filled (2 A, −3 B), target

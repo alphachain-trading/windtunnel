@@ -14,7 +14,7 @@ the strategy does not receive its strategy ID.
 
 Amended: 2026-11-21 ([#59](https://github.com/alphachain-trading/windtunnel/issues/59)): one record type per lifecycle; "reducing"
 made precise; a leg with a nonzero weight that rounds to zero shares is unsizable; the
-Failures list completed.
+Failures list completed; the scale factor enters at its stored decimal form.
 
 ## Context
 
@@ -175,7 +175,9 @@ stable is strategy discipline, not a framework rule.
 - For an `open` or non-reducing `update` the Risk manager returns a scale factor
   f ∈ (0, 1] (f = 1 is pass) or a veto. The end state per leg is f · target, rounded
   toward zero to whole shares; netting receives end state minus filled, while the
-  proposed order stays target minus filled. Leg weights are kept. An end state below the filled quantity is allowed. f = 0 is not allowed. A
+  proposed order stays target minus filled. f enters the product exactly in its shortest
+  round-trip decimal form, the form the audit trail stores (ADR 0006), so every end state
+  can be checked by hand from its row. Leg weights are kept. An end state below the filled quantity is allowed. f = 0 is not allowed. A
   veto leaves the holdings unchanged, so a vetoed mixed update blocks its reducing legs
   too. A leg with a nonzero target whose end state rounds to zero vetoes the intent.
 - With EqualSize an update with unchanged weights re-sizes to N at the current close and
