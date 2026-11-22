@@ -22,6 +22,9 @@ made precise; every leg with a nonzero weight gets a nonzero target; the pipelin
 Order management derives filled quantities and status; the scale factor enters at its
 stored decimal form.
 
+Amended: 2026-11-22 ([#60](https://github.com/alphachain-trading/windtunnel/issues/60)): the Engine passes each fill's
+commission to Order management, which attributes it to the fill's allocations.
+
 ## Context
 
 [#7](https://github.com/alphachain-trading/windtunnel/issues/7) asks where sizing,
@@ -183,8 +186,10 @@ weights, strength), the target (Portfolio construction), the proposed order, the
 (factor f and reason), the end state, the allocations (crossed or market), the order,
 and the fill or expiry. Reconstructing an intent's history never depends on recomputing
 targets or end states. The pipeline feeds it records, targets, proposed orders, fates,
-end states, allocations and crosses; the Engine feeds it orders, fills and expiries by
-order ID only. The mapping order → allocation → intent lives there. It
+end states, allocations, crosses and the decision's marks; the Engine feeds it orders,
+fills and expiries by order ID and, per fill, the commission Portfolio accounting
+computed, which Order management attributes to the fill's allocations. Portfolio
+accounting stays the only place that computes commission. The mapping order → allocation → intent lives there. It
 also derives each intent's filled quantity per leg and its status from the allocation
 outcomes; the pipeline and the intent book query it, so there is no second count. The audit chain is
 strategy record → target → proposed order → fate → end state → allocation (crossed or
