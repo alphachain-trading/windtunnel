@@ -43,6 +43,10 @@ the files and manifest of an artifact version; the formats of `per_intent_pnl` v
 is deleted; a missing current version is written; an existing version is reused only if
 its manifest and values equal the recomputed ones.
 
+Amended: 2026-11-22 ([#65](https://github.com/alphachain-trading/windtunnel/issues/65), retro):
+"Primary and derived data" calls derived data recomputable, not regenerable; no behaviour
+change.
+
 ## Context
 
 [#10](https://github.com/alphachain-trading/windtunnel/issues/10) asks what a run result
@@ -83,7 +87,7 @@ one number. Terms are used as defined in [GLOSSARY.md](../../GLOSSARY.md).
 be recomputed. Everything recomputable from a run result plus its snapshot (per-intent
 PnL, open-trade trajectories, performance metrics, later reports and plots) is derived
 data. Analysis produces it as **artifacts**, stores it apart from the run result, and it
-is regenerable and never part of the fingerprint.
+is recomputable and never part of the fingerprint.
 
 **Deterministic part and run metadata.** A run result has:
 
