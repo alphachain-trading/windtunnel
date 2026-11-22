@@ -91,6 +91,9 @@ def write_artifact(
     final.parent.mkdir(parents=True, exist_ok=True)
     temporary = Path(tempfile.mkdtemp(dir=final.parent, prefix=f".tmp-v{manifest.version}-"))
     try:
+        # mkdtemp creates 0700; the version gets the mode of its kind directory, which
+        # mkdir created under the umask like the rest of the run directory.
+        temporary.chmod(final.parent.stat().st_mode & 0o777)
         pq.write_table(table, temporary / ARTIFACT_DATA_FILE)
         (temporary / ARTIFACT_MANIFEST_FILE).write_bytes(
             canonical_json(
@@ -128,5 +131,11 @@ def _read(path: Path, schema: pa.Schema) -> StoredArtifact:
     manifest = ArtifactManifest(
         kind=stored["kind"], version=stored["version"], fingerprint=stored["fingerprint"]
     )
-    table = pq.read_table(path / ARTIFACT_DATA_FILE, schema=schema)
+    # Read as stored, not cast to `schema`, so a changed layout cannot pass as equal.
+    table = pq.read_table(path / ARTIFACT_DATA_FILE)
+    if not table.schema.equals(schema):
+        raise PersistenceError(
+            f"{path}: the stored columns ({table.schema.to_string(show_schema_metadata=False)})"
+            f" differ from the current ones ({schema.to_string(show_schema_metadata=False)})"
+        )
     return StoredArtifact(manifest, tuple(table.to_pylist()))

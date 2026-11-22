@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 from decimal import Decimal
 from pathlib import Path
@@ -43,7 +44,7 @@ from windtunnel.analysis import (
 )
 from windtunnel.analysis import per_intent_pnl as per_intent_pnl_module
 from windtunnel.kernel import Instrument, RunConfig, RunOutcome
-from windtunnel.persistence import read_run_result
+from windtunnel.persistence import PersistenceError, read_run_result
 from windtunnel.run import OnExistingRun, run
 
 AAA, BBB = Instrument("AAA"), Instrument("BBB")
@@ -192,6 +193,8 @@ def test_performance_metrics_v1_is_a_one_row_artifact(data_root: Path) -> None:
     # The hand-derived 90.00 of the walking skeleton, exact at scale 6.
     assert table.to_pylist() == [{"total_net_pnl": Decimal("90.000000")}]
     assert read_performance_metrics(completed.run_dir) == completed.performance_metrics
+    # Not mkdtemp's 0700: the same mode as the run result's own directories.
+    assert version.stat().st_mode == (completed.run_dir / "tables").stat().st_mode
 
 
 @pytest.mark.parametrize("on_existing_run", [OnExistingRun.VERIFY, OnExistingRun.SKIP])
@@ -306,5 +309,23 @@ def test_stored_values_that_differ_from_the_recomputed_ones_fail_the_run(
         f"{version}: the stored values differ from the recomputed ones; the computation "
         f"of per_intent_pnl changed without a version bump"
     )
+    assert files_of(version) == before
+    assert entries(version.parent) == ["v1"]
+
+
+def test_a_stored_version_with_other_columns_fails_the_run(data_root: Path) -> None:
+    config = d6_config(data_root)
+    first = run(config, data_root=data_root)
+    version = first.run_dir / PER_INTENT / "v1"
+    data = version / "data.parquet"
+    # Stored by a computation with one more column, which the current one dropped
+    # without a version bump; all shared values are equal.
+    table = pq.read_table(data)
+    pq.write_table(table.append_column("borrow", pa.array([None] * len(table), pa.int64())), data)
+    before = files_of(version)
+
+    with pytest.raises(PersistenceError, match=f"^{re.escape(str(version))}: the stored columns"):
+        run(config, data_root=data_root, on_existing_run=OnExistingRun.SKIP)
+
     assert files_of(version) == before
     assert entries(version.parent) == ["v1"]
