@@ -74,6 +74,10 @@ The charges on a fill of an order: the broker's fee and the regulatory fees pass
 through, each its own cost line. Internal crosses carry none.
 _Avoid_: fees, transaction costs
 
+**Commission share**:
+An allocation's part of the commission of its order's fill; 0.00 for an expired
+allocation.
+
 **Borrow**:
 The charge for holding a net short position in an instrument, accrued over calendar
 days and booked in arrears at the mark-to-market.
@@ -252,11 +256,30 @@ starts the intent, `update` restates its full target, `close` ends it.
 _Avoid_: action, operation, record type
 
 **Intent book**:
-The read-only view of a strategy's own intents that the framework maintains from
-allocation outcomes: per intent its status and target, per leg the filled quantity,
-average entry price, realized PnL and commission, and the intent's PnL. No net
-positions, cash or other strategies.
+The read-only view of a strategy's own intents that Order management maintains from
+allocation outcomes: per intent its status and the strength and legs with their weights
+in force, per leg the filled quantity, average entry price, realized PnL and commission,
+and its Intent PnL. It holds the active intents and those that became final since the
+last decision. No net positions, cash or other strategies.
 _Avoid_: portfolio, position book
+
+**Intent PnL**:
+The trading PnL of one intent: over its legs, realized PnL plus unrealized PnL at the
+marks of the decision's session, minus commission. Stale if a leg with nonzero filled
+quantity has a stale mark. Borrow and dividends are not attributed to intents.
+_Avoid_: trade PnL, candidate PnL
+
+**Average entry price**:
+Per leg of an intent, the quantity-weighted price of the fills that grew the leg since it
+last had zero quantity (average-cost method); reducing fills leave it unchanged.
+_Avoid_: cost basis, VWAP
+
+**Realized PnL**:
+Per leg of an intent, the PnL its reducing fills locked in: (average entry price − fill
+price) × the reducing quantity change, summed.
+
+**Unrealized PnL**:
+Per leg of an intent, (mark price − average entry price) × filled quantity.
 
 **Fate**:
 The outcome of one `open`, `update` or `close` record in the decision pipeline: passed,
