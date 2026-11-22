@@ -16,7 +16,6 @@ column's exact scale. A column type without an encoding here fails with
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -26,17 +25,12 @@ from typing import Any, Final
 
 import pyarrow as pa
 
+from windtunnel.persistence.canonical_json import canonical_json
 from windtunnel.persistence.errors import DuplicateKeyError, PersistenceError
 
 _MAX_EXAMPLES: Final = 5
 
 type _Encoder = Callable[[Any], object]
-
-
-def _canonical_json(value: object) -> bytes:
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
-    ).encode("utf-8")
 
 
 def _decimal_encoder(scale: int) -> _Encoder:
@@ -94,14 +88,14 @@ def table_digest(name: str, table: pa.Table, key: Sequence[str]) -> str:
             None if row[field.name] is None else encode(row[field.name])
             for field, encode in zip(table.schema, encoders, strict=True)
         ]
-        digest.update(_canonical_json(line) + b"\n")
+        digest.update(canonical_json(line) + b"\n")
     return digest.hexdigest()
 
 
 def fingerprint(result_schema_version: int, table_digests: Mapping[str, str]) -> str:
     """The fingerprint over the table digests and the result schema version."""
     return hashlib.sha256(
-        _canonical_json(
+        canonical_json(
             {
                 "result_schema_version": result_schema_version,
                 "tables": [[name, table_digests[name]] for name in sorted(table_digests)],

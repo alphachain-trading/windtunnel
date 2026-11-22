@@ -54,6 +54,7 @@ from windtunnel.kernel import (
     Session,
     canonical_run_config,
 )
+from windtunnel.persistence.canonical_json import canonical_json
 from windtunnel.persistence.errors import (
     FingerprintMismatchError,
     OffScaleDecimalError,
@@ -282,12 +283,6 @@ def _arrow_tables(tables: ResultTables) -> dict[str, pa.Table]:
     }
 
 
-def _canonical_json(value: JsonValue) -> bytes:
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
-    ).encode("utf-8")
-
-
 def _write_table(table: pa.Table, path: Path) -> None:
     pq.write_table(table, path)
 
@@ -341,9 +336,9 @@ def write_run_result(base: Path, result: RunResult) -> StoredRun:
             for name, table in arrow_tables.items()
         },
         RUN_CONFIG_FILE: _bytes_writer(canonical_run_config(result.run_config)),
-        PROVENANCE_FILE: _bytes_writer(_canonical_json(provenance)),
-        RUN_METADATA_FILE: _bytes_writer(_canonical_json(run_metadata)),
-        MANIFEST_FILE: _bytes_writer(_canonical_json(manifest)),
+        PROVENANCE_FILE: _bytes_writer(canonical_json(provenance)),
+        RUN_METADATA_FILE: _bytes_writer(canonical_json(run_metadata)),
+        MANIFEST_FILE: _bytes_writer(canonical_json(manifest)),
     }
     final = base / result.run_id
     base.mkdir(parents=True, exist_ok=True)
