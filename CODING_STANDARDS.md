@@ -1,0 +1,52 @@
+# Coding standards
+
+Judgement rules that no tool checks. Read before planning an issue; `/code-review`
+checks against them. Mechanical rules belong in ruff, mypy, import-linter or a test,
+not here. A rule that has not prevented a real mistake is removed.
+
+## Design
+
+1. Each check lives in exactly one place, the component that owns the invariant. Do not
+   re-check downstream what an upstream component guarantees, and do not keep a guard that
+   no test can reach through the real entry point.
+2. Fix a gap at its cause. No new status, flag, special branch or documented exception to
+   cover it; an unavoidable workaround is time-boxed and its removal recorded on the
+   triggering issue.
+3. Enforce conventions through structure, not discipline: one type per lifecycle, the kind
+   of a thing given by the method that receives it. A rule like "call this only once" is a
+   design smell.
+4. Order comes from data, not from call order: sort by a key derived from recorded facts
+   instead of relying on which method a caller invokes first.
+5. Queries have no side effects; derived state (status, book, feedback) is recomputed from
+   recorded facts.
+6. No defaults in run config or components (ADR 0004); an optional component parameter
+   becomes a subclass with a required parameter.
+7. No code for a case that is not shown to be reachable. If a decision depends on "if X
+   happens", show in the code that X can happen; otherwise drop the decision.
+8. No optimisation without a measurement. Estimate the order of magnitude per run and per
+   sweep; without a measured bottleneck, open a `deferred` issue with a measurement trigger.
+
+## Money and numbers
+
+9. Money is `Decimal`; products are exact; round only where an ADR says, with its scale and
+   mode, and never with a rounding `quantize` in a context that traps `Inexact`.
+10. A rounded total is apportioned by the largest-remainder method, ties in processing
+    order: the shares add up exactly and none is negative. Never "the last takes the
+    difference".
+11. A float enters exact arithmetic through its stored value (`Fraction(repr(f))`), never
+    through a float product.
+
+## Tests
+
+12. Choose hand-derived cases so that each plausible wrong implementation changes at least
+    one expected value (rounding mode, binary vs decimal form, sum vs per-part split, tie
+    order). A case every alternative passes proves nothing.
+13. An assertion that something did not happen needs a positive control in which the same
+    assertion fails; assertions on log text match the specific line, not a bare substring.
+14. No test machinery for a path another test already takes.
+
+## Docs
+
+15. An ADR or glossary change updates every parallel text in other ADRs and the glossary in
+    the same commit. Formats of the snapshot and run config belong in their ADR, not only
+    in docstrings.
