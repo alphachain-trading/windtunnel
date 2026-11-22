@@ -549,8 +549,8 @@ _Avoid_: checksum, result hash
 **Artifact**:
 Derived data: anything recomputable from a run result and its snapshot, such as per-intent
 PnL, performance metrics, reports and plots. Produced by Analysis, stored apart from the
-run result under `artifacts/<kind>/v<n>/`, versioned per kind by an integer, regenerable
-and never part of the fingerprint. Stale when its version is not the kind's current one
+run result under `artifacts/<kind>/v<n>/`, versioned per kind by an integer and never
+part of the fingerprint. Stale when its version is not the kind's current one
 or when it was derived from a different fingerprint. Not the primary output of a run, as
 in some experiment trackers.
 _Avoid_: output, result
