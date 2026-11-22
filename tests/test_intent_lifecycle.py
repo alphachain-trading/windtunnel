@@ -632,17 +632,28 @@ def test_a_leg_whose_scaled_end_state_rounds_to_zero_vetoes_the_intent(data_root
     )
 
 
-def test_the_end_state_uses_the_exact_value_of_the_float_factor(data_root: Path) -> None:
-    # Target AAA 1000 / 10 = 100. The float 0.03 is 0.0299999999999999988897...; f * 100
-    # is 2.99999... exactly, so the end state rounds toward zero to 2, although the float
-    # product 0.03 * 100 evaluates to 3.0 (ADR 0003: f * target, rounded toward zero).
+@pytest.mark.parametrize(
+    ("factor", "end_state"),
+    [
+        # Decimal 0.03 · 100 = 3. The exact binary value of the float 0.03 is
+        # 0.02999...; times 100 it rounds toward zero to 2.
+        (0.03, 3),
+        # Decimal 0.29 · 100 = 29. The exact binary value of the float 0.29 is
+        # 0.28999...; the float product 0.29 * 100 is 28.999999999999996; both give 28.
+        (0.29, 29),
+    ],
+)
+def test_the_end_state_uses_the_stored_decimal_form_of_the_factor(
+    data_root: Path, factor: float, end_state: int
+) -> None:
+    # Target AAA 1000 / 10 = 100 (ADR 0003, Scaling and rounding).
     tables = run_tables(
         data_root,
         schedule((S1, (open_("x", ("AAA", 1.0)),))),
-        risk_manager=scripted_rm(scale(S1, "x", 0.03)),
+        risk_manager=scripted_rm(scale(S1, "x", factor)),
     )
-    assert tables.audit_legs == (leg("x", S1, AAA, 1.0, 100, 100, 2),)
-    assert [(o.instrument, o.quantity) for o in tables.orders] == [(AAA, 2)]
+    assert tables.audit_legs == (leg("x", S1, AAA, 1.0, 100, 100, end_state),)
+    assert [(o.instrument, o.quantity) for o in tables.orders] == [(AAA, end_state)]
 
 
 def test_a_vetoed_open_is_final(data_root: Path) -> None:

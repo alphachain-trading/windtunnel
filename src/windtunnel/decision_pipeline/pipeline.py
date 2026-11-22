@@ -70,7 +70,9 @@ def _settle(
 ) -> tuple[Passed | Scaled | Vetoed, Mapping[Instrument, int]]:
     """The fate and the end state per leg (ADR 0003, Scaling and rounding).
 
-    The one place of rounding: f · target, exact, rounded toward zero. A leg with a
+    The one place of rounding: f · target, exact, rounded toward zero, with f at its
+    shortest round-trip decimal form (`repr`), the form the audit trail stores, so every
+    end state can be checked by hand from its row. A leg with a
     nonzero target whose end state rounds to zero vetoes the intent; a veto leaves the
     holdings unchanged. A close ends at 0 on every leg.
     """
@@ -81,7 +83,7 @@ def _settle(
         return fate, dict(target)
     if isinstance(fate, Vetoed):
         return fate, dict(held)
-    end_state = {i: math.trunc(Fraction(fate.factor) * q) for i, q in target.items()}
+    end_state = {i: math.trunc(Fraction(repr(fate.factor)) * q) for i, q in target.items()}
     if any(target[i] != 0 and end_state[i] == 0 for i in target):
         return Vetoed(ROUNDS_TO_ZERO), dict(held)
     return fate, end_state
