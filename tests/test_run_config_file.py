@@ -21,7 +21,7 @@ from windtunnel.persistence import read_run_result
 from windtunnel.run import load_run_config, run, run_config_id
 
 SNAPSHOT_ID = "ab" * 32
-PASS_THROUGH = '"windtunnel.components.risk_manager.pass_through:PassThrough"'
+PASS_THROUGH = '"windtunnel.components.risk_manager:PassThrough"'
 
 # The same run config as `make_config(snapshot_id, LONG_AND_SHORT)` of the walking
 # skeleton, split so tests can replace the strategy entries as a whole.
@@ -66,25 +66,25 @@ strategy_reference = ""
 
 COMPONENTS = """
 [portfolio_construction]
-component = "windtunnel.components.portfolio_construction.equal_size:EqualSize"
+component = "windtunnel.components.portfolio_construction:EqualSize"
 params = { gross_notional = "1000" }
 
 [risk_manager]
-component = "windtunnel.components.risk_manager.pass_through:PassThrough"
+component = "windtunnel.components.risk_manager:PassThrough"
 params = {}
 
 [commission]
-component = "windtunnel.components.commission.ibkr_fixed:IbkrFixed"
+component = "windtunnel.components.commission:IbkrFixed"
 params = { per_share = "0", min_per_order = "0", max_pct_of_trade_value = "0", \
 sec_fee_rate_on_sale_value = "0", taf_rate_per_share_sold = "0", taf_max_per_trade = "0", \
 cat_rate_per_share = "0" }
 
 [borrow]
-component = "windtunnel.components.borrow.flat_borrow:FlatBorrow"
+component = "windtunnel.components.borrow:FlatBorrow"
 params = { borrow_rate_annual = "0", day_count = "ACT/360" }
 
 [slippage]
-component = "windtunnel.components.slippage.fixed_bps:FixedBpsSlippage"
+component = "windtunnel.components.slippage:FixedBpsSlippage"
 params = { bps = "0" }
 """
 
@@ -105,25 +105,25 @@ config_schema_version = 1
 
 [slippage]
 params = { bps = "0" }
-component = "windtunnel.components.slippage.fixed_bps:FixedBpsSlippage"
+component = "windtunnel.components.slippage:FixedBpsSlippage"
 
 [borrow]
 params = { day_count = "ACT/360", borrow_rate_annual = "0" }
-component = "windtunnel.components.borrow.flat_borrow:FlatBorrow"
+component = "windtunnel.components.borrow:FlatBorrow"
 
 [commission]
 params = { cat_rate_per_share = "0", taf_max_per_trade = "0", taf_rate_per_share_sold = "0", \
 sec_fee_rate_on_sale_value = "0", max_pct_of_trade_value = "0", min_per_order = "0", \
 per_share = "0" }
-component = "windtunnel.components.commission.ibkr_fixed:IbkrFixed"
+component = "windtunnel.components.commission:IbkrFixed"
 
 [risk_manager]
 params = {}
-component = "windtunnel.components.risk_manager.pass_through:PassThrough"
+component = "windtunnel.components.risk_manager:PassThrough"
 
 [portfolio_construction]
 params = { gross_notional = "1000" }
-component = "windtunnel.components.portfolio_construction.equal_size:EqualSize"
+component = "windtunnel.components.portfolio_construction:EqualSize"
 
 [[strategies]]
 refit_schedule = "never"
@@ -365,8 +365,8 @@ class TestLoadFailures:
         ("old", "new", "message"),
         [
             (
-                '"windtunnel.components.risk_manager.pass_through:PassThrough"',
-                '"windtunnel.components.risk_manager.pass_through.PassThrough"',
+                '"windtunnel.components.risk_manager:PassThrough"',
+                '"decimal.Decimal"',
                 "must be an import path 'module:Class'",
             ),
             (
@@ -421,27 +421,27 @@ class TestNormalizationFailures:
         ("old", "new", "message"),
         [
             (
-                '"windtunnel.components.slippage.fixed_bps:FixedBpsSlippage"',
-                '"windtunnel.components.slippage.nowhere:FixedBpsSlippage"',
+                '"windtunnel.components.slippage:FixedBpsSlippage"',
+                '"windtunnel.components.nowhere:FixedBpsSlippage"',
                 "cannot load component .*nowhere:FixedBpsSlippage",
             ),
             (
-                '"windtunnel.components.slippage.fixed_bps:FixedBpsSlippage"',
-                '"windtunnel.components.slippage.fixed_bps:Missing"',
-                "cannot load component .*fixed_bps:Missing",
+                '"windtunnel.components.slippage:FixedBpsSlippage"',
+                '"windtunnel.components.slippage:Missing"',
+                "cannot load component .*slippage:Missing",
             ),
             (
-                '"windtunnel.components.slippage.fixed_bps:FixedBpsSlippage"',
-                '"windtunnel.components.slippage.fixed_bps:ROUND_HALF_EVEN"',
+                '"windtunnel.components.slippage:FixedBpsSlippage"',
+                '"decimal:ROUND_HALF_EVEN"',
                 "is not a class",
             ),
             (
-                '"windtunnel.components.slippage.fixed_bps:FixedBpsSlippage"',
+                '"windtunnel.components.slippage:FixedBpsSlippage"',
                 '"fractions:Fraction"',
                 r"'fractions:Fraction' lacks \['normalize_params', 'fill_price'\]",
             ),
             (
-                '"windtunnel.components.slippage.fixed_bps:FixedBpsSlippage"',
+                '"windtunnel.components.slippage:FixedBpsSlippage"',
                 '"tests.components.one_share:OneShare"',
                 r"OneShare' lacks \['fill_price'\]",
             ),

@@ -83,12 +83,10 @@ def make_config(
             ),
         ),
         portfolio_construction=ComponentConfig(
-            "windtunnel.components.portfolio_construction.equal_size:EqualSize",
+            "windtunnel.components.portfolio_construction:EqualSize",
             {"gross_notional": "1000"},
         ),
-        risk_manager=ComponentConfig(
-            "windtunnel.components.risk_manager.pass_through:PassThrough", {}
-        ),
+        risk_manager=ComponentConfig("windtunnel.components.risk_manager:PassThrough", {}),
         commission=ZERO_COMMISSION,
         borrow=ZERO_BORROW,
         slippage=ZERO_SLIPPAGE,

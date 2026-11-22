@@ -78,12 +78,10 @@ def make_config(snapshot_id: str, schedule: tuple[Any, ...], **changes: Any) -> 
             ),
         ),
         portfolio_construction=ComponentConfig(
-            "windtunnel.components.portfolio_construction.equal_size:EqualSize",
+            "windtunnel.components.portfolio_construction:EqualSize",
             {"gross_notional": "1000"},
         ),
-        risk_manager=ComponentConfig(
-            "windtunnel.components.risk_manager.pass_through:PassThrough", {}
-        ),
+        risk_manager=ComponentConfig("windtunnel.components.risk_manager:PassThrough", {}),
         commission=ZERO_COMMISSION,
         borrow=ZERO_BORROW,
         slippage=ZERO_SLIPPAGE,
@@ -307,10 +305,10 @@ def test_a_fill_convention_the_backend_does_not_declare_fails_before_the_run_id(
 
 MISBEHAVING = "tests.components.misbehaving"
 EQUAL_SIZE = ComponentConfig(
-    "windtunnel.components.portfolio_construction.equal_size:EqualSize",
+    "windtunnel.components.portfolio_construction:EqualSize",
     {"gross_notional": "1000"},
 )
-PASS_THROUGH = ComponentConfig("windtunnel.components.risk_manager.pass_through:PassThrough", {})
+PASS_THROUGH = ComponentConfig("windtunnel.components.risk_manager:PassThrough", {})
 
 
 def two_leg_intent(intent_id: str) -> Any:
