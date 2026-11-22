@@ -75,8 +75,9 @@ through, each its own cost line. Internal crosses carry none.
 _Avoid_: fees, transaction costs
 
 **Commission share**:
-An allocation's part of the commission of its order's fill; 0.00 for an expired
-allocation.
+An allocation's part of the commission of its order's fill: the sum of its shares of
+each commission line (largest-remainder method, ADR 0003); 0.00 for a crossed or an
+expired allocation.
 
 **Borrow**:
 The charge for holding a net short position in an instrument, accrued over calendar
@@ -270,13 +271,15 @@ quantity has a stale mark. Borrow and dividends are not attributed to intents.
 _Avoid_: trade PnL, candidate PnL
 
 **Average entry price**:
-Per leg of an intent, the quantity-weighted price of the fills that grew the leg since it
-last had zero quantity (average-cost method); reducing fills leave it unchanged.
+Per leg of an intent, the quantity-weighted price of the filled allocations, crossed or
+market, that grew the leg since it last had zero quantity (average-cost method), at the
+fill price or the cross's reference price; reducing allocations leave it unchanged.
 _Avoid_: cost basis, VWAP
 
 **Realized PnL**:
-Per leg of an intent, the PnL its reducing fills locked in: (average entry price − fill
-price) × the reducing quantity change, summed.
+Per leg of an intent, the PnL its reducing filled allocations, crossed or market, locked
+in: (average entry price − price) × the reducing quantity change, summed, where the
+price is the fill price or the cross's reference price.
 
 **Unrealized PnL**:
 Per leg of an intent, (mark price − average entry price) × filled quantity.
