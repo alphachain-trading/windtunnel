@@ -15,13 +15,14 @@ from windtunnel.kernel import (
     Fill,
     FillRow,
     Instrument,
+    MarkPrice,
     Order,
     OrderRow,
     PriceField,
     Session,
 )
 from windtunnel.order_management.allocation import Allocation
-from windtunnel.strategy_interface import IntentKey, IntentStatus
+from windtunnel.strategy_interface import Feedback, IntentBook, IntentKey, IntentStatus
 
 
 class OrderManagement(Protocol):
@@ -50,6 +51,27 @@ class OrderManagement(Protocol):
         Only defined when every allocation of the intent is settled, which ADR 0001
         guarantees at decision time; otherwise it raises.
         """
+        ...
+
+    def intent_book(
+        self,
+        strategy_id: str,
+        previous: Session | None,
+        marks: Mapping[Instrument, MarkPrice],
+    ) -> IntentBook:
+        """The strategy's intent book at decision time (ADR 0005, Intent book).
+
+        Holds its active intents and those that are final and had a record in the
+        `previous` decision (D4 on #60). Legs are valued at `marks`, the marks of step 2
+        (D2 on #60); a leg with nonzero filled quantity without a mark fails the run
+        (D13 on #60). Arithmetic as in `average_cost` (D5, D9, D10 on #60).
+        """
+        ...
+
+    def feedback(self, strategy_id: str, previous: Session | None) -> Feedback:
+        """The strategy's feedback: per record of the `previous` decision, in emission
+        order, its fate and its allocations' outcomes in order-ID order (ADR 0005,
+        Feedback); empty if `previous` is None."""
         ...
 
     def place_order(

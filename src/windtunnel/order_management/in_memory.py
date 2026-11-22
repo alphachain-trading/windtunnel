@@ -25,6 +25,7 @@ from windtunnel.kernel import (
     FillRow,
     Instrument,
     Lifecycle,
+    MarkPrice,
     Order,
     OrderRow,
     OrderStatus,
@@ -32,7 +33,31 @@ from windtunnel.kernel import (
     Session,
 )
 from windtunnel.order_management.allocation import Allocation
-from windtunnel.strategy_interface import IntentKey, IntentStatus
+from windtunnel.order_management.average_cost import (
+    FLAT,
+    LegPosition,
+    apply_fill,
+    exact_sum,
+    unrealized_pnl,
+)
+from windtunnel.strategy_interface import (
+    AllocationFeedback,
+    Expired,
+    Fate,
+    Feedback,
+    Filled,
+    IntentBook,
+    IntentBookEntry,
+    IntentBookLeg,
+    IntentKey,
+    IntentPnl,
+    IntentStatus,
+    Passed,
+    RecordFeedback,
+    RejectedUnsizable,
+    Scaled,
+    Vetoed,
+)
 
 
 class OrderManagementError(RuntimeError):
@@ -68,6 +93,8 @@ class InMemoryOrderManagement:
         self._audit_records: list[AuditRecordRow] = []
         self._audit_legs: list[AuditLegRow] = []
         self._records_of: dict[IntentKey, list[AuditRecordRow]] = {}
+        self._records_on: dict[Session, list[AuditRecordRow]] = {}
+        self._legs_of: dict[tuple[IntentKey, Session], list[AuditLegRow]] = {}
         self._orders_of: dict[IntentKey, list[int]] = {}
         self._filled: dict[IntentKey, dict[Instrument, int]] = {}
 
@@ -83,6 +110,11 @@ class InMemoryOrderManagement:
                 raise OrderManagementError(f"first record of {key} is not an open")
             history.append(record)
             self._audit_records.append(record)
+            self._records_on.setdefault(record.session, []).append(record)
+        for leg in legs:
+            self._legs_of.setdefault(((leg.strategy_id, leg.intent_id), leg.session), []).append(
+                leg
+            )
         self._audit_legs.extend(legs)
 
     def filled_quantities(self, key: IntentKey) -> Mapping[Instrument, int]:
@@ -108,6 +140,154 @@ class InMemoryOrderManagement:
             # A passed `open` always has allocations (decision D4 on #59).
             raise OrderManagementError(f"intent {key} passed its open without allocations")
         return IntentStatus.EXPIRED
+
+    def intent_book(
+        self,
+        strategy_id: str,
+        previous: Session | None,
+        marks: Mapping[Instrument, MarkPrice],
+    ) -> IntentBook:
+        book: dict[str, IntentBookEntry] = {}
+        for key, records in self._records_of.items():
+            if key[0] != strategy_id:
+                continue
+            status = self.intent_status(key)
+            # Active intents, and final ones whose record was in the previous decision:
+            # only the strategy's records change an intent in Stage 1 (D4 on #60).
+            if status is IntentStatus.ACTIVE or records[-1].session == previous:
+                assert status is not None  # the intent has records
+                book[key[1]] = self._entry(key, status, marks)
+        return MappingProxyType(book)
+
+    def _entry(
+        self, key: IntentKey, status: IntentStatus, marks: Mapping[Instrument, MarkPrice]
+    ) -> IntentBookEntry:
+        records = self._records_of[key]
+        # Weights and strength in force: the last record neither vetoed nor rejected as
+        # unsizable, a scaled one's own; none after a close (D3, D8 on #60).
+        in_force = next(
+            (
+                r
+                for r in reversed(records)
+                if r.fate not in (FateKind.VETOED, FateKind.REJECTED_UNSIZABLE)
+            ),
+            None,
+        )
+        if in_force is not None and in_force.lifecycle is Lifecycle.CLOSE:
+            in_force = None
+        weights: dict[Instrument, float] = {}
+        if in_force is not None:
+            for row in self._legs_of.get((key, in_force.session), []):
+                if row.weight is not None:
+                    weights[row.instrument] = row.weight
+        positions, commissions = self._replay(key)
+        filled = self._filled.get(key, {})
+        legs = []
+        unrealized = []
+        stale = False
+        for instrument in [*weights, *sorted(i for i in positions if i not in weights)]:
+            # The filled quantity is Order management's one count (ADR 0003); the replay
+            # of the same allocations gives the average entry price and realized PnL.
+            quantity = filled.get(instrument, 0)
+            position = positions.get(instrument, FLAT)
+            if quantity != 0:
+                mark = marks.get(instrument)
+                if mark is None:
+                    raise OrderManagementError(
+                        f"intent {key} holds {quantity} {instrument} without a mark"
+                    )
+                unrealized.append(unrealized_pnl(position, mark.price))
+                stale = stale or mark.stale
+            legs.append(
+                IntentBookLeg(
+                    instrument=instrument,
+                    weight=weights.get(instrument),
+                    filled_quantity=quantity,
+                    average_entry_price=position.average_entry_price,
+                    realized_pnl=position.realized_pnl,
+                    commission=commissions.get(instrument, exact_sum()),
+                )
+            )
+        pnl = exact_sum(
+            *(leg.realized_pnl for leg in legs),
+            *unrealized,
+            *(-leg.commission for leg in legs),
+        )
+        return IntentBookEntry(
+            intent_id=key[1],
+            strategy_reference=records[0].strategy_reference,
+            status=status,
+            open_session=records[0].session,
+            strength=None if in_force is None else in_force.strength,
+            legs=tuple(legs),
+            intent_pnl=IntentPnl(pnl, stale),
+        )
+
+    def _replay(
+        self, key: IntentKey
+    ) -> tuple[dict[Instrument, LegPosition], dict[Instrument, Decimal]]:
+        """Each leg the intent ever filled, replayed in fill order, and its commission."""
+        fills = []
+        for order_id in self._orders_of.get(key, []):
+            fill_id = self._fill_of_order.get(order_id)
+            if fill_id is None:
+                continue
+            for allocation in self._entries[order_id].allocations:
+                if (allocation.strategy_id, allocation.intent_id) == key:
+                    fills.append((fill_id, allocation))
+        positions: dict[Instrument, LegPosition] = {}
+        commissions: dict[Instrument, Decimal] = {}
+        for fill_id, allocation in sorted(fills, key=lambda f: f[0]):
+            instrument = allocation.instrument
+            positions[instrument] = apply_fill(
+                positions.get(instrument, FLAT),
+                allocation.quantity,
+                self._fills[fill_id].fill_price,
+            )
+            # One market allocation per order until #61: its share is the whole commission.
+            commissions[instrument] = exact_sum(
+                commissions.get(instrument, exact_sum()), self._commission_of(fill_id)
+            )
+        return positions, commissions
+
+    def feedback(self, strategy_id: str, previous: Session | None) -> Feedback:
+        if previous is None:
+            return ()
+        result = []
+        for record in self._records_on.get(previous, []):
+            if record.strategy_id != strategy_id:
+                continue
+            key = (record.strategy_id, record.intent_id)
+            outcomes: list[AllocationFeedback] = []
+            for order_id in self._orders_of.get(key, []):
+                entry = self._entries[order_id]
+                if entry.order.decision_session != previous:
+                    continue
+                for allocation in entry.allocations:
+                    if (allocation.strategy_id, allocation.intent_id) == key:
+                        outcomes.append(self._outcome(order_id, allocation))
+            result.append(
+                RecordFeedback(record.intent_id, record.lifecycle, _fate(record), tuple(outcomes))
+            )
+        return tuple(result)
+
+    def _outcome(self, order_id: int, allocation: Allocation) -> AllocationFeedback:
+        fill_id = self._fill_of_order.get(order_id)
+        if fill_id is not None:
+            return Filled(
+                allocation.instrument,
+                AllocationKind.MARKET,
+                allocation.quantity,
+                self._fills[fill_id].fill_price,
+                # One market allocation per order until #61: the whole commission.
+                self._commission_of(fill_id),
+            )
+        expiry = self._expiries.get(order_id)
+        if expiry is None:
+            raise OrderManagementError(f"order {order_id} has neither a fill nor an expiry")
+        return Expired(
+            allocation.instrument, AllocationKind.MARKET, allocation.quantity, expiry.reason
+        )
 
     def place_order(
         self, decision_session: Session, instrument: Instrument, allocations: Sequence[Allocation]
@@ -305,3 +485,16 @@ class InMemoryOrderManagement:
             )
             for f in self._fills.values()
         )
+
+
+def _fate(record: AuditRecordRow) -> Fate:
+    """The fate of an audit record as the strategy's feedback type."""
+    if record.fate is FateKind.PASSED:
+        return Passed()
+    assert record.reason is not None  # only a passed record has no reason (ADR 0006)
+    if record.fate is FateKind.SCALED:
+        assert record.factor is not None  # a scaled record has its factor (ADR 0006)
+        return Scaled(record.factor, record.reason)
+    if record.fate is FateKind.VETOED:
+        return Vetoed(record.reason)
+    return RejectedUnsizable(record.reason)
