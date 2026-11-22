@@ -45,8 +45,11 @@ not here. A rule that has not prevented a real mistake is removed.
     assertion fails; assertions on log text match the specific line, not a bare substring.
 14. No test machinery for a path another test already takes.
 
-## Docs
+## Docs and stored formats
 
 15. An ADR or glossary change updates every parallel text in other ADRs and the glossary in
-    the same commit. Formats of the snapshot and run config belong in their ADR, not only
-    in docstrings.
+    the same commit: `git grep -i` its key terms, and list each hit in the plan with its new
+    wording or "unchanged". Formats of the snapshot and run config belong in their ADR, not
+    only in docstrings.
+16. Every stored format (snapshot, run config, run result, each artifact kind) has a test that
+    pins its layout to its version number, like `test_the_result_schema_is_pinned_to_its_version`.

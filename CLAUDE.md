@@ -17,7 +17,7 @@ parameter sweeps and optimisation.
 - Architecture doc: `python scripts/architecture_graph.py check` (`write` regenerates `docs/architecture.md`)
 
 ## Structure
-- `src/windtunnel/`: the package (no application code yet)
+- `src/windtunnel/`: the package, one subpackage per module (see `docs/architecture.md`)
 - `tests/`: pytest tests
 - `demos/`: runnable example scripts and templates; public windtunnel API only (import-linter), each run by `tests/test_demos.py`
 - `docs/architecture.md`: generated from the import-linter contracts in `pyproject.toml`; never edit by hand
@@ -29,15 +29,10 @@ parameter sweeps and optimisation.
 - GLOSSARY.md is a **draft**. Entries imported from ../statarb_sim are
   lookup material, not binding. Rename or drop them when the new design
   needs it.
-- Use glossary terms consistently in code, docs and issues. If a needed
-  term is missing, ambiguous or badly named, propose an entry or a change
-  instead of inventing a local name.
 - Prefer established industry terms. Check every new glossary entry
   against them and propose better ones where they exist.
 - Never take a term from ../statarb_sim into code or docs without an
   explicit decision.
-- Glossary changes need my approval; approval given in the current
-  conversation counts. Propose, then wait.
 
 ## Conventions
 - Exceptions only via `# noqa: <code>  # reason` or `# type: ignore[<code>]  # reason`; no blanket ignores in the configuration.
@@ -48,14 +43,14 @@ parameter sweeps and optimisation.
 @CONTRIBUTING.md
 
 ## Claude-specific rules
-- Before working on an issue: read `gh issue view <n> --comments`. GitHub state wins over docs.
-- Findings outside the task: search open issues first (`gh issue list --search`), then `gh issue create` with label `needs-triage`, the origin in the issue body ("Found while working on #n") and a priority suggestion (`p1`–`p3`, milestone if applicable); do not fix them.
+- Before working on an issue: read `gh issue view <n>` and, separately, `gh issue view <n> --comments`. GitHub state wins over docs.
+- Findings outside the task: search open and closed issues first (`gh issue list --state all --search`), by cause and fix (the mechanism), not only by symptom or file; then `gh issue create` with label `needs-triage`, the origin in the issue body ("Found while working on #n") and a priority suggestion (`p1`–`p3`, milestone if applicable); do not fix them.
 - Record such decisions made with me immediately via `gh issue comment` (see CONTRIBUTING.md).
 - When creating an issue that belongs to a map, set its parent relation to that map at creation (native GitHub sub-issue).
 - After every GitHub write, read back and verify the result. Never report a blocked or failed command as done.
-- Create PRs with `gh pr create`; run `gh pr merge` only after my explicit approval.
-- Use terms as defined in `GLOSSARY.md`. If a term is missing, ambiguous or conflicts with the glossary, stop and ask; propose a definition, do not add it yourself.
-- Never change an existing glossary definition or ADR without my explicit approval. My approval given in the current conversation counts (e.g. during a /grill-with-docs or /wayfinder session); record the change in its own commit as usual.
+- Create PRs with `gh pr create`.
+- Use terms as defined in `GLOSSARY.md`, consistently in code, docs and issues. If a term is missing, ambiguous, badly named or conflicts with the glossary, stop and ask; propose a definition or change, do not add it or invent a local name.
+- Never add or change a glossary entry or ADR text without my explicit approval: propose, then wait. My approval given in the current conversation counts (e.g. during a /grill-with-docs or /wayfinder session). Approved wording is written verbatim; any addition or change is shown as old → new and approved before the commit. Record the change in its own commit as usual.
 - If a decision with me affects more than one module or the overall architecture, propose an ADR draft in `docs/adr/` using the template. Issue-specific decisions stay issue comments.
 - Glossary and ADR changes go in their own commit and are listed in the PR description.
 - ../statarb_sim is read-only. Never modify it from this project, except via a PR there that I explicitly request.
