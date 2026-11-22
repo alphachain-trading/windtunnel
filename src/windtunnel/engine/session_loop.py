@@ -53,7 +53,8 @@ class _Counts:
 
 
 class _Settlement:
-    """Fills or expires queued orders and closes the ledger rows in the right order.
+    """Settles queued decisions, their internal crosses through Order management and their
+    orders, and closes the ledger rows in the right order.
 
     The ledger rows of a session are closed only once every fill with a fill session at
     or before it is booked, so a (0, close) fill of t booked in step 1 of t+1 lands in
@@ -152,7 +153,10 @@ def reference_session_loop(
     or expires unfilled: with "missing price" if the slot has no price, with "after end
     of period" if the slot lies after `period_end`. Fills go to Order management, which
     creates them, and then to Portfolio accounting, whose commission for the fill goes
-    back to Order management; expiries only to Order management.
+    back to Order management; expiries only to Order management. Every decision is
+    queued, also one without orders: in the same pass as its orders, Order management
+    settles its internal crosses at the reference price this loop supplies, or expires
+    them "after end of period" in the final step (D1 on #61).
     """
     market_data = load_market_data(
         snapshot, config.instruments, config.history_start, config.period_end
@@ -174,8 +178,9 @@ def reference_session_loop(
     for session in (s for s in sessions if s >= config.period_start):
         view = data_view(market_data, session)
         counts = _Counts()
-        # Step 1: settle the orders whose fill slot lies in or before this session; a
-        # (0, close) slot of the previous session is booked here, into its ledger rows.
+        # Step 1: settle the decisions, crosses and orders, whose fill slot lies in or
+        # before this session; a (0, close) slot of the previous session is booked here,
+        # into its ledger rows.
         due, queued = _split(queued, session)
         settlement.settle(due, view, counts)
         settlement.close()
