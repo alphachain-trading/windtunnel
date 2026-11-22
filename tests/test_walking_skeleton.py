@@ -40,7 +40,7 @@ from windtunnel.kernel import (
     StrategyEntry,
 )
 from windtunnel.persistence import read_run_result
-from windtunnel.run import OnExistingRun, RunError, run, run_config_id
+from windtunnel.run import OnExistingRun, RunError, run
 from windtunnel.snapshot import Bar
 
 AAA, BBB = Instrument("AAA"), Instrument("BBB")
@@ -419,21 +419,28 @@ def test_a_strategy_named_by_an_internal_path_fails_before_the_run_id(
 
 
 @pytest.mark.parametrize(("kind", "module", "name"), BUILT_INS)
-def test_a_built_in_component_loads_by_its_public_path(
-    snapshot_id: str, kind: str, module: str, name: str
+def test_a_built_in_component_is_exported_from_its_kind_package(
+    kind: str, module: str, name: str
 ) -> None:
-    public = f"windtunnel.components.{kind}:{name}"
-    config = make_config(snapshot_id, LONG_AND_SHORT)
-    assert getattr(config, kind).component == public
-    assert len(run_config_id(config)) == 64
     exported = getattr(importlib.import_module(f"windtunnel.components.{kind}"), name)
-    assert exported is getattr(
-        importlib.import_module(f"windtunnel.components.{kind}.{module}"), name
-    )
+    internal = getattr(importlib.import_module(f"windtunnel.components.{kind}.{module}"), name)
+    assert exported is internal
 
 
-def test_a_component_outside_windtunnel_components_is_not_checked(snapshot_id: str) -> None:
-    # The strategy of `make_config` lives in tests/components; its path is not rewritten.
+def test_built_in_components_run_by_their_public_paths(data_root: Path, snapshot_id: str) -> None:
+    config = make_config(snapshot_id, LONG_AND_SHORT)
+    for kind, _, name in BUILT_INS:
+        assert getattr(config, kind).component == f"windtunnel.components.{kind}:{name}"
+    run(config, data_root=data_root, log_file=True)
+    # Positive control of `run_leaves_nothing`, the assertion of the rejection tests.
+    assert not run_leaves_nothing(data_root)
+
+
+def test_a_component_outside_windtunnel_components_runs_unchanged(
+    data_root: Path, snapshot_id: str
+) -> None:
+    # The strategy of `make_config` lives in tests/components, outside the checked prefix.
     config = make_config(snapshot_id, LONG_AND_SHORT)
     assert config.strategies[0].component.startswith("tests.components.")
-    assert len(run_config_id(config)) == 64
+    run(config, data_root=data_root, log_file=True)
+    assert not run_leaves_nothing(data_root)
