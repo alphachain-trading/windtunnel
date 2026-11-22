@@ -140,6 +140,7 @@ class InMemoryOrderManagement:
         # outcome of each settled cross; the decisions whose crosses were settled; and per
         # intent the crosses it takes part in.
         self._crosses: dict[tuple[Session, Instrument], tuple[Allocation, ...]] = {}
+        self._crosses_on: dict[Session, list[tuple[Session, Instrument]]] = {}
         self._cross_outcomes: dict[tuple[Session, Instrument], _CrossOutcome] = {}
         self._settled_decisions: set[Session] = set()
         self._crosses_of: dict[IntentKey, list[tuple[Session, Instrument]]] = {}
@@ -293,18 +294,20 @@ class InMemoryOrderManagement:
             )
         return positions, commissions
 
-    def _settled_of(self, key: IntentKey) -> list[_Settled]:
+    def _settled_of(self, key: IntentKey, decision: Session | None = None) -> list[_Settled]:
         """The intent's allocations, crossed and market, with their outcomes, in table
-        order; an unsettled one fails the run."""
+        order; only those of `decision` if given. An unsettled one fails the run."""
         crossed = (
             settled
             for cross in self._crosses_of.get(key, [])
+            if decision is None or cross[0] == decision
             for settled in self._crossed(cross)
             if (settled.allocation.strategy_id, settled.allocation.intent_id) == key
         )
         market = (
             settled
             for order_id in self._orders_of.get(key, [])
+            if decision is None or self._entries[order_id].order.decision_session == decision
             for settled in self._market(order_id)
             if (settled.allocation.strategy_id, settled.allocation.intent_id) == key
         )
@@ -373,9 +376,7 @@ class InMemoryOrderManagement:
                 continue
             key = (record.strategy_id, record.intent_id)
             # By instrument, crossed before market (D7 on #61).
-            outcomes = tuple(
-                _outcome(s) for s in self._settled_of(key) if s.decision_session == previous
-            )
+            outcomes = tuple(_outcome(s) for s in self._settled_of(key, previous))
             result.append(
                 RecordFeedback(record.intent_id, record.lifecycle, _fate(record), outcomes)
             )
@@ -475,6 +476,7 @@ class InMemoryOrderManagement:
         if sum(a.quantity for a in allocations) != 0:
             raise OrderManagementError(f"the crossed allocations on {instrument} do not offset")
         self._crosses[cross] = allocations
+        self._crosses_on.setdefault(decision_session, []).append(cross)
         for key in keys:
             self._crosses_of.setdefault(key, []).append(cross)
 
@@ -506,7 +508,7 @@ class InMemoryOrderManagement:
                 f"the crosses of the decision of {decision_session} are already settled"
             )
         self._settled_decisions.add(decision_session)
-        return sorted(c for c in self._crosses if c[0] == decision_session)
+        return sorted(self._crosses_on.get(decision_session, []))
 
     def record_commission(self, fill_id: int, lines: Mapping[CostKind, Decimal]) -> None:
         # Only Order management's own invariants; scale and sign of the commission lines
