@@ -57,8 +57,9 @@ def exact_sum(*amounts: Decimal) -> Decimal:
 
 @dataclass(frozen=True, slots=True)
 class LegPosition:
-    """One intent leg replayed from its fills: signed quantity, average entry price at
-    scale 6 (None at zero quantity) and realized PnL at scale 2."""
+    """One intent leg replayed from its filled allocations, crossed or market: signed
+    quantity, average entry price at scale 6 (None at zero quantity) and realized PnL at
+    scale 2."""
 
     quantity: int
     average_entry_price: Decimal | None
@@ -68,13 +69,14 @@ class LegPosition:
 FLAT: Final = LegPosition(0, None, ZERO_CASH)
 
 
-def apply_fill(leg: LegPosition, quantity: int, price: Decimal) -> LegPosition:
-    """The leg after a fill of signed `quantity` at `price` (scale 6).
+def apply_allocation(leg: LegPosition, quantity: int, price: Decimal) -> LegPosition:
+    """The leg after a filled allocation of signed `quantity` at `price` (scale 6): the
+    fill price of a market allocation or the reference price of a crossed one.
 
-    A growing fill changes the average entry price, which restarts at the fill price from
-    zero quantity. A reducing fill realizes (average entry price - fill price) * reducing
-    quantity change, quantized to scale 2 per fill; on a flip the reducing part realizes
-    and the rest opens at the fill price.
+    A growing allocation changes the average entry price, which restarts at its price from
+    zero quantity. A reducing allocation realizes (average entry price - price) * reducing
+    quantity change, quantized to scale 2 per allocation; on a flip the reducing part
+    realizes and the rest opens at the price.
     """
     held = leg.quantity
     after = held + quantity

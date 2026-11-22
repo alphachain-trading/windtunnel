@@ -38,7 +38,7 @@ from windtunnel.order_management.apportionment import commission_shares
 from windtunnel.order_management.average_cost import (
     FLAT,
     LegPosition,
-    apply_fill,
+    apply_allocation,
     exact_sum,
     unrealized_pnl,
 )
@@ -243,7 +243,7 @@ class InMemoryOrderManagement:
         commissions: dict[Instrument, Decimal] = {}
         for fill_id, allocation, share in sorted(fills, key=lambda f: f[0]):
             instrument = allocation.instrument
-            positions[instrument] = apply_fill(
+            positions[instrument] = apply_allocation(
                 positions.get(instrument, FLAT),
                 allocation.quantity,
                 self._fills[fill_id].fill_price,
