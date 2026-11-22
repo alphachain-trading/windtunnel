@@ -169,17 +169,15 @@ def run_config(snapshot_id: str) -> RunConfig:
             ),
         ),
         portfolio_construction=ComponentConfig(
-            "windtunnel.components.portfolio_construction.equal_size:EqualSize",
+            "windtunnel.components.portfolio_construction:EqualSize",
             {"gross_notional": "1000"},
         ),
-        risk_manager=ComponentConfig(
-            "windtunnel.components.risk_manager.pass_through:PassThrough", {}
-        ),
+        risk_manager=ComponentConfig("windtunnel.components.risk_manager:PassThrough", {}),
         # The cost values of the example run config in ADR 0004, Costs (decision 6 on
         # #57). Regulatory fees are 0 on purpose: versioned fee schedules are an open
         # point of ADR 0004, so no current rates are written here.
         commission=ComponentConfig(
-            "windtunnel.components.commission.ibkr_fixed:IbkrFixed",
+            "windtunnel.components.commission:IbkrFixed",
             {
                 "per_share": "0.005",
                 "min_per_order": "1.00",
@@ -191,12 +189,10 @@ def run_config(snapshot_id: str) -> RunConfig:
             },
         ),
         borrow=ComponentConfig(
-            "windtunnel.components.borrow.flat_borrow:FlatBorrow",
+            "windtunnel.components.borrow:FlatBorrow",
             {"borrow_rate_annual": "0.003", "day_count": "ACT/360"},
         ),
-        slippage=ComponentConfig(
-            "windtunnel.components.slippage.fixed_bps:FixedBpsSlippage", {"bps": "2"}
-        ),
+        slippage=ComponentConfig("windtunnel.components.slippage:FixedBpsSlippage", {"bps": "2"}),
     )
 
 

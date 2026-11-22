@@ -53,10 +53,10 @@ PRICES = {"AAA": 10.0, "BBB": 20.0, "CCC": 25.0}
 FILLED, OPEN = OrderStatus.FILLED, PriceField.OPEN
 
 EQUAL_SIZE = ComponentConfig(
-    "windtunnel.components.portfolio_construction.equal_size:EqualSize",
+    "windtunnel.components.portfolio_construction:EqualSize",
     {"gross_notional": "1000"},
 )
-PASS_THROUGH = ComponentConfig("windtunnel.components.risk_manager.pass_through:PassThrough", {})
+PASS_THROUGH = ComponentConfig("windtunnel.components.risk_manager:PassThrough", {})
 ONE_SHARE = ComponentConfig("tests.components.one_share:OneShare", {})
 
 

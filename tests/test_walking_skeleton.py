@@ -8,6 +8,8 @@ invented.
 
 from __future__ import annotations
 
+import importlib
+import re
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
@@ -78,12 +80,10 @@ def make_config(snapshot_id: str, schedule: tuple[Any, ...], **changes: Any) -> 
             ),
         ),
         portfolio_construction=ComponentConfig(
-            "windtunnel.components.portfolio_construction.equal_size:EqualSize",
+            "windtunnel.components.portfolio_construction:EqualSize",
             {"gross_notional": "1000"},
         ),
-        risk_manager=ComponentConfig(
-            "windtunnel.components.risk_manager.pass_through:PassThrough", {}
-        ),
+        risk_manager=ComponentConfig("windtunnel.components.risk_manager:PassThrough", {}),
         commission=ZERO_COMMISSION,
         borrow=ZERO_BORROW,
         slippage=ZERO_SLIPPAGE,
@@ -307,10 +307,10 @@ def test_a_fill_convention_the_backend_does_not_declare_fails_before_the_run_id(
 
 MISBEHAVING = "tests.components.misbehaving"
 EQUAL_SIZE = ComponentConfig(
-    "windtunnel.components.portfolio_construction.equal_size:EqualSize",
+    "windtunnel.components.portfolio_construction:EqualSize",
     {"gross_notional": "1000"},
 )
-PASS_THROUGH = ComponentConfig("windtunnel.components.risk_manager.pass_through:PassThrough", {})
+PASS_THROUGH = ComponentConfig("windtunnel.components.risk_manager:PassThrough", {})
 
 
 def two_leg_intent(intent_id: str) -> Any:
@@ -374,3 +374,73 @@ def test_a_misbehaving_risk_manager_fails_the_run(
     with pytest.raises(RuntimeError, match=message):
         run(config, data_root=data_root)
     assert visible_entries(data_root / "runs") == []
+
+
+# Built-in components: slot, internal module, class (ADR 0004, component naming; #90).
+BUILT_INS = (
+    ("portfolio_construction", "equal_size", "EqualSize"),
+    ("risk_manager", "pass_through", "PassThrough"),
+    ("commission", "ibkr_fixed", "IbkrFixed"),
+    ("borrow", "flat_borrow", "FlatBorrow"),
+    ("slippage", "fixed_bps", "FixedBpsSlippage"),
+)
+
+
+@pytest.mark.parametrize(("kind", "module", "name"), BUILT_INS)
+def test_a_built_in_component_named_by_its_internal_path_fails_before_the_run_id(
+    data_root: Path, snapshot_id: str, kind: str, module: str, name: str
+) -> None:
+    internal = f"windtunnel.components.{kind}.{module}:{name}"
+    config = make_config(snapshot_id, LONG_AND_SHORT, **{kind: ComponentConfig(internal, {})})
+    message = (
+        f"component '{internal}' is an internal path; "
+        f"use the public path 'windtunnel.components.{kind}:{name}'"
+    )
+    with pytest.raises(RunConfigError, match=f"^{re.escape(message)}$"):
+        run(config, data_root=data_root, log_file=True)
+    assert run_leaves_nothing(data_root)
+
+
+def test_a_strategy_named_by_an_internal_path_fails_before_the_run_id(
+    data_root: Path, snapshot_id: str
+) -> None:
+    base = make_config(snapshot_id, LONG_AND_SHORT)
+    entry = replace(base.strategies[0], component="windtunnel.components.strategy.statarb:StatArb")
+    config = replace(base, strategies=(entry,))
+    with pytest.raises(
+        RunConfigError,
+        match=re.escape(
+            "component 'windtunnel.components.strategy.statarb:StatArb' is an internal path; "
+            "use the public path 'windtunnel.components.strategy:StatArb'"
+        ),
+    ):
+        run(config, data_root=data_root, log_file=True)
+    assert run_leaves_nothing(data_root)
+
+
+@pytest.mark.parametrize(("kind", "module", "name"), BUILT_INS)
+def test_a_built_in_component_is_exported_from_its_kind_package(
+    kind: str, module: str, name: str
+) -> None:
+    exported = getattr(importlib.import_module(f"windtunnel.components.{kind}"), name)
+    internal = getattr(importlib.import_module(f"windtunnel.components.{kind}.{module}"), name)
+    assert exported is internal
+
+
+def test_built_in_components_run_by_their_public_paths(data_root: Path, snapshot_id: str) -> None:
+    config = make_config(snapshot_id, LONG_AND_SHORT)
+    for kind, _, name in BUILT_INS:
+        assert getattr(config, kind).component == f"windtunnel.components.{kind}:{name}"
+    run(config, data_root=data_root, log_file=True)
+    # Positive control of `run_leaves_nothing`, the assertion of the rejection tests.
+    assert not run_leaves_nothing(data_root)
+
+
+def test_a_component_outside_windtunnel_components_runs_unchanged(
+    data_root: Path, snapshot_id: str
+) -> None:
+    # The strategy of `make_config` lives in tests/components, outside the checked prefix.
+    config = make_config(snapshot_id, LONG_AND_SHORT)
+    assert config.strategies[0].component.startswith("tests.components.")
+    run(config, data_root=data_root, log_file=True)
+    assert not run_leaves_nothing(data_root)

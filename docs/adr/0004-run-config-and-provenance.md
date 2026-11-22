@@ -61,6 +61,12 @@ the run option `on_existing_run` (`fail`, `skip`, `verify`, default `verify`) de
 a repeat run does; a run option may have a default; a mismatched result is kept in a
 mismatch directory ([ADR 0006](0006-run-result-contract.md)).
 
+Amended: 2026-11-22 ([#90](https://github.com/alphachain-trading/windtunnel/issues/90),
+[ADR 0008](0008-architecture.md)): a built-in component is named by the public path of
+its kind package, `windtunnel.components.<kind>:<Class>`; Run rejects deeper paths under
+`windtunnel.components.`; the path is canonical as written; kind package paths are public
+API.
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -128,6 +134,15 @@ there are no defaults anywhere, including inside components.
 A component is named by its import path (`module:Class`) plus its parameters. Each
 implementation validates and normalizes its own parameters, with no defaults. A strategy
 entry also has `id` and `refit_schedule`.
+
+A built-in component is exported from the `__init__` of its kind package and named by that
+public path, `windtunnel.components.<kind>:<Class>` (e.g.
+`windtunnel.components.portfolio_construction:EqualSize`). Run rejects any other import
+path under `windtunnel.components.`, naming the public path, so internal modules can move
+without changing run config IDs. The import path is canonical as written; it is not
+resolved through the class's `__module__`. Kind package paths are public API: renaming one
+changes run config IDs and is a breaking change. Components outside `windtunnel.components`
+are unaffected.
 
 **Strategy ID.** The user chooses each strategy's ID: readable (e.g. `statarb_fast`,
 `statarb_slow`) and unique within the run, with no hash suffix. It keys intents and the

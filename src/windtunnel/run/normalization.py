@@ -32,6 +32,7 @@ from windtunnel.kernel import (
 from windtunnel.run.backend_registry import backend_class
 
 NORMALIZE: Final = "normalize_params"
+PUBLIC_PREFIX: Final = "windtunnel.components."
 
 # The members each component kind's interface requires, checked on the class.
 STRATEGY_MEMBERS: Final = (NORMALIZE, "price_basis", "min_history", "refit", "decide")
@@ -57,9 +58,28 @@ def resolve_component(import_path: str, members: tuple[str, ...]) -> type:
     return component_class
 
 
+def _check_public_path(import_path: str) -> None:
+    """Reject a built-in component named by an internal module (ADR 0004, component naming).
+
+    A built-in is named `windtunnel.components.<kind>:<Class>`, so that moving an internal
+    module does not change the run config ID. Components outside `windtunnel.components`
+    are not checked.
+    """
+    module_name, _, class_name = import_path.partition(":")
+    if not module_name.startswith(PUBLIC_PREFIX):
+        return
+    kind, _, internal = module_name.removeprefix(PUBLIC_PREFIX).partition(".")
+    if internal:
+        raise RunConfigError(
+            f"component {import_path!r} is an internal path; "
+            f"use the public path '{PUBLIC_PREFIX}{kind}:{class_name}'"
+        )
+
+
 def _normalized_params(
     import_path: str, params: Mapping[str, ParamValue], members: tuple[str, ...]
 ) -> Mapping[str, ParamValue]:
+    _check_public_path(import_path)
     component_class = resolve_component(import_path, members)
     try:
         normalized = getattr(component_class, NORMALIZE)(params)

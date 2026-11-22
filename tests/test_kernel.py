@@ -54,12 +54,10 @@ def make_config(**changes: Any) -> RunConfig:
             ),
         ),
         portfolio_construction=ComponentConfig(
-            "windtunnel.components.portfolio_construction.equal_size:EqualSize",
+            "windtunnel.components.portfolio_construction:EqualSize",
             {"gross_notional": "100000"},
         ),
-        risk_manager=ComponentConfig(
-            "windtunnel.components.risk_manager.pass_through:PassThrough", {}
-        ),
+        risk_manager=ComponentConfig("windtunnel.components.risk_manager:PassThrough", {}),
         commission=ZERO_COMMISSION,
         borrow=ZERO_BORROW,
         slippage=ZERO_SLIPPAGE,
@@ -111,7 +109,7 @@ class TestCanonicalForm:
         ]
         assert decoded["config_schema_version"] == 1
         assert decoded["borrow"] == {
-            "component": "windtunnel.components.borrow.flat_borrow:FlatBorrow",
+            "component": "windtunnel.components.borrow:FlatBorrow",
             "params": {"borrow_rate_annual": "0", "day_count": "ACT/360"},
         }
         assert {"commission", "slippage"} <= decoded.keys()

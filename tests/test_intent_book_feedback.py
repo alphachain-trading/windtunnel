@@ -46,7 +46,7 @@ SESSIONS = (S0, S1, S2, S3, S4, S5, S6)
 
 CHECKING = "tests.components.scripted_strategy:ExpectationCheckingStrategy"
 SCRIPTED_RM = "tests.components.scripted_risk_manager:ScriptedRiskManager"
-PASS_THROUGH = ComponentConfig("windtunnel.components.risk_manager.pass_through:PassThrough", {})
+PASS_THROUGH = ComponentConfig("windtunnel.components.risk_manager:PassThrough", {})
 # IbkrFixed with a brokerage of 0.01 per share (capped at 100 % of the trade value),
 # every other fee 0: the commission of a fill is 0.01 * |quantity|.
 PER_SHARE = commission(per_share="0.01", max_pct_of_trade_value="1")
@@ -55,7 +55,7 @@ MISSING_PRICE = str(ExpiryReason.MISSING_PRICE)
 
 def equal_size(gross_notional: str) -> ComponentConfig:
     return ComponentConfig(
-        "windtunnel.components.portfolio_construction.equal_size:EqualSize",
+        "windtunnel.components.portfolio_construction:EqualSize",
         {"gross_notional": gross_notional},
     )
 

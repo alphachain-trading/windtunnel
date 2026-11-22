@@ -10,9 +10,9 @@ from typing import Final
 
 from windtunnel.kernel import ComponentConfig
 
-IBKR_FIXED: Final = "windtunnel.components.commission.ibkr_fixed:IbkrFixed"
-FLAT_BORROW: Final = "windtunnel.components.borrow.flat_borrow:FlatBorrow"
-FIXED_BPS_SLIPPAGE: Final = "windtunnel.components.slippage.fixed_bps:FixedBpsSlippage"
+IBKR_FIXED: Final = "windtunnel.components.commission:IbkrFixed"
+FLAT_BORROW: Final = "windtunnel.components.borrow:FlatBorrow"
+FIXED_BPS_SLIPPAGE: Final = "windtunnel.components.slippage:FixedBpsSlippage"
 
 _ZERO_COMMISSION: Final = {
     "per_share": "0",
