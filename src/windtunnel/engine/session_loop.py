@@ -14,7 +14,15 @@ from windtunnel.engine.engine import DecisionPipeline
 from windtunnel.engine.mark_price import mark_prices
 from windtunnel.engine.reference_price import fill_slot, reference_price
 from windtunnel.engine.refit_schedule import refit_sessions
-from windtunnel.kernel import ExpiryReason, FillSlot, Order, RunConfig, Session
+from windtunnel.kernel import (
+    ExpiryReason,
+    FillSlot,
+    Instrument,
+    MarkPrice,
+    Order,
+    RunConfig,
+    Session,
+)
 from windtunnel.order_management import OrderManagement
 from windtunnel.portfolio_accounting import PortfolioAccounting
 from windtunnel.snapshot import Snapshot
@@ -59,11 +67,14 @@ class _Settlement:
         self._fill_price = fill_price
         self.open: Session | None = None
 
-    def mark(self, view: DataView) -> None:
-        """Step 2: mark-to-market at the close of the view's last session."""
+    def mark(self, view: DataView) -> dict[Instrument, MarkPrice]:
+        """Step 2: mark-to-market at the close of the view's last session; returns the
+        marks, computed once, for the decision pipeline (D2 on #60)."""
         session = view.sessions[-1]
-        self._accounting.mark_to_market(session, mark_prices(view))
+        marks = mark_prices(view)
+        self._accounting.mark_to_market(session, marks)
         self.open = session
+        return marks
 
     def close(self) -> None:
         if self.open is not None:
@@ -90,7 +101,10 @@ class _Settlement:
                 reference,
                 self._fill_price(order, reference),
             )
-            self._accounting.book_fill(fill)
+            # Portfolio accounting computes the commission, Order management attributes it
+            # to the fill's allocations (D1 on #60).
+            commission = self._accounting.book_fill(fill)
+            self._order_management.record_commission(fill.fill_id, commission)
             counts.fills += 1
 
 
@@ -121,7 +135,8 @@ def reference_session_loop(
     Each order fills completely at its fill slot at `fill_price(order, reference price)`,
     or expires unfilled: with "missing price" if the slot has no price, with "after end
     of period" if the slot lies after `period_end`. Fills go to Order management, which
-    creates them, and then to Portfolio accounting; expiries only to Order management.
+    creates them, and then to Portfolio accounting, whose commission for the fill goes
+    back to Order management; expiries only to Order management.
     """
     market_data = load_market_data(
         snapshot, config.instruments, config.history_start, config.period_end
@@ -149,12 +164,12 @@ def reference_session_loop(
         settlement.settle(due, view, counts)
         settlement.close()
         # Step 2: mark-to-market at close t; the ledger rows of t stay open.
-        settlement.mark(view)
+        marks = settlement.mark(view)
         # Step 3: on a refit session the refit, then the decision pipeline, both with the
-        # same data view.
+        # same data view; the pipeline values the intent book with the marks of step 2.
         if session in refits:
             pipeline.refit(session, view)
-        orders = pipeline.decide(session, view, accounting.portfolio_view())
+        orders = pipeline.decide(session, view, accounting.portfolio_view(), marks)
         # Step 4: queue the orders at their fill slots; None lies after the period end.
         queued.extend((o, fill_slot(session, config.fill_convention, sessions)) for o in orders)
         fates = _fates(session, order_management)

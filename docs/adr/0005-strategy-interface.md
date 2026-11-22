@@ -16,6 +16,11 @@ Amended: 2026-11-21 ([#59](https://github.com/alphachain-trading/windtunnel/issu
 made precise; a leg with a nonzero weight that rounds to zero shares is unsizable; the
 Failures list completed; the scale factor enters at its stored decimal form.
 
+Amended: 2026-11-22 ([#60](https://github.com/alphachain-trading/windtunnel/issues/60)): the legs, weights and strength
+in force, the stale rule and the arithmetic of the intent book; Order management, not
+the backend adapter, builds the feedback; an expiry "after end of period" never reaches
+a feedback.
+
 ## Context
 
 [#9](https://github.com/alphachain-trading/windtunnel/issues/9) asks what a strategy
@@ -229,18 +234,31 @@ construction and the Risk manager. Instead the strategy gets a read-only intent 
 its own intents, maintained by the framework from allocation outcomes. Per intent:
 
 - intent ID, strategy reference, status, session of the `open`;
-- the current target: legs, weights, strength;
+- the legs with their weights and the strength in force: those of the intent's last
+  record that was neither vetoed nor rejected as unsizable (a scaled record's own, not
+  its end state); none after a `close`;
 - per leg: signed filled quantity, average entry price (average-cost method), realized
   trading PnL and commission;
-- Intent PnL = realized + unrealized at close t − commission. A missing close uses the
-  last close and is flagged stale (ADR 0001). Borrow and dividends are not attributed to
-  intents (ADR 0003).
+- Intent PnL = realized + unrealized − commission, summed over the legs, valued at the
+  marks of step 2, the same marks as Portfolio accounting's (ADR 0001, Mark price and
+  borrow). It is stale if any leg with nonzero filled quantity has a stale mark. Borrow
+  and dividends are not attributed to intents (ADR 0003).
 
-Monetary amounts are `Decimal`. A leg dropped by an update stays in the book with filled
+Monetary amounts are `Decimal`. Products are exact; the average entry price is rounded to
+scale 6, realized PnL is quantized to scale 2 per reducing fill and summed, and unrealized
+PnL is quantized to scale 2, all with ROUND_HALF_EVEN. The average entry price changes
+only when a leg grows and restarts from zero quantity. Realized PnL per reducing fill =
+(average entry price − fill price) · reducing quantity change; on a flip the reducing part
+realizes and the rest opens at the fill price. Unrealized PnL = (mark − average entry
+price) · filled quantity.
+
+A leg dropped by an update stays in the book with filled
 quantity 0 and its realized PnL and commission until the intent is closed, so Intent PnL
 stays correct. A leg added again later restarts its average entry price from zero
 quantity. The book holds the active intents plus those that reached a final status since
-the last decision; older history is the strategy's own state. ADR 0001 guarantees there
+the last decision; in Stage 1 these are exactly the intents that had a record in the
+previous decision, because only the strategy's records change an intent
+([#38](https://github.com/alphachain-trading/windtunnel/issues/38) must revisit this). Older history is the strategy's own state. ADR 0001 guarantees there
 are no open orders at decision time, so the book is settled when `decide` runs.
 
 ### Feedback
@@ -252,7 +270,9 @@ fills and expiries (ADR 0001); the book is the state, the feedback the events. P
 - its fate: `passed`, `scaled(factor, reason)`, `vetoed(reason)` or
   `rejected_unsizable(reason)` (ADR 0003's names);
 - its allocation outcomes per leg: `filled(quantity, price, commission share, crossed |
-  market)` or `expired(reason)`, including "after end of period" (ADR 0004).
+  market)` or `expired(reason)`. An expiry "after end of period" (ADR 0004) is recorded
+  in the final step, after the last decision, so it never reaches a feedback; the
+  allocations table holds it (ADR 0006).
 
 A further event kind is reserved: an intent reduced or closed without a record from the
 strategy, with its source (Risk manager or Engine) and a reason. A strategy must accept
@@ -313,9 +333,9 @@ not assume full execution: the intent book shows filled quantities against the t
 ### Check against an event-driven backend
 
 The NautilusTrader adapter wraps the pipeline (ADR 0003). It maps `on_bar(t)` to
-`refit` (on refit sessions) and `decide`, buffers `on_order_filled` and expiry events
-into the next decision's feedback (ADR 0001), and keeps the intent book outside the
-backend. Nothing in the interface needs batch access to future bars.
+`refit` (on refit sessions) and `decide`, and buffers `on_order_filled` and expiry
+events until step 1, where they reach Order management, which builds the next decision's
+feedback and the intent book outside the backend (ADR 0001, ADR 0008). Nothing in the interface needs batch access to future bars.
 
 ## Consequences
 
@@ -329,7 +349,8 @@ backend. Nothing in the interface needs batch access to future bars.
 - Stops act at the close only; intrabar stops are out of the model.
 - Constraints: the run result stores the audit trail per decision and later the trace
   records (#10, #41); Stage 1 ships the interface, a no-op trace sink and the intent
-  book (#17); the backend adapter buffers fills and expiries into feedback (#16, #15).
+  book (#17); the backend adapter buffers fills and expiries until step 1 and Order management builds
+  the feedback from them (#16, #15, #60).
 - Rules out: event handlers on strategies, strategies reading the portfolio view or net
   positions, atomic multi-leg execution, framework retries of expired allocations,
   intrabar stops, and defaults in strategy parameters.

@@ -62,7 +62,7 @@ class InMemoryPortfolioAccounting:
         self._ledger_positions: list[LedgerPositionRow] = []
         self._cost_lines: list[CostLineRow] = []
 
-    def book_fill(self, fill: Fill) -> None:
+    def book_fill(self, fill: Fill) -> Decimal:
         _check_scale(fill.fill_price, PRICE_QUANTUM, "fill price")
         if self._closed is not None and fill.session <= self._closed:
             raise PortfolioAccountingError(
@@ -88,9 +88,12 @@ class InMemoryPortfolioAccounting:
             raise PortfolioAccountingError(
                 f"fill {fill.fill_id}: {unknown} are no commission lines"
             )
+        commission = Decimal("0.00")
         for kind in _COMMISSION_KINDS:
             if kind in lines:
                 self._book_cost(fill.session, fill.instrument, kind, fill.fill_id, lines[kind])
+                commission += lines[kind]
+        return commission
 
     def mark_to_market(self, session: Session, marks: Mapping[Instrument, MarkPrice]) -> None:
         if self._open is not None:

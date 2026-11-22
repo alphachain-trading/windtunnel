@@ -30,6 +30,9 @@ Amended: 2026-11-21 ([#78](https://github.com/alphachain-trading/windtunnel/issu
 Amended: 2026-11-21 ([#59](https://github.com/alphachain-trading/windtunnel/issues/59)): audit-row rules;
 adding `audit_records`, `audit_legs` and `allocations` bumps `result_schema_version` to 3.
 
+Amended: 2026-11-22 ([#60](https://github.com/alphachain-trading/windtunnel/issues/60)): per-intent PnL uses the intent
+book's arithmetic.
+
 ## Context
 
 [#10](https://github.com/alphachain-trading/windtunnel/issues/10) asks what a run result
@@ -319,7 +322,8 @@ bump.
 Analysis on the *stored* run result, which computes and stores the `per_intent_pnl` kind;
 runs from disk and fresh runs thus take one path, and runs can be analysed offline. Per
 intent and leg it reports filled quantity, average entry price, realized PnL and
-commission (`Decimal`) from the audit trail, allocations and fills; borrow and dividends
+commission (`Decimal`) from the audit trail, allocations and fills, with the arithmetic of
+the intent book (ADR 0005, Intent book); borrow and dividends
 are not attributed to intents.
 
 **Stage 1 metric.** Total net PnL (`Decimal`) = cash of the last session +

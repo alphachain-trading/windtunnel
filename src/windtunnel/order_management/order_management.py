@@ -10,19 +10,19 @@ from windtunnel.kernel import (
     AllocationRow,
     AuditLegRow,
     AuditRecordRow,
-    CostLineRow,
     ExpiryReason,
     FateKind,
     Fill,
     FillRow,
     Instrument,
+    MarkPrice,
     Order,
     OrderRow,
     PriceField,
     Session,
 )
 from windtunnel.order_management.allocation import Allocation
-from windtunnel.strategy_interface import IntentKey, IntentStatus
+from windtunnel.strategy_interface import Feedback, IntentBook, IntentKey, IntentStatus
 
 
 class OrderManagement(Protocol):
@@ -53,6 +53,27 @@ class OrderManagement(Protocol):
         """
         ...
 
+    def intent_book(
+        self,
+        strategy_id: str,
+        previous: Session | None,
+        marks: Mapping[Instrument, MarkPrice],
+    ) -> IntentBook:
+        """The strategy's intent book at decision time (ADR 0005, Intent book).
+
+        Holds its active intents and those that are final and had a record in the
+        `previous` decision (D4 on #60). Legs are valued at `marks`, the marks of step 2
+        (D2 on #60); a leg with nonzero filled quantity without a mark fails the run
+        (D13 on #60). Arithmetic as in `average_cost` (D5, D9, D10 on #60).
+        """
+        ...
+
+    def feedback(self, strategy_id: str, previous: Session | None) -> Feedback:
+        """The strategy's feedback: per record of the `previous` decision, in emission
+        order, its fate and its allocations' outcomes in order-ID order (ADR 0005,
+        Feedback); empty if `previous` is None."""
+        ...
+
     def place_order(
         self, decision_session: Session, instrument: Instrument, allocations: Sequence[Allocation]
     ) -> Order:
@@ -74,6 +95,15 @@ class OrderManagement(Protocol):
         """Engine, step 1: record a fill by order ID and assign its fill ID.
 
         The Engine passes the returned fill to Portfolio accounting.
+        """
+        ...
+
+    def record_commission(self, fill_id: int, commission: Decimal) -> None:
+        """Engine, right after Portfolio accounting booked the fill: attribute the fill's
+        commission, which Portfolio accounting computed, to its allocations (D1 on #60).
+
+        Until #61 an order has one market allocation, whose share is the whole
+        commission. An unknown fill or a second report for one fill fails the run.
         """
         ...
 
@@ -107,12 +137,12 @@ class OrderManagement(Protocol):
         """The `audit_legs` rows, in recording order."""
         ...
 
-    def allocations_table(self, cost_lines: Sequence[CostLineRow]) -> tuple[AllocationRow, ...]:
+    def allocations_table(self) -> tuple[AllocationRow, ...]:
         """The `allocations` result table, every allocation settled.
 
-        `commission_share` of a filled market allocation is the sum of the commission
-        lines in `cost_lines` with its order's fill ID (until #61 an order has one market
-        allocation); 0.00 when expired (decision 3 on #59, constraint from #57).
+        `commission_share` of a filled market allocation is its attributed share of the
+        fill's commission; 0.00 when expired. A fill without attributed commission fails
+        the run (D1 on #60).
         """
         ...
 

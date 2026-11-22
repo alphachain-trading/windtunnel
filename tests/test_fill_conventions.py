@@ -349,11 +349,15 @@ def test_an_order_whose_fill_slot_lies_after_the_period_end_expires(
 
 
 def test_a_held_position_without_any_close_fails_the_run(data_root: Path) -> None:
-    # CCC has opens but never a close; OneShare sizes it without a price.
+    # CCC has opens but never a close; OneShare sizes it without a price. The intent
+    # book of the decision at S2 needs a mark for the held leg and fails first, before
+    # Portfolio accounting closes the ledger rows of S2 (D13 on #60).
     paths: Paths = {"AAA": CONSTANT["AAA"], "CCC": [("5", None)] * 5}
     schedule = ({"session": S1, "intents": (open_intent("c", "CCC", 1.0),)},)
     one_share = ComponentConfig("tests.components.one_share:OneShare", {})
-    with pytest.raises(RuntimeError, match=f"position in CCC at {S2} has no close"):
+    with pytest.raises(
+        RuntimeError, match=r"intent \('scripted', 'c'\) holds 1 CCC without a mark"
+    ):
         run_paths(
             data_root,
             paths,
