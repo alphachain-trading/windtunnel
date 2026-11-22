@@ -21,6 +21,7 @@ parameter sweeps and optimisation.
 - `tests/`: pytest tests
 - `demos/`: runnable example scripts and templates; public windtunnel API only (import-linter), each run by `tests/test_demos.py`
 - `docs/architecture.md`: generated from the import-linter contracts in `pyproject.toml`; never edit by hand
+- `CODING_STANDARDS.md`: judgement rules; read before planning an issue
 - `GLOSSARY.md`: domain terms; `docs/adr/`: architecture decision records (template and rules in `docs/adr/README.md`)
 
 ## Glossary
@@ -48,7 +49,7 @@ parameter sweeps and optimisation.
 
 ## Claude-specific rules
 - Before working on an issue: read `gh issue view <n> --comments`. GitHub state wins over docs.
-- Findings outside the task: `gh issue create` with label `needs-triage`, the origin in the issue body ("Found while working on #n") and a priority suggestion (`p1`–`p3`, milestone if applicable); do not fix them.
+- Findings outside the task: search open issues first (`gh issue list --search`), then `gh issue create` with label `needs-triage`, the origin in the issue body ("Found while working on #n") and a priority suggestion (`p1`–`p3`, milestone if applicable); do not fix them.
 - Record such decisions made with me immediately via `gh issue comment` (see CONTRIBUTING.md).
 - When creating an issue that belongs to a map, set its parent relation to that map at creation (native GitHub sub-issue).
 - After every GitHub write, read back and verify the result. Never report a blocked or failed command as done.
