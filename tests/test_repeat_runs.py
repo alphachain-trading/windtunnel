@@ -119,7 +119,8 @@ def test_a_repeat_run_with_a_different_result_goes_to_the_mismatch_directory(
     message = str(caught.value)
     assert message == (
         f"the results under run ID {first.run_id} are non-deterministic; neither result can "
-        f"be trusted. Differing tables: fills, ledger_cash, ledger_positions, orders; stored "
+        f"be trusted. Differing tables: allocations, audit_legs, fills, ledger_cash, "
+        f"ledger_positions, orders; stored "
         f"run result: {first.run_dir}; new result: {mismatch_dir}; run log: {repeat_log}"
     )
     assert message in repeat_log.read_text(encoding="utf-8")
@@ -138,7 +139,15 @@ def test_a_repeat_run_with_a_different_result_goes_to_the_mismatch_directory(
         for name, digest in new["table_digests"].items()
         if stored["table_digests"][name] != digest
     )
-    assert differing == ["fills", "ledger_cash", "ledger_positions", "orders"]
+    # The flipped weight shows in the leg and its allocation; the record row is equal.
+    assert differing == [
+        "allocations",
+        "audit_legs",
+        "fills",
+        "ledger_cash",
+        "ledger_positions",
+        "orders",
+    ]
     run_metadata = json.loads((mismatch_dir / "run_metadata.json").read_bytes())
     assert run_metadata["started_at"] == repeat_started_at
 

@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Protocol
 
 from windtunnel.kernel import (
+    AllocationRow,
+    AuditLegRow,
+    AuditRecordRow,
+    CostLineRow,
     ExpiryReason,
+    FateKind,
     Fill,
     FillRow,
     Instrument,
@@ -17,13 +22,36 @@ from windtunnel.kernel import (
     Session,
 )
 from windtunnel.order_management.allocation import Allocation
+from windtunnel.strategy_interface import IntentKey, IntentStatus
 
 
 class OrderManagement(Protocol):
-    """The blotter and the mapping order → allocation → intent.
+    """The blotter, the audit trail and the mapping order → allocation → intent.
 
     Order and fill IDs come from counters here, in creation order (decision 1 on #53).
+    Each intent's filled quantities and status are derived here from allocation outcomes
+    (decision 2 on #59).
     """
+
+    def record_audit(self, records: Sequence[AuditRecordRow], legs: Sequence[AuditLegRow]) -> None:
+        """The pipeline: record a decision's strategy records and their legs.
+
+        Called before the decision's orders are placed; an intent's first record is its
+        `open`, and its records come in session order.
+        """
+        ...
+
+    def filled_quantities(self, key: IntentKey) -> Mapping[Instrument, int]:
+        """The intent's signed filled quantity per leg, nonzero legs only (read-only)."""
+        ...
+
+    def intent_status(self, key: IntentKey) -> IntentStatus | None:
+        """The intent's status (ADR 0005, Status), None if it was never opened.
+
+        Only defined when every allocation of the intent is settled, which ADR 0001
+        guarantees at decision time; otherwise it raises.
+        """
+        ...
 
     def place_order(
         self, decision_session: Session, instrument: Instrument, allocations: Sequence[Allocation]
@@ -60,6 +88,31 @@ class OrderManagement(Protocol):
 
         `fill_session` and `price_field` are its fill slot; `fill_session` is None if the
         slot lies after the period end. An expiry reaches only Order management.
+        """
+        ...
+
+    def fate_counts(self, session: Session) -> Mapping[FateKind, int]:
+        """The number of records per fate decided on `session`, every fate listed.
+
+        For the Engine's session summary (decision 1 on #83, D7 on #59): counts only,
+        no intent keys, so the Engine still knows no intents.
+        """
+        ...
+
+    def audit_records_table(self) -> tuple[AuditRecordRow, ...]:
+        """The `audit_records` rows, in recording order."""
+        ...
+
+    def audit_legs_table(self) -> tuple[AuditLegRow, ...]:
+        """The `audit_legs` rows, in recording order."""
+        ...
+
+    def allocations_table(self, cost_lines: Sequence[CostLineRow]) -> tuple[AllocationRow, ...]:
+        """The `allocations` result table, every allocation settled.
+
+        `commission_share` of a filled market allocation is the sum of the commission
+        lines in `cost_lines` with its order's fill ID (until #61 an order has one market
+        allocation); 0.00 when expired (decision 3 on #59, constraint from #57).
         """
         ...
 

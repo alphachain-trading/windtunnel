@@ -2,20 +2,22 @@
 
 Per table: rows sorted by the table's key, which must be unique; each row a JSON array of
 its columns in result schema order; decimals as fixed-scale strings, integers as decimal
-strings, dates as ISO strings, strings as JSON strings, booleans as `true`/`false`, nulls
-as `null` sorting first; one canonical JSON line per row, ended by `\n`, UTF-8; digest
+strings, floats as strings in their shortest round-trip form (NaN and infinity refused),
+dates as ISO strings, strings as JSON strings, booleans as `true`/`false`, nulls as
+`null` sorting first; one canonical JSON line per row, ended by `\n`, UTF-8; digest
 SHA-256. Overall: SHA-256 of the canonical JSON
 `{"result_schema_version": <n>, "tables": [[<name>, <digest>], ...]}`, sorted by name.
 
 The encoding works on the Arrow tables that are written, so a decimal arrives at its
-column's exact scale. A column type without an encoding here (e.g. float, specified in
-ADR 0006 but without a column yet) fails with `PersistenceError`.
+column's exact scale. A column type without an encoding here fails with
+`PersistenceError`.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date
@@ -44,10 +46,22 @@ def _decimal_encoder(scale: int) -> _Encoder:
     return encode
 
 
+def _float_encoder(name: str) -> _Encoder:
+    def encode(value: float) -> str:
+        if not math.isfinite(value):
+            raise PersistenceError(f"{name}: {value!r} has no canonical encoding")
+        # repr is the shortest string that round-trips to the same float.
+        return repr(float(value))
+
+    return encode
+
+
 def _encoder(name: str, field: pa.Field[Any]) -> _Encoder:
     kind = field.type
     if isinstance(kind, pa.Decimal128Type):
         return _decimal_encoder(kind.scale)
+    if pa.types.is_float64(kind):
+        return _float_encoder(f"{name}.{field.name}")
     if pa.types.is_int64(kind):
         return lambda value: str(int(value))
     if pa.types.is_date32(kind):

@@ -10,7 +10,13 @@ from collections.abc import Mapping
 
 from windtunnel.decision_pipeline import Target
 from windtunnel.kernel import ParamValue, PortfolioView
-from windtunnel.strategy_interface import DataView, Intent, IntentKey, RejectedUnsizable
+from windtunnel.strategy_interface import (
+    DataView,
+    IntentKey,
+    OpenIntent,
+    RejectedUnsizable,
+    UpdateIntent,
+)
 
 
 class OneShare:
@@ -27,7 +33,7 @@ class OneShare:
 
     def size(
         self,
-        intents: Mapping[IntentKey, Intent],
+        intents: Mapping[IntentKey, OpenIntent | UpdateIntent],
         data_view: DataView,
         portfolio_view: PortfolioView,
     ) -> Mapping[IntentKey, Target | RejectedUnsizable]:

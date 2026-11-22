@@ -229,11 +229,12 @@ _Avoid_: insight, alpha
 
 **Intent**:
 The target state of a bundle of legs a strategy wants, handed to Portfolio
-construction: legs with signed relative weights and a strength, emitted with a
-lifecycle of `open`, `update` (restates the full target) or `close` (no legs). Keyed
-for its whole life by (strategy ID, intent ID), with an optional strategy reference
-that the framework records but does not interpret. Status: active, vetoed, rejected,
-expired or closed. Industry synonym: combo.
+construction. The strategy emits it as records of three types, one per lifecycle:
+`open` (legs with signed relative weights, a strength and an optional strategy reference
+that the framework records but does not interpret), `update` (restates the full target:
+legs and strength) and `close` (the intent ID only). Keyed for its whole life by
+(strategy ID, intent ID). Status: active, vetoed, rejected, expired or closed. Industry
+synonym: combo.
 _Avoid_: signal, insight, action, proposal, order
 
 **Leg**:
@@ -246,8 +247,8 @@ Portfolio construction. Direction lives in the leg weights, never in the strengt
 _Avoid_: conviction, confidence, magnitude
 
 **Lifecycle**:
-The kind of a strategy's record about an intent: `open` starts the intent, `update`
-restates its full target, `close` ends it.
+The kind of a strategy's record about an intent, given by the record's type: `open`
+starts the intent, `update` restates its full target, `close` ends it.
 _Avoid_: action, operation, record type
 
 **Intent book**:

@@ -8,7 +8,14 @@ from decimal import ROUND_DOWN, Decimal, InvalidOperation
 
 from windtunnel.decision_pipeline import Target
 from windtunnel.kernel import Instrument, ParamValue, PortfolioView, price_from_float
-from windtunnel.strategy_interface import BarField, DataView, Intent, IntentKey, RejectedUnsizable
+from windtunnel.strategy_interface import (
+    BarField,
+    DataView,
+    IntentKey,
+    OpenIntent,
+    RejectedUnsizable,
+    UpdateIntent,
+)
 
 
 class EqualSize:
@@ -17,7 +24,8 @@ class EqualSize:
     Leg quantity = N * w_i / sum(|w|) / close of the leg at decision time, rounded toward
     zero to whole shares, in `Decimal` (closes through the kernel's float -> price
     function, weights as the exact Decimal of their float). Ignores strength. A leg
-    without that close makes the intent unsizable.
+    without that close, or a leg with a nonzero weight that rounds to zero shares, makes
+    the intent unsizable (ADR 0003, Stage 1).
     """
 
     @classmethod
@@ -45,13 +53,15 @@ class EqualSize:
 
     def size(
         self,
-        intents: Mapping[IntentKey, Intent],
+        intents: Mapping[IntentKey, OpenIntent | UpdateIntent],
         data_view: DataView,
         portfolio_view: PortfolioView,
     ) -> Mapping[IntentKey, Target | RejectedUnsizable]:
         return {key: self._size_one(intent, data_view) for key, intent in intents.items()}
 
-    def _size_one(self, intent: Intent, data_view: DataView) -> Target | RejectedUnsizable:
+    def _size_one(
+        self, intent: OpenIntent | UpdateIntent, data_view: DataView
+    ) -> Target | RejectedUnsizable:
         instruments = [leg.instrument for leg in intent.legs]
         closes = data_view.bars(BarField.CLOSE, instruments, lookback=1)
         if closes.shape[0] == 0:
@@ -73,4 +83,7 @@ class EqualSize:
             )
             for leg in intent.legs
         }
+        for leg in intent.legs:
+            if leg.weight != 0 and quantities[leg.instrument] == 0:
+                return RejectedUnsizable(f"{leg.instrument} rounds to zero shares")
         return Target(quantities)

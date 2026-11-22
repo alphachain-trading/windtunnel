@@ -37,6 +37,7 @@ from windtunnel.backends.native import NativeBackend
 from windtunnel.kernel import (
     ComponentConfig,
     ExpiryReason,
+    FateKind,
     FillConvention,
     FillRow,
     Instrument,
@@ -275,16 +276,21 @@ def test_a_missing_close_is_marked_with_the_last_available_close_and_flagged_sta
 @pytest.mark.parametrize("missing", ["null-field", "gap"])
 def test_the_data_view_shows_a_missing_close_as_nan(data_root: Path, missing: str) -> None:
     # EqualSize reads the close at decision time from the data view; a NaN there makes
-    # the intent unsizable, which fails the run until rejections exist (#59).
+    # the AAA intent unsizable: rejected, so only the BBB intent trades (#59).
     paths: Paths = {i: [(o, c) for o, c in path] for i, path in MOVING.items()}
     paths["AAA"] = [
         paths["AAA"][0],
         ("9.80", None) if missing == "null-field" else None,
         *paths["AAA"][2:],
     ]
-    with pytest.raises(RuntimeError, match=f"no close for {AAA} at decision time"):
-        run_paths(data_root, paths, LONG_AND_SHORT, fill_convention=ONE_OPEN)
-    assert visible_entries(data_root / "runs") == []
+    _, tables = run_paths(data_root, paths, LONG_AND_SHORT, fill_convention=ONE_OPEN)
+    assert tables.orders == (
+        OrderRow(1, S1, BBB, -50, S2, PriceField.OPEN, OrderStatus.FILLED, None),
+    )
+    assert [(r.intent_id, r.fate, r.reason) for r in tables.audit_records] == [
+        ("long", FateKind.REJECTED_UNSIZABLE, f"no close for {AAA} at decision time"),
+        ("short", FateKind.PASSED, None),
+    ]
 
 
 def test_an_order_without_a_price_at_its_fill_slot_expires(data_root: Path) -> None:

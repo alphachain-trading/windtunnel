@@ -342,7 +342,7 @@ PAIR: tuple[Any, ...] = ({"session": S1, "intents": (two_leg_intent("pair"),)},)
         ("wrong_keys", "Portfolio construction returned keys"),
         ("missing_leg", "does not cover exactly its legs"),
         ("extra_leg", "does not cover exactly its legs"),
-        ("rejected_unsizable", "rejected as unsizable"),
+        ("zero_target", "whose weights are nonzero; Portfolio construction must reject"),
     ],
 )
 def test_a_misbehaving_portfolio_construction_fails_the_run(
@@ -366,8 +366,6 @@ def test_a_misbehaving_portfolio_construction_fails_the_run(
     ("fault", "message"),
     [
         ("wrong_keys", "Risk manager returned fates"),
-        ("scaled", "Scaled.*scaling and veto are #59"),
-        ("vetoed", "Vetoed.*scaling and veto are #59"),
     ],
 )
 def test_a_misbehaving_risk_manager_fails_the_run(

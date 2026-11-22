@@ -1,24 +1,24 @@
 """Misbehaving Portfolio construction and Risk manager (ADR 0007, Test components).
 
 Each breaks one contract of the decision pipeline, chosen by its `fault` parameter, so
-tests can drive the pipeline's guards through Run (#53). Stage 1 subset: `open`
-records only.
+tests can drive the pipeline's guards through Run (#53, #59).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Final
+from typing import Final, cast
 
 from windtunnel.decision_pipeline import ProposedOrder, Target
 from windtunnel.kernel import Instrument, ParamValue, PortfolioView
 from windtunnel.strategy_interface import (
     DataView,
-    Intent,
     IntentKey,
+    OpenIntent,
     Passed,
     RejectedUnsizable,
     Scaled,
+    UpdateIntent,
     Vetoed,
 )
 
@@ -32,7 +32,7 @@ def _fault(params: Mapping[str, ParamValue], faults: frozenset[str], component: 
     return fault
 
 
-def _one_share_per_leg(intent: Intent) -> dict[Instrument, int]:
+def _one_share_per_leg(intent: OpenIntent | UpdateIntent) -> dict[Instrument, int]:
     return {leg.instrument: 1 if leg.weight > 0 else -1 for leg in intent.legs}
 
 
@@ -44,10 +44,13 @@ class MisbehavingPortfolioConstruction:
     - `wrong_keys`: returns its results under the intent ID suffixed with `-wrong`;
     - `missing_leg`: leaves the first leg out of each target;
     - `extra_leg`: adds the instrument `ZZZ` to each target;
-    - `rejected_unsizable`: rejects every intent as unsizable.
+    - `rejected_unsizable`: rejects every intent as unsizable;
+    - `zero_target`: sizes the first leg to zero shares although its weight is nonzero.
     """
 
-    FAULTS: Final = frozenset({"wrong_keys", "missing_leg", "extra_leg", "rejected_unsizable"})
+    FAULTS: Final = frozenset(
+        {"wrong_keys", "missing_leg", "extra_leg", "rejected_unsizable", "zero_target"}
+    )
 
     @classmethod
     def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
@@ -58,7 +61,7 @@ class MisbehavingPortfolioConstruction:
 
     def size(
         self,
-        intents: Mapping[IntentKey, Intent],
+        intents: Mapping[IntentKey, OpenIntent | UpdateIntent],
         data_view: DataView,
         portfolio_view: PortfolioView,
     ) -> Mapping[IntentKey, Target | RejectedUnsizable]:
@@ -72,6 +75,8 @@ class MisbehavingPortfolioConstruction:
                 del quantities[intent.legs[0].instrument]
             elif self._fault == "extra_leg":
                 quantities[Instrument("ZZZ")] = 1
+            elif self._fault == "zero_target":
+                quantities[intent.legs[0].instrument] = 0
             elif self._fault == "rejected_unsizable":
                 results[key] = RejectedUnsizable("scripted rejection")
                 continue
@@ -85,11 +90,10 @@ class MisbehavingRiskManager:
     Parameter `fault`, required:
 
     - `wrong_keys`: returns `Passed` under the intent ID suffixed with `-wrong`;
-    - `scaled`: scales every intent by 0.5;
-    - `vetoed`: vetoes every intent.
+    - `enlarge_target`: doubles each target it is given in place, then passes.
     """
 
-    FAULTS: Final = frozenset({"wrong_keys", "scaled", "vetoed"})
+    FAULTS: Final = frozenset({"wrong_keys", "enlarge_target"})
 
     @classmethod
     def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
@@ -109,8 +113,11 @@ class MisbehavingRiskManager:
             key = (proposed.strategy_id, proposed.intent.intent_id)
             if self._fault == "wrong_keys":
                 fates[(key[0], f"{key[1]}-wrong")] = Passed()
-            elif self._fault == "scaled":
-                fates[key] = Scaled(0.5, "scripted scale")
-            else:
-                fates[key] = Vetoed("scripted veto")
+                continue
+            if proposed.target is not None:
+                target = cast(dict[Instrument, int], proposed.target.quantities)
+                for instrument in list(target):
+                    target[instrument] *= 2
+            if proposed.needs_decision:
+                fates[key] = Passed()
         return fates

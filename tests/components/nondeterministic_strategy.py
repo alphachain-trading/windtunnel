@@ -16,7 +16,7 @@ from windtunnel.strategy_interface import (
     DecisionContext,
     Intent,
     Leg,
-    Lifecycle,
+    OpenIntent,
     PriceBasis,
     RefitContext,
 )
@@ -53,4 +53,4 @@ class NondeterministicStrategy:
         if self._opened:
             return ()
         self._opened = True
-        return (Intent("flip", Lifecycle.OPEN, (Leg(Instrument("AAA"), self._weight),), 1.0, None),)
+        return (OpenIntent("flip", (Leg(Instrument("AAA"), self._weight),), 1.0, None),)
