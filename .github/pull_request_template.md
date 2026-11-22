@@ -1,15 +1,33 @@
-<!-- What and why. -->
+## What and why
 
-<!--
-Wayfinder PRs only (CONTRIBUTING.md, "Wayfinder tickets"); delete the sections
-below otherwise. The three follow-up headings are binding: /post-merge <PR> reads
-them after the merge and posts or applies their texts verbatim. Example blocks
-inside HTML comments are ignored.
--->
-
-## Decision summary
+## Decision to make
+<!-- What the owner must approve. For ADR/glossary changes: exact old and new wording. -->
 
 ## Glossary and ADR changes
+<!-- One line per changed entry or section; "none" if none. -->
+
+## Deviations
+<!-- From the issue, its recorded decisions and the approved plan; "none" if none. -->
+
+## Evidence
+<!-- Tests that pin the new behaviour; mutation probes with the observed failures;
+     fingerprint of demos/first_run before and after. -->
+
+## Merge danger
+<!-- Door: one-way (hard to reverse: schema, stored data, public interface) or two-way.
+     Blast radius: one word, then optional detail. -->
+
+## Follow-ups
+<!-- Issues created, by number; "none" if none. -->
+
+Fixes #
+
+<!--
+Wayfinder PRs only (CONTRIBUTING.md, "Wayfinder tickets"): put the ticket's full decision
+summary under "What and why" and add the three sections below; delete them otherwise.
+The three headings are binding: /post-merge <PR> reads them after the merge and posts or
+applies their texts verbatim. Example blocks inside HTML comments are ignored.
+-->
 
 ## Comments to post after merge
 
@@ -46,5 +64,3 @@ Append text to the one bullet of a section that contains <keyword>:
 
 > Text to append.
 -->
-
-Fixes #
