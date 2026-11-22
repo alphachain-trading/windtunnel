@@ -53,15 +53,18 @@ class OrderManagement(Protocol):
         """
         ...
 
-    def intent_book(self, strategy_id: str, marks: Mapping[Instrument, MarkPrice]) -> IntentBook:
+    def intent_book(
+        self,
+        strategy_id: str,
+        previous: Session | None,
+        marks: Mapping[Instrument, MarkPrice],
+    ) -> IntentBook:
         """The strategy's intent book at decision time (ADR 0005, Intent book).
 
-        Called once per decision. Holds its active intents and those that became final
-        since the last call (D4 on #60), which then leave the index of intents not yet
-        final, so the cost does not grow with the run (D18 on #60). Legs are valued at
-        `marks`, the marks of step 2 (D2 on #60); a leg with nonzero filled quantity
-        without a mark fails the run (D13 on #60). Arithmetic as in `average_cost` (D5,
-        D9, D10 on #60).
+        Holds its active intents and those that are final and had a record in the
+        `previous` decision (D4 on #60). Legs are valued at `marks`, the marks of step 2
+        (D2 on #60); a leg with nonzero filled quantity without a mark fails the run
+        (D13 on #60). Arithmetic as in `average_cost` (D5, D9, D10 on #60).
         """
         ...
 
