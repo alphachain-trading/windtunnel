@@ -47,6 +47,11 @@ pure module `windtunnel.intent_pnl` for the intent book's arithmetic, imported b
 management and Analysis, so Analysis does not import Order management; Persistence stores
 run results and artifacts, Analysis computes artifacts and owns their current versions.
 
+Amended: 2026-11-22 ([#90](https://github.com/alphachain-trading/windtunnel/issues/90),
+[ADR 0004](0004-run-config-and-provenance.md)): the kind packages of
+`windtunnel.components` are public API; each exports its built-in components, and run
+configs name them as `windtunnel.components.<kind>:<Class>`, not by their modules.
+
 ## Context
 
 [#4](https://github.com/alphachain-trading/windtunnel/issues/4) decided windtunnel's
@@ -102,7 +107,7 @@ domain term.
 | Persistence | `windtunnel.persistence` | Own module: writes and reads run results and artifacts, with their layout and atomic writes. | Run result and artifacts (ADR 0006). |
 | Analysis | `windtunnel.analysis` | Reads stored run results only; computes artifacts, owns the current version of each kind and applies the stale rule; Persistence stores them. | Stored run results in; artifacts out (ADR 0006). |
 | Experiments | `windtunnel.experiments` | On top of the Run layer; never calls the Engine. | Run configs out; run results back. |
-| Components | `windtunnel.components`, e.g. `windtunnel.components.strategy.statarb` | Implementations of every component kind: strategies, Portfolio construction, Risk manager, commission, borrow, slippage. The Run layer loads them by import path (ADR 0004). | Their component kind's interface. |
+| Components | `windtunnel.components`, e.g. `windtunnel.components.strategy` | Implementations of every component kind: strategies, Portfolio construction, Risk manager, commission, borrow, slippage. The Run layer loads them by their public path (ADR 0004). | Their component kind's interface. |
 
 Below these top-level packages, the framework fixes only the module structure that the
 import-linter contracts need ([#49](https://github.com/alphachain-trading/windtunnel/issues/49)); the
