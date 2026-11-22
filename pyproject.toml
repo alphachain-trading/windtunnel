@@ -49,6 +49,7 @@ name = "kernel imports only its allowed packages"
 type = "forbidden"
 source_modules = ["windtunnel.kernel"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.snapshot",
     "windtunnel.importers",
     "windtunnel.strategy_interface",
@@ -72,6 +73,7 @@ name = "snapshot imports only its allowed packages"
 type = "forbidden"
 source_modules = ["windtunnel.snapshot"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.importers",
     "windtunnel.strategy_interface",
     "windtunnel.decision_pipeline",
@@ -94,6 +96,7 @@ name = "importers imports only its allowed packages"
 type = "forbidden"
 source_modules = ["windtunnel.importers"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.strategy_interface",
     "windtunnel.decision_pipeline",
     "windtunnel.order_management",
@@ -115,6 +118,7 @@ name = "strategy_interface imports only its allowed packages"
 type = "forbidden"
 source_modules = ["windtunnel.strategy_interface"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.snapshot",
     "windtunnel.importers",
     "windtunnel.decision_pipeline",
@@ -137,6 +141,7 @@ name = "decision_pipeline imports only its allowed packages"
 type = "forbidden"
 source_modules = ["windtunnel.decision_pipeline"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.snapshot",
     "windtunnel.importers",
     "windtunnel.engine",
@@ -178,6 +183,7 @@ name = "engine imports only its allowed packages"
 type = "forbidden"
 source_modules = ["windtunnel.engine"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.importers",
     "windtunnel.decision_pipeline",
     "windtunnel.backends",
@@ -196,6 +202,7 @@ name = "backends imports only its allowed packages"
 type = "forbidden"
 source_modules = ["windtunnel.backends"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.importers",
     "windtunnel.decision_pipeline",
     "windtunnel.run",
@@ -212,6 +219,7 @@ name = "portfolio_accounting imports only its allowed packages"
 type = "forbidden"
 source_modules = ["windtunnel.portfolio_accounting"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.snapshot",
     "windtunnel.importers",
     "windtunnel.strategy_interface",
@@ -233,6 +241,7 @@ name = "cost_model imports only its allowed packages"
 type = "forbidden"
 source_modules = ["windtunnel.cost_model"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.snapshot",
     "windtunnel.importers",
     "windtunnel.strategy_interface",
@@ -241,6 +250,29 @@ forbidden_modules = [
     "windtunnel.engine",
     "windtunnel.backends",
     "windtunnel.portfolio_accounting",
+    "windtunnel.run",
+    "windtunnel.persistence",
+    "windtunnel.analysis",
+    "windtunnel.experiments",
+    "windtunnel.components",
+]
+allow_indirect_imports = true
+
+# ADR 0008 dependency table, row intent_pnl.
+[[tool.importlinter.contracts]]
+name = "intent_pnl imports only its allowed packages"
+type = "forbidden"
+source_modules = ["windtunnel.intent_pnl"]
+forbidden_modules = [
+    "windtunnel.snapshot",
+    "windtunnel.importers",
+    "windtunnel.strategy_interface",
+    "windtunnel.decision_pipeline",
+    "windtunnel.order_management",
+    "windtunnel.engine",
+    "windtunnel.backends",
+    "windtunnel.portfolio_accounting",
+    "windtunnel.cost_model",
     "windtunnel.run",
     "windtunnel.persistence",
     "windtunnel.analysis",
@@ -267,6 +299,7 @@ name = "persistence imports only its allowed packages"
 type = "forbidden"
 source_modules = ["windtunnel.persistence"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.snapshot",
     "windtunnel.importers",
     "windtunnel.strategy_interface",
@@ -310,6 +343,7 @@ name = "experiments imports only its allowed packages"
 type = "forbidden"
 source_modules = ["windtunnel.experiments"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.snapshot",
     "windtunnel.importers",
     "windtunnel.strategy_interface",
@@ -329,6 +363,7 @@ name = "components.strategy imports only its interface packages and the kernel"
 type = "forbidden"
 source_modules = ["windtunnel.components.strategy"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.snapshot",
     "windtunnel.importers",
     "windtunnel.decision_pipeline",
@@ -355,6 +390,7 @@ name = "components.portfolio_construction imports only its interface packages an
 type = "forbidden"
 source_modules = ["windtunnel.components.portfolio_construction"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.snapshot",
     "windtunnel.importers",
     "windtunnel.order_management",
@@ -380,6 +416,7 @@ name = "components.risk_manager imports only its interface packages and the kern
 type = "forbidden"
 source_modules = ["windtunnel.components.risk_manager"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.snapshot",
     "windtunnel.importers",
     "windtunnel.order_management",
@@ -405,6 +442,7 @@ name = "components.commission imports only its interface packages and the kernel
 type = "forbidden"
 source_modules = ["windtunnel.components.commission"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.snapshot",
     "windtunnel.importers",
     "windtunnel.strategy_interface",
@@ -431,6 +469,7 @@ name = "components.borrow imports only its interface packages and the kernel"
 type = "forbidden"
 source_modules = ["windtunnel.components.borrow"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.snapshot",
     "windtunnel.importers",
     "windtunnel.strategy_interface",
@@ -457,6 +496,7 @@ name = "components.slippage imports only its interface packages and the kernel"
 type = "forbidden"
 source_modules = ["windtunnel.components.slippage"]
 forbidden_modules = [
+    "windtunnel.intent_pnl",
     "windtunnel.snapshot",
     "windtunnel.importers",
     "windtunnel.strategy_interface",
@@ -491,6 +531,7 @@ source_modules = [
     "windtunnel.backends",
     "windtunnel.portfolio_accounting",
     "windtunnel.cost_model",
+    "windtunnel.intent_pnl",
     "windtunnel.run",
     "windtunnel.persistence",
     "windtunnel.analysis",
@@ -514,6 +555,7 @@ source_modules = [
     "windtunnel.backends",
     "windtunnel.portfolio_accounting",
     "windtunnel.cost_model",
+    "windtunnel.intent_pnl",
     "windtunnel.run",
     "windtunnel.persistence",
     "windtunnel.analysis",
@@ -539,6 +581,7 @@ source_modules = [
     "windtunnel.backends",
     "windtunnel.portfolio_accounting",
     "windtunnel.cost_model",
+    "windtunnel.intent_pnl",
     "windtunnel.run",
     "windtunnel.persistence",
     "windtunnel.analysis",

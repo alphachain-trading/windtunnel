@@ -42,6 +42,11 @@ Engine triggers the settlement of internal crosses and supplies the reference pr
 Run layer wires no reference-price function into Order management; Portfolio accounting
 returns each fill's commission lines.
 
+Amended: 2026-11-22 ([#65](https://github.com/alphachain-trading/windtunnel/issues/65)): new
+pure module `windtunnel.intent_pnl` for the intent book's arithmetic, imported by Order
+management and Analysis, so Analysis does not import Order management; Persistence stores
+run results and artifacts, Analysis computes artifacts and owns their current versions.
+
 ## Context
 
 [#4](https://github.com/alphachain-trading/windtunnel/issues/4) decided windtunnel's
@@ -92,9 +97,10 @@ domain term.
 | Backends | `windtunnel.backends.<name>`; Stage 1: `windtunnel.backends.native` | One subpackage per backend, each behind its backend adapter. No backend types cross the Engine interface. | ADR 0009. |
 | Portfolio accounting | `windtunnel.portfolio_accounting` | Outside the Engine; single source of truth for positions per instrument, cash, costs and PnL. The portfolio view goes to Portfolio construction and the Risk manager; the strategy does not receive it. | Fills and marks in; portfolio view, each fill's commission lines and accounting results out. |
 | Cost model | `windtunnel.cost_model` | Pure module, not a layer: the interfaces for commission, borrow and slippage. | Fills, positions and reference prices in; cost lines and slipped prices out (ADR 0004). |
+| Intent PnL | `windtunnel.intent_pnl` | Pure module, not a layer: the average-cost arithmetic of the intent book and the replay order of an intent's allocations ([ADR 0005](0005-strategy-interface.md), Intent book). Order management uses it for the intent book, Analysis for `per_intent_pnl` (ADR 0006, Per-intent PnL). | Allocation rows in; per leg filled quantity, average entry price, realized PnL and commission out, and unrealized PnL at a mark. |
 | Run | `windtunnel.run` | The Run layer: takes a run config and returns a run result. It wires everything, writes the run metadata and is the process boundary for parallel runs. | Run config in; run result out (ADR 0004, ADR 0006). |
-| Persistence | `windtunnel.persistence` | Own module. | Run result (ADR 0006). |
-| Analysis | `windtunnel.analysis` | Reads stored run results only; creates artifacts. | Stored run results in; artifacts out (ADR 0006). |
+| Persistence | `windtunnel.persistence` | Own module: writes and reads run results and artifacts, with their layout and atomic writes. | Run result and artifacts (ADR 0006). |
+| Analysis | `windtunnel.analysis` | Reads stored run results only; computes artifacts, owns the current version of each kind and applies the stale rule; Persistence stores them. | Stored run results in; artifacts out (ADR 0006). |
 | Experiments | `windtunnel.experiments` | On top of the Run layer; never calls the Engine. | Run configs out; run results back. |
 | Components | `windtunnel.components`, e.g. `windtunnel.components.strategy.statarb` | Implementations of every component kind: strategies, Portfolio construction, Risk manager, commission, borrow, slippage. The Run layer loads them by import path (ADR 0004). | Their component kind's interface. |
 
@@ -116,13 +122,14 @@ A package may import only the packages listed for it:
 | `importers` | `kernel`, `snapshot` |
 | `strategy_interface` | `kernel` |
 | `cost_model` | `kernel` |
+| `intent_pnl` | `kernel` |
 | `portfolio_accounting` | `kernel`, `cost_model` |
-| `order_management` | `kernel`, `strategy_interface` |
+| `order_management` | `kernel`, `strategy_interface`, `intent_pnl` |
 | `decision_pipeline` | `kernel`, `strategy_interface`, `order_management` |
 | `engine` | `kernel`, `snapshot`, `strategy_interface`, `portfolio_accounting`, `order_management` |
 | `backends.<name>` | `engine`, `kernel`, `snapshot`, `strategy_interface`, `portfolio_accounting`, `order_management`, `cost_model` (the slippage interface); never another backend |
 | `persistence` | `kernel` |
-| `analysis` | `kernel`, `persistence` |
+| `analysis` | `kernel`, `persistence`, `intent_pnl` |
 | `run` | every framework package except `experiments` and `importers` |
 | `experiments` | `run`, `persistence`, `analysis`, `kernel` |
 
@@ -143,6 +150,9 @@ Rules behind the table:
   at a decision's fill slot when it triggers the settlement of that decision's internal
   crosses (ADR 0003), so fill slot and reference price are computed only in
   `windtunnel.engine`.
+- The intent book's arithmetic lives only in `windtunnel.intent_pnl`. Order management and
+  Analysis both import it, so Analysis never imports Order management and
+  `per_intent_pnl` cannot diverge from the intent book (ADR 0006, Per-intent PnL).
 
 ### Wiring
 
@@ -150,7 +160,8 @@ The Run layer validates the run config, verifies the snapshot, builds the compon
 from their import paths and assembles the decision pipeline. It passes Portfolio
 accounting and Order management to the Engine through their own interfaces, runs the
 backend named by the run config's `backend` field, hands the run result to Persistence
-and then calls Analysis on the stored run result (ADR 0006). Neither Portfolio
+and then calls Analysis on the stored run result, which writes its artifacts through
+Persistence (ADR 0006). Neither Portfolio
 accounting nor the Cost model knows the Engine or any backend.
 
 The step order of ADR 0001 is an obligation of every backend, not a driver every backend

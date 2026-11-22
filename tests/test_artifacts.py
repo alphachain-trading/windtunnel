@@ -1,0 +1,331 @@
+"""Artifacts through Run: `per_intent_pnl` v1, `performance_metrics` v1 and the stale rule
+(#65; ADR 0006, Artifacts, Per-intent PnL, Stage 1 metric).
+
+The hand-checked case is case (a) of #61 (an internal cross and a commission split)
+extended by a decision with reducing fills (D6 on #65). All tickers and prices are
+invented.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+from decimal import Decimal
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from tests.cost_configs import commission, slippage
+from tests.synthetic_snapshots import build_snapshot
+from tests.test_intent_book_feedback import (
+    S0,
+    S1,
+    S2,
+    S3,
+    SESSIONS,
+    bar,
+    equal_size,
+    make_config,
+    open_,
+    update,
+)
+from tests.test_walking_skeleton import LONG_AND_SHORT, moving_bars
+from tests.test_walking_skeleton import SESSIONS as SKELETON_SESSIONS
+from tests.test_walking_skeleton import make_config as skeleton_config
+from windtunnel.analysis import (
+    AnalysisError,
+    PerIntentPnlRow,
+    read_per_intent_pnl,
+    read_performance_metrics,
+)
+from windtunnel.analysis import per_intent_pnl as per_intent_pnl_module
+from windtunnel.kernel import Instrument, RunConfig, RunOutcome
+from windtunnel.persistence import PersistenceError, read_run_result
+from windtunnel.run import OnExistingRun, run
+
+AAA, BBB = Instrument("AAA"), Instrument("BBB")
+PER_INTENT = Path("artifacts/per_intent_pnl")
+METRICS = Path("artifacts/performance_metrics")
+
+
+@pytest.fixture
+def data_root(tmp_path: Path) -> Path:
+    return tmp_path / "data"
+
+
+def d6_config(data_root: Path) -> RunConfig:
+    """Case (a) of #61 plus a decision at S2 with reducing fills (D6 on #65).
+
+    N = 800; slippage 10 bps; commission 0.01 per share, minimum 1.00 per order;
+    fill convention (1, open), zero borrow, PassThrough.
+    """
+    aaa = (
+        bar("AAA", S0, 10.0, 10.0),
+        bar("AAA", S1, 10.0, 10.0),
+        bar("AAA", S2, 10.0, 10.5),
+        bar("AAA", S3, 11.0, 11.0),
+    )
+    bbb = (
+        bar("BBB", S0, 20.0, 20.0),
+        bar("BBB", S1, 20.0, 20.0),
+        bar("BBB", S2, 20.0, 21.0),
+        bar("BBB", S3, 21.0, 21.0),
+    )
+    # CCC has no bar at S3, so w's order expires for a missing price.
+    ccc = (bar("CCC", S0, 40.0, 40.0), bar("CCC", S1, 40.0, 40.0), bar("CCC", S2, 40.0, 40.0))
+    bars = aaa + bbb + ccc
+    snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, bars)
+    return make_config(
+        snapshot_id,
+        (AAA, BBB, Instrument("CCC")),
+        (
+            (
+                S1,
+                (
+                    open_("x", ("AAA", -1.0)),
+                    open_("y", ("AAA", 0.75), ("BBB", 0.25)),
+                    open_("z", ("AAA", 0.75), ("BBB", -0.25)),
+                ),
+            ),
+            (
+                S2,
+                (
+                    update("x", ("AAA", -1.0)),
+                    update("z", ("AAA", -0.75), ("BBB", -0.25)),
+                    open_("w", ("CCC", 1.0)),
+                ),
+            ),
+        ),
+        (),
+        period_end=S3,
+        portfolio_construction=equal_size("800"),
+        commission=commission(per_share="0.01", min_per_order="1.00", max_pct_of_trade_value="1"),
+        slippage=slippage("10"),
+    )
+
+
+def pnl_row(
+    intent_id: str, instrument: Instrument, filled: int, average: str, realized: str, fee: str
+) -> PerIntentPnlRow:
+    return PerIntentPnlRow(
+        "scripted", intent_id, instrument, filled, Decimal(average), Decimal(realized), Decimal(fee)
+    )
+
+
+def files_of(directory: Path) -> dict[str, str]:
+    """Every file below `directory` by relative path, with the SHA-256 of its bytes."""
+    return {
+        str(p.relative_to(directory)): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(directory.rglob("*"))
+        if p.is_file()
+    }
+
+
+def entries(directory: Path) -> list[str]:
+    return sorted(p.name for p in directory.iterdir())
+
+
+def test_per_intent_pnl_is_hand_checked_on_a_cross_a_split_and_reducing_fills(
+    data_root: Path,
+) -> None:
+    # S1 (case (a) of #61): x AAA -80; y AAA +60, BBB +10; z AAA +60, BBB -10. BBB crosses
+    #   completely; AAA crosses 80: x -80, y +40, z +40; one order buys 40 (y 20, z 20).
+    #   Fills at S2: crosses at 10.000000; the order at 10.00 * 1.001 = 10.010000,
+    #   brokerage max(0.40, 1.00) = 1.00 split 20 / 40: y 0.50, z 0.50.
+    # S2, closes AAA 10.50, BBB 21.00, CCC 40.00:
+    #   update x (AAA -1): -800 / 10.50 = -76.19 -> -76, allocation +4 (reducing).
+    #   update z (AAA -0.75, BBB -0.25): AAA -600 / 10.50 -> -57, allocation -117;
+    #     BBB -200 / 21.00 -> -9, allocation +1.
+    #   open w (CCC 1): 800 / 40 = 20.
+    #   AAA: buys 4 (x), sells 117 (z): 4 cross; z market -113, one order sells 113.
+    #   BBB: one order buys 1 (z). CCC: one order buys 20, expired (no price at S3).
+    #   Fills at S3: the AAA cross at 11.000000; AAA at 11 * 0.999 = 10.989000, brokerage
+    #   max(1.13, 1.00) = 1.13; BBB at 21 * 1.001 = 21.021000, brokerage 1.00.
+    # x AAA: -80 at 10; +4 crossed at 11 realizes (10 - 11) * 4 = -4.00; average kept.
+    # y AAA: (40 * 10 + 20 * 10.01) / 60 = 10.00333... -> 10.003333; commission 0.50.
+    # z AAA: 60 at 10.003333; crossed -4 at 11: (10.003333 - 11) * (-4) = 3.986668 -> 3.99;
+    #   market -113 at 10.989 reduces 56: (10.003333 - 10.989) * (-56) = 55.197352 ->
+    #   55.20, and the remaining -57 opens at 10.989000; realized 59.19; commission
+    #   0.50 + 1.13 = 1.63.
+    # z BBB: -10 at 20; +1 at 21.021: (20 - 21.021) * 1 = -1.021 -> -1.02; commission 1.00.
+    # w never filled, so it has no row.
+    # Wrong variants and what they change: market before crossed in one decision -> z AAA
+    #   59.14 and 10.989772; all crossed before all market -> z AAA 59.18; realized
+    #   quantized once -> z AAA 59.18; sign flipped -> x 4.00, z BBB 1.02; market at the
+    #   reference price -> y AAA 10.000000, z BBB -1.00; commission not split -> y AAA
+    #   1.00, z AAA 2.13; not summed over decisions -> z AAA 1.13; average not updated ->
+    #   y AAA 10.000000; unweighted mean -> y AAA 10.005000; average changed by a reducing
+    #   allocation -> x AAA 9.947368; not restarted on a flip -> z AAA 10.003333; expired
+    #   counted -> a w row; crosses ignored -> no x and no y BBB row.
+    completed = run(d6_config(data_root), data_root=data_root)
+
+    assert read_per_intent_pnl(completed.run_dir) == (
+        pnl_row("x", AAA, -76, "10.000000", "-4.00", "0.00"),
+        pnl_row("y", AAA, 60, "10.003333", "0.00", "0.50"),
+        pnl_row("y", BBB, 10, "20.000000", "0.00", "0.00"),
+        pnl_row("z", AAA, -57, "10.989000", "59.19", "1.63"),
+        pnl_row("z", BBB, -9, "20.000000", "-1.02", "1.00"),
+    )
+    # The commission shares add up to the commission lines: AAA 1.00 + 1.13, BBB 1.00.
+    lines = read_run_result(completed.run_dir).tables.cost_lines
+    assert sum(line.amount for line in lines) == Decimal("3.13")
+
+
+def test_performance_metrics_v1_is_a_one_row_artifact(data_root: Path) -> None:
+    snapshot_id = build_snapshot(data_root / "snapshots", SKELETON_SESSIONS, moving_bars())
+    completed = run(skeleton_config(snapshot_id, LONG_AND_SHORT), data_root=data_root)
+
+    version = completed.run_dir / METRICS / "v1"
+    assert entries(completed.run_dir / METRICS) == ["v1"]
+    assert entries(version) == ["data.parquet", "manifest.json"]
+    fingerprint = read_run_result(completed.run_dir).fingerprint
+    assert json.loads((version / "manifest.json").read_bytes()) == {
+        "fingerprint": fingerprint,
+        "kind": "performance_metrics",
+        "version": 1,
+    }
+    table = pq.read_table(version / "data.parquet")
+    assert table.schema == pa.schema([("total_net_pnl", pa.decimal128(38, 6))])
+    # The hand-derived 90.00 of the walking skeleton, exact at scale 6.
+    assert table.to_pylist() == [{"total_net_pnl": Decimal("90.000000")}]
+    assert read_performance_metrics(completed.run_dir) == completed.performance_metrics
+    # Not mkdtemp's 0700: the same mode as the run result's own directories.
+    assert version.stat().st_mode == (completed.run_dir / "tables").stat().st_mode
+
+
+@pytest.mark.parametrize("on_existing_run", [OnExistingRun.VERIFY, OnExistingRun.SKIP])
+def test_a_repeat_run_reuses_the_current_versions(
+    data_root: Path, on_existing_run: OnExistingRun
+) -> None:
+    config = d6_config(data_root)
+    first = run(config, data_root=data_root)
+    artifacts = first.run_dir / "artifacts"
+    before = files_of(artifacts)
+    # A leftover of a crashed write, which nothing cleans up and readers ignore.
+    (artifacts / "per_intent_pnl" / ".tmp-v1-crashed").mkdir()
+
+    second = run(config, data_root=data_root, on_existing_run=on_existing_run)
+
+    assert second.outcome in (RunOutcome.REPRODUCED, RunOutcome.SKIPPED)
+    assert second.run_dir == first.run_dir
+    assert files_of(artifacts) == before
+    assert entries(artifacts / "per_intent_pnl") == [".tmp-v1-crashed", "v1"]
+    assert entries(artifacts / "performance_metrics") == ["v1"]
+    assert second.performance_metrics == first.performance_metrics
+    assert read_per_intent_pnl(second.run_dir) == read_per_intent_pnl(first.run_dir)
+
+
+@pytest.mark.parametrize("on_existing_run", [OnExistingRun.VERIFY, OnExistingRun.SKIP])
+def test_a_run_without_artifacts_gets_the_current_versions_written(
+    data_root: Path, on_existing_run: OnExistingRun
+) -> None:
+    config = d6_config(data_root)
+    first = run(config, data_root=data_root)
+    expected = read_per_intent_pnl(first.run_dir)
+    before = files_of(first.run_dir / "artifacts")
+    # The state of a run result stored before #65.
+    shutil.rmtree(first.run_dir / "artifacts")
+    with pytest.raises(AnalysisError) as missing:
+        read_per_intent_pnl(first.run_dir)
+    assert str(missing.value) == (
+        f"{first.run_dir / PER_INTENT / 'v1'}: no per_intent_pnl v1; Run writes it"
+    )
+
+    second = run(config, data_root=data_root, on_existing_run=on_existing_run)
+
+    assert second.run_dir == first.run_dir
+    assert read_per_intent_pnl(second.run_dir) == expected
+    assert read_performance_metrics(second.run_dir) == first.performance_metrics
+    assert sorted(files_of(second.run_dir / "artifacts")) == sorted(before)
+
+
+def test_a_bumped_version_is_written_and_the_old_one_is_never_read(
+    data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = d6_config(data_root)
+    first = run(config, data_root=data_root)
+    expected = read_per_intent_pnl(first.run_dir)
+    # Forge v1, so reading it would fail (the forged-manifest test below shows that).
+    old = first.run_dir / PER_INTENT / "v1"
+    forged = {"fingerprint": "0" * 64, "kind": "per_intent_pnl", "version": 1}
+    (old / "manifest.json").write_bytes(json.dumps(forged).encode())
+    before = files_of(old)
+
+    monkeypatch.setattr(per_intent_pnl_module, "PER_INTENT_PNL_VERSION", 2)
+    run(config, data_root=data_root, on_existing_run=OnExistingRun.SKIP)
+
+    assert entries(first.run_dir / PER_INTENT) == ["v1", "v2"]
+    assert files_of(old) == before
+    manifest = json.loads((first.run_dir / PER_INTENT / "v2" / "manifest.json").read_bytes())
+    assert manifest["version"] == 2
+    assert read_per_intent_pnl(first.run_dir) == expected
+
+
+def test_a_manifest_with_another_fingerprint_fails_the_run(data_root: Path) -> None:
+    config = d6_config(data_root)
+    first = run(config, data_root=data_root)
+    version = first.run_dir / PER_INTENT / "v1"
+    fingerprint = read_run_result(first.run_dir).fingerprint
+    forged = {"fingerprint": "0" * 64, "kind": "per_intent_pnl", "version": 1}
+    (version / "manifest.json").write_bytes(json.dumps(forged).encode())
+    before = files_of(version)
+    message = (
+        f"{version}: stale artifact: its manifest names per_intent_pnl v1 of fingerprint "
+        f"{'0' * 64}, the run result is per_intent_pnl v1 of fingerprint {fingerprint}"
+    )
+
+    with pytest.raises(AnalysisError) as caught:
+        run(config, data_root=data_root, on_existing_run=OnExistingRun.SKIP)
+
+    assert str(caught.value) == message
+    assert files_of(version) == before
+    assert entries(version.parent) == ["v1"]
+    with pytest.raises(AnalysisError) as read:
+        read_per_intent_pnl(first.run_dir)
+    assert str(read.value) == message
+
+
+def test_stored_values_that_differ_from_the_recomputed_ones_fail_the_run(
+    data_root: Path,
+) -> None:
+    config = d6_config(data_root)
+    first = run(config, data_root=data_root)
+    version = first.run_dir / PER_INTENT / "v1"
+    data = version / "data.parquet"
+    table = pq.read_table(data)
+    rows = table.to_pylist()
+    rows[0]["realized_pnl"] = Decimal("-4.01")
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), data)
+    before = files_of(version)
+
+    with pytest.raises(AnalysisError) as caught:
+        run(config, data_root=data_root, on_existing_run=OnExistingRun.SKIP)
+
+    assert str(caught.value) == (
+        f"{version}: the stored values differ from the recomputed ones; the computation "
+        f"of per_intent_pnl changed without a version bump"
+    )
+    assert files_of(version) == before
+    assert entries(version.parent) == ["v1"]
+
+
+def test_a_stored_version_with_other_columns_fails_the_run(data_root: Path) -> None:
+    config = d6_config(data_root)
+    first = run(config, data_root=data_root)
+    version = first.run_dir / PER_INTENT / "v1"
+    data = version / "data.parquet"
+    # Stored by a computation with one more column, which the current one dropped
+    # without a version bump; all shared values are equal.
+    table = pq.read_table(data)
+    pq.write_table(table.append_column("borrow", pa.array([None] * len(table), pa.int64())), data)
+    before = files_of(version)
+
+    with pytest.raises(PersistenceError, match=f"^{re.escape(str(version))}: the stored columns"):
+        run(config, data_root=data_root, on_existing_run=OnExistingRun.SKIP)
+
+    assert files_of(version) == before
+    assert entries(version.parent) == ["v1"]

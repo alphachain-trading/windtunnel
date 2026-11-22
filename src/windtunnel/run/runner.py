@@ -24,7 +24,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import cast
 
-from windtunnel.analysis import PerformanceMetrics, performance_metrics
+from windtunnel.analysis import PerformanceMetrics, analyse_run
 from windtunnel.cost_model import Borrow, Commission, Slippage
 from windtunnel.decision_pipeline import DecisionPipeline, PortfolioConstruction, RiskManager
 from windtunnel.kernel import (
@@ -246,7 +246,7 @@ def _execute(
         return CompletedRun(
             run_id=run_id,
             run_dir=existing,
-            performance_metrics=performance_metrics(existing),
+            performance_metrics=analyse_run(existing),
             outcome=RunOutcome.SKIPPED,
         )
 
@@ -308,11 +308,12 @@ def _execute(
             f"result: {error.existing}; new result: {error.mismatch_dir}; run log: {log}"
         ) from error
     _log_outcome(stored.outcome, stored.fingerprint, stored.run_dir)
-    # Analysis reads the stored run result, so fresh and stored runs take one path.
+    # Analysis reads the stored run result and stores its artifacts, so fresh and stored
+    # runs take one path (ADR 0006, Artifacts).
     return CompletedRun(
         run_id=run_id,
         run_dir=stored.run_dir,
-        performance_metrics=performance_metrics(stored.run_dir),
+        performance_metrics=analyse_run(stored.run_dir),
         outcome=stored.outcome,
     )
 

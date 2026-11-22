@@ -37,6 +37,12 @@ Amended: 2026-11-22 ([#61](https://github.com/alphachain-trading/windtunnel/issu
 fee lines are split by the largest-remainder method instead of half-even with the last
 allocation taking the difference, which could give a negative share.
 
+Amended: 2026-11-22 ([#65](https://github.com/alphachain-trading/windtunnel/issues/65)):
+the files and manifest of an artifact version; the formats of `per_intent_pnl` v1 and
+`performance_metrics` v1; a stale artifact is refused, never regenerated, and no version
+is deleted; a missing current version is written; an existing version is reused only if
+its manifest and values equal the recomputed ones.
+
 ## Context
 
 [#10](https://github.com/alphachain-trading/windtunnel/issues/10) asks what a run result
@@ -196,7 +202,7 @@ environment configuration (ADR 0004):
 | `provenance.json` | the provenance |
 | `run_metadata.json` | `started_at`, `duration_seconds`, `hostname`, `os_kernel_release` |
 | `tables/<name>.parquet` | one file per result table |
-| `artifacts/` | created later by Analysis |
+| `artifacts/<kind>/v<n>/` | written after the run result by Analysis through Persistence (see Artifacts); not part of the fingerprint |
 
 JSON holds config, provenance, manifest and metadata; Parquet holds the tables. There is
 no database; later cross-run queries can run DuckDB over the Parquet files.
@@ -307,19 +313,28 @@ revisited when runs become expensive, e.g. in large sweeps.
 Artifacts are derived data (see above). They live in the run directory, apart from the
 immutable run result, as `<run dir>/artifacts/<kind>/v<n>/`. A kind is one derivation,
 e.g. `per_intent_pnl` or `performance_metrics`; `n` is an integer in the code, bumped when
-that kind's computation changes. Each version directory holds the files and a small
-manifest with the kind, `n` and the fingerprint of the run result it was derived from.
-Artifacts are written atomically per directory. The never-overwrite rule applies to the
-run result only.
+that kind's computation changes. Each version directory holds `data.parquet`, one table,
+and `manifest.json` with exactly `kind`, `version` (`n`) and `fingerprint` (that of the
+run result it was derived from), in the canonical JSON of the run result's manifest. The
+table uses the run result's column types (Column types): decimal128 with precision 38,
+strings and `int64`. Persistence writes a version to a temporary directory
+`artifacts/<kind>/.tmp-v<n>-*/`, the manifest last, and renames it to `v<n>/`; a version
+directory is never overwritten. Readers ignore `.tmp-*` entries; leftovers of a crash are
+not cleaned up.
 
 **Stale.** An artifact is stale if `n` is not the current version of its kind or if its
-recorded fingerprint differs from the run result's. A stale artifact is never used
-silently: Analysis regenerates it or refuses. A stale version may be deleted after its
-replacement exists.
+recorded fingerprint differs from the run result's. A stale artifact is never used:
+Analysis owns the current version of each kind and reads only that one. After every run,
+also `reproduced` and `skipped`, Analysis computes each kind from the stored run result
+and Persistence writes it; if `v<n>/` already exists, because an earlier or a concurrent
+run wrote it, it is reused when its manifest and rows equal the new ones, and the run
+fails otherwise. A run result is immutable, so a different fingerprint is not reachable
+on the normal path; there is no regeneration and no deletion path, and older versions
+stay.
 
 **Known limits.** The golden test over artifact values (#11) catches an unbumped change
 only in values the golden run covers, and a library upgrade can change values without a
-bump.
+bump. A repeat run also fails on an unbumped change in the values of an existing version.
 
 **Per-intent PnL.** It is not stored in the run result. After persisting, Run calls
 Analysis on the *stored* run result, which computes and stores the `per_intent_pnl` kind;
@@ -327,7 +342,15 @@ runs from disk and fresh runs thus take one path, and runs can be analysed offli
 intent and leg it reports filled quantity, average entry price, realized PnL and
 commission (`Decimal`) from the audit trail, allocations and fills, with the arithmetic of
 the intent book (ADR 0005, Intent book); borrow and dividends
-are not attributed to intents.
+are not attributed to intents. The arithmetic lives in `windtunnel.intent_pnl`
+([ADR 0008](0008-architecture.md)), shared with the intent book. `per_intent_pnl` v1 has
+one row per strategy ID, intent ID and instrument with at least one filled allocation,
+keyed in that order: `strategy_id`, `intent_id`, `instrument` (strings),
+`filled_quantity` (`int64`), `average_entry_price` (decimal128(38, 6), null at zero
+filled quantity), `realized_pnl` and `commission` (decimal128(38, 2)). An intent without
+a filled allocation has no row; a leg filled and later closed keeps its row with filled
+quantity 0. It is written only on the run path (Run calls Analysis, which writes through
+Persistence); Analysis has a public reader.
 
 **Stage 1 metric.** Total net PnL (`Decimal`) = cash of the last session +
 Σ(`quantity` × `mark_price`) of the last session − initial capital, computed by Analysis
@@ -335,7 +358,9 @@ from the stored tables and hand-verifiable. Costs, borrow and dividends are alre
 cash, so it is net of everything. It is the first entry of the kind `performance_metrics`
 (version 1). Every run will later produce a full performance-metrics package (max
 drawdown, Calmar, Sharpe, …) as that kind; this decision fixes only its placement, not
-the list.
+the list. `performance_metrics` v1 is a one-row table with `total_net_pnl` as
+decimal128(38, 6): the market value is a product of whole shares and marks at scale 6, so
+the total is exact at that scale and is not rounded.
 
 **Library inputs.** The inputs that common analysis libraries expect are derivable from
 the result tables without a result schema change: daily returns from equity (`cash` + Σ

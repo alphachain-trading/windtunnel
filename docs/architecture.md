@@ -25,12 +25,14 @@ flowchart LR
     engine["engine"]
     experiments["experiments"]
     importers["importers"]
+    intent_pnl["intent_pnl"]
     order_management["order_management"]
     persistence["persistence"]
     portfolio_accounting["portfolio_accounting"]
     run["run"]
     snapshot["snapshot"]
     strategy_interface["strategy_interface"]
+    analysis --> intent_pnl
     analysis --> persistence
     backends --> cost_model
     backends --> engine
@@ -48,6 +50,7 @@ flowchart LR
     experiments --> persistence
     experiments --> run
     importers --> snapshot
+    order_management --> intent_pnl
     order_management --> strategy_interface
     portfolio_accounting --> cost_model
     run --> analysis
@@ -55,6 +58,7 @@ flowchart LR
     run --> cost_model
     run --> decision_pipeline
     run --> engine
+    run --> intent_pnl
     run --> order_management
     run --> persistence
     run --> portfolio_accounting

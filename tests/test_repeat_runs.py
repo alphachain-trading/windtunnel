@@ -130,8 +130,11 @@ def test_a_repeat_run_with_a_different_result_goes_to_the_mismatch_directory(
     assert read_run_result(first.run_dir).run_id == first.run_id
     assert sorted(p.name for p in (data_root / "runs").iterdir()) == [".mismatch", first.run_id]
 
-    # The new result is complete, with its own run metadata.
-    assert sorted(files_of(mismatch_dir)) == sorted(before)
+    # The new result is complete, with its own run metadata; artifacts are written only
+    # for a stored run result, never for a mismatch (ADR 0006, Artifacts).
+    assert sorted(files_of(mismatch_dir)) == sorted(
+        name for name in before if not name.startswith("artifacts/")
+    )
     stored, new = manifest(first.run_dir), manifest(mismatch_dir)
     assert stored["fingerprint"] != new["fingerprint"]
     differing = sorted(
