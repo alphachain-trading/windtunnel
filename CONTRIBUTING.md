@@ -68,7 +68,7 @@ ruff check . && ruff format --check . && mypy . && python -m pytest -q \
 `set -o pipefail` keeps a failing step failing when the gate's output is piped (e.g.
 into `tail`); without it a pipe returns only the last command's status.
 
-Then run `/code-review` on the branch diff; fix each finding or justify it in the PR.
+If the diff touches `src/`, `tests/`, `scripts/` or `demos/`, then run `/code-review` on the branch diff; fix each finding or justify it in the PR.
 
 `pre-commit` (ruff) runs on commit. Tests are never weakened or skipped to get green.
 

@@ -6,9 +6,9 @@ not here. A rule that has not prevented a real mistake is removed.
 
 ## Design
 
-1. Each check lives in exactly one place, the component that owns the invariant. Do not
-   re-check downstream what an upstream component guarantees, and do not keep a guard that
-   no test can reach through the real entry point.
+1. Each rule, check or formula lives in exactly one place, the component that owns it. Do
+   not re-check downstream what an upstream component guarantees, and do not keep a guard
+   that no test can reach through the real entry point.
 2. Fix a gap at its cause. No new status, flag, special branch or documented exception to
    cover it; an unavoidable workaround is time-boxed and its removal recorded on the
    triggering issue.
