@@ -1,9 +1,9 @@
 """The in-memory Order management of one run (ADR 0003, Order management).
 
-Stage 1 subset: market allocations, one complete fill per order; crosses are #61,
-feedback #60. Filled quantities and statuses are derived here from allocation outcomes
-and the audit trail (decision 2 on #59), so the pipeline and the intent book share one
-count.
+Stage 1 subset: market allocations, one complete fill per order; crosses are #61.
+Filled quantities and statuses are derived here from allocation outcomes and the audit
+trail (decision 2 on #59), so the pipeline and the intent book share one count. The
+commission of each fill comes from Portfolio accounting through the Engine (D1 on #60).
 """
 
 from __future__ import annotations
@@ -14,13 +14,11 @@ from decimal import Decimal
 from types import MappingProxyType
 
 from windtunnel.kernel import (
-    CASH_QUANTUM,
     AllocationKind,
     AllocationOutcome,
     AllocationRow,
     AuditLegRow,
     AuditRecordRow,
-    CostLineRow,
     ExpiryReason,
     FateKind,
     Fill,
@@ -61,6 +59,9 @@ class InMemoryOrderManagement:
         self._entries: dict[int, _Entry] = {}
         self._fills: dict[int, Fill] = {}
         self._fill_of_order: dict[int, int] = {}
+        # The commission attributed to each fill (D1 on #60); read only through
+        # `_commission_of`.
+        self._commission: dict[int, Decimal] = {}
         self._expiries: dict[int, _Expiry] = {}
         # The audit trail, and per intent its records in session order, its orders and
         # its nonzero filled quantities per leg.
@@ -169,6 +170,28 @@ class InMemoryOrderManagement:
                 del filled[allocation.instrument]
         return fill
 
+    def record_commission(self, fill_id: int, commission: Decimal) -> None:
+        # Only Order management's own invariants; scale and sign of the commission lines
+        # are Portfolio accounting's (D11 on #60).
+        fill = self._fills.get(fill_id)
+        if fill is None:
+            raise OrderManagementError(f"commission for unknown fill {fill_id}")
+        if fill_id in self._commission:
+            raise OrderManagementError(f"commission for fill {fill_id} is already attributed")
+        if len(self._entries[fill.order_id].allocations) != 1:
+            # Until #61 the order's single market allocation takes the whole commission
+            # (constraint from #57); the pro-rata split is #61.
+            raise OrderManagementError(f"order {fill.order_id}: the commission split is #61")
+        self._commission[fill_id] = commission
+
+    def _commission_of(self, fill_id: int) -> Decimal:
+        """The one accessor of a fill's attributed commission: a fill without it must not
+        reach the intent book, the feedback or the result tables (D1 on #60)."""
+        commission = self._commission.get(fill_id)
+        if commission is None:
+            raise OrderManagementError(f"fill {fill_id} has no attributed commission")
+        return commission
+
     def record_expiry(
         self,
         order_id: int,
@@ -203,26 +226,19 @@ class InMemoryOrderManagement:
     def audit_legs_table(self) -> tuple[AuditLegRow, ...]:
         return tuple(self._audit_legs)
 
-    def allocations_table(self, cost_lines: Sequence[CostLineRow]) -> tuple[AllocationRow, ...]:
-        commission: dict[int, Decimal] = {}
-        for line in cost_lines:
-            if line.fill_id is not None:
-                commission[line.fill_id] = commission.get(line.fill_id, Decimal(0)) + line.amount
+    def allocations_table(self) -> tuple[AllocationRow, ...]:
         rows = []
         for order_id, entry in self._entries.items():
             fill_id = self._fill_of_order.get(order_id)
             expiry = self._expiries.get(order_id)
-            if len(entry.allocations) != 1:
-                # Until #61 the order's single market allocation takes all its fee lines
-                # (constraint from #57); the pro-rata split is #61.
-                raise OrderManagementError(f"order {order_id}: the commission split is #61")
             for allocation in entry.allocations:
                 if fill_id is not None:
                     fill = self._fills[fill_id]
                     fill_session: Session | None = fill.session
                     outcome, reason = AllocationOutcome.FILLED, None
                     price: Decimal | None = fill.fill_price
-                    share = commission.get(fill_id, Decimal(0)).quantize(CASH_QUANTUM)
+                    # One market allocation per order until #61: the whole commission.
+                    share = self._commission_of(fill_id)
                 elif expiry is not None:
                     fill_session, outcome = expiry.fill_session, AllocationOutcome.EXPIRED
                     reason, price, share = expiry.reason, None, Decimal("0.00")

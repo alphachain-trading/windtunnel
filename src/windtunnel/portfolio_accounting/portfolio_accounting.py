@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from decimal import Decimal
 from typing import Protocol
 
 from windtunnel.kernel import (
@@ -23,9 +24,13 @@ class PortfolioAccounting(Protocol):
     Every amount is quantized to its column scale before booking (ADR 0006).
     """
 
-    def book_fill(self, fill: Fill) -> None:
+    def book_fill(self, fill: Fill) -> Decimal:
         """Step 1 or the final step: book a fill into positions and cash, and its
         commission lines into cash and the cost lines.
+
+        Returns the fill's commission, the sum of its commission lines at scale 2 (0.00
+        without lines). The Engine passes it on to Order management (D1 on #60);
+        commission is computed only here.
 
         A fill of session t is accepted after the mark of t while the ledger rows of t
         are open: a (0, close) fill is booked in step 1 of t+1 (ADR 0001, Step order).

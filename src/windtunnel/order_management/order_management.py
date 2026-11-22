@@ -10,7 +10,6 @@ from windtunnel.kernel import (
     AllocationRow,
     AuditLegRow,
     AuditRecordRow,
-    CostLineRow,
     ExpiryReason,
     FateKind,
     Fill,
@@ -77,6 +76,15 @@ class OrderManagement(Protocol):
         """
         ...
 
+    def record_commission(self, fill_id: int, commission: Decimal) -> None:
+        """Engine, right after Portfolio accounting booked the fill: attribute the fill's
+        commission, which Portfolio accounting computed, to its allocations (D1 on #60).
+
+        Until #61 an order has one market allocation, whose share is the whole
+        commission. An unknown fill or a second report for one fill fails the run.
+        """
+        ...
+
     def record_expiry(
         self,
         order_id: int,
@@ -107,12 +115,12 @@ class OrderManagement(Protocol):
         """The `audit_legs` rows, in recording order."""
         ...
 
-    def allocations_table(self, cost_lines: Sequence[CostLineRow]) -> tuple[AllocationRow, ...]:
+    def allocations_table(self) -> tuple[AllocationRow, ...]:
         """The `allocations` result table, every allocation settled.
 
-        `commission_share` of a filled market allocation is the sum of the commission
-        lines in `cost_lines` with its order's fill ID (until #61 an order has one market
-        allocation); 0.00 when expired (decision 3 on #59, constraint from #57).
+        `commission_share` of a filled market allocation is its attributed share of the
+        fill's commission; 0.00 when expired. A fill without attributed commission fails
+        the run (D1 on #60).
         """
         ...
 

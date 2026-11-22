@@ -294,7 +294,7 @@ def _execute(
             fills=order_management.fills_table(),
             audit_records=order_management.audit_records_table(),
             audit_legs=order_management.audit_legs_table(),
-            allocations=order_management.allocations_table(accounting.cost_lines_table()),
+            allocations=order_management.allocations_table(),
         ),
         run_metadata=clock.run_metadata(),
     )

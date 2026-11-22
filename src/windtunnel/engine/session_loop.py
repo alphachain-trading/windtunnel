@@ -90,7 +90,10 @@ class _Settlement:
                 reference,
                 self._fill_price(order, reference),
             )
-            self._accounting.book_fill(fill)
+            # Portfolio accounting computes the commission, Order management attributes it
+            # to the fill's allocations (D1 on #60).
+            commission = self._accounting.book_fill(fill)
+            self._order_management.record_commission(fill.fill_id, commission)
             counts.fills += 1
 
 
@@ -121,7 +124,8 @@ def reference_session_loop(
     Each order fills completely at its fill slot at `fill_price(order, reference price)`,
     or expires unfilled: with "missing price" if the slot has no price, with "after end
     of period" if the slot lies after `period_end`. Fills go to Order management, which
-    creates them, and then to Portfolio accounting; expiries only to Order management.
+    creates them, and then to Portfolio accounting, whose commission for the fill goes
+    back to Order management; expiries only to Order management.
     """
     market_data = load_market_data(
         snapshot, config.instruments, config.history_start, config.period_end
