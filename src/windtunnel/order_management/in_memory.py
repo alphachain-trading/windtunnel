@@ -93,6 +93,9 @@ class InMemoryOrderManagement:
         self._audit_records: list[AuditRecordRow] = []
         self._audit_legs: list[AuditLegRow] = []
         self._records_of: dict[IntentKey, list[AuditRecordRow]] = {}
+        # The intents not yet final, in the order of their `open` (D18 on #60): keys only;
+        # status, quantities and PnL stay derived from the allocations.
+        self._not_final: dict[IntentKey, None] = {}
         self._records_on: dict[Session, list[AuditRecordRow]] = {}
         self._legs_of: dict[tuple[IntentKey, Session], list[AuditLegRow]] = {}
         self._orders_of: dict[IntentKey, list[int]] = {}
@@ -108,6 +111,8 @@ class InMemoryOrderManagement:
                 )
             if not history and record.lifecycle is not Lifecycle.OPEN:
                 raise OrderManagementError(f"first record of {key} is not an open")
+            if not history:
+                self._not_final[key] = None
             history.append(record)
             self._audit_records.append(record)
             self._records_on.setdefault(record.session, []).append(record)
@@ -141,22 +146,19 @@ class InMemoryOrderManagement:
             raise OrderManagementError(f"intent {key} passed its open without allocations")
         return IntentStatus.EXPIRED
 
-    def intent_book(
-        self,
-        strategy_id: str,
-        previous: Session | None,
-        marks: Mapping[Instrument, MarkPrice],
-    ) -> IntentBook:
+    def intent_book(self, strategy_id: str, marks: Mapping[Instrument, MarkPrice]) -> IntentBook:
+        # Only the intents not yet final (D18 on #60). One found final enters the book a
+        # last time and leaves the index: in Stage 1 an intent becomes final only through
+        # a record of the previous decision, so this is D4's set.
         book: dict[str, IntentBookEntry] = {}
-        for key, records in self._records_of.items():
+        for key in list(self._not_final):
             if key[0] != strategy_id:
                 continue
             status = self.intent_status(key)
-            # Active intents, and final ones whose record was in the previous decision:
-            # only the strategy's records change an intent in Stage 1 (D4 on #60).
-            if status is IntentStatus.ACTIVE or records[-1].session == previous:
-                assert status is not None  # the intent has records
-                book[key[1]] = self._entry(key, status, marks)
+            assert status is not None  # an indexed intent has its open
+            book[key[1]] = self._entry(key, status, marks)
+            if status is not IntentStatus.ACTIVE:
+                del self._not_final[key]
         return MappingProxyType(book)
 
     def _entry(

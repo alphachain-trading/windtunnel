@@ -132,7 +132,7 @@ class DecisionPipeline:
             session=session,
             universe=self._universe,
             data_view=data_view,
-            intent_book=self._order_management.intent_book(self._strategy_id, previous, marks),
+            intent_book=self._order_management.intent_book(self._strategy_id, marks),
             feedback=self._order_management.feedback(self._strategy_id, previous),
             trace_sink=NoOpTraceSink(),
             trace_enabled=False,
