@@ -21,6 +21,10 @@ in force, the stale rule and the arithmetic of the intent book; Order management
 the backend adapter, builds the feedback; an expiry "after end of period" never reaches
 a feedback.
 
+Amended: 2026-11-22 ([#61](https://github.com/alphachain-trading/windtunnel/issues/61)):
+crossed allocations enter the intent book's arithmetic at the cross's reference price,
+replayed in decision order.
+
 ## Context
 
 [#9](https://github.com/alphachain-trading/windtunnel/issues/9) asks what a strategy
@@ -245,12 +249,15 @@ its own intents, maintained by the framework from allocation outcomes. Per inten
   and dividends are not attributed to intents (ADR 0003).
 
 Monetary amounts are `Decimal`. Products are exact; the average entry price is rounded to
-scale 6, realized PnL is quantized to scale 2 per reducing fill and summed, and unrealized
-PnL is quantized to scale 2, all with ROUND_HALF_EVEN. The average entry price changes
-only when a leg grows and restarts from zero quantity. Realized PnL per reducing fill =
-(average entry price − fill price) · reducing quantity change; on a flip the reducing part
-realizes and the rest opens at the fill price. Unrealized PnL = (mark − average entry
-price) · filled quantity.
+scale 6, realized PnL is quantized to scale 2 per reducing filled allocation and summed,
+and unrealized PnL is quantized to scale 2, all with ROUND_HALF_EVEN. A leg's filled
+allocations, crossed or market, are replayed in decision order, a crossed allocation
+before the market allocation of the same decision; a crossed allocation counts at the
+cross's reference price, a market allocation at its fill price. The average entry price
+changes only when a leg grows and restarts from zero quantity. Realized PnL per reducing
+filled allocation = (average entry price − price) · reducing quantity change; on a flip
+the reducing part realizes and the rest opens at that price. Unrealized PnL = (mark −
+average entry price) · filled quantity.
 
 A leg dropped by an update stays in the book with filled
 quantity 0 and its realized PnL and commission until the intent is closed, so Intent PnL

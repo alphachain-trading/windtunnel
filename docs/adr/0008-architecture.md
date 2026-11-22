@@ -37,6 +37,11 @@ Engine passes each fill's commission from Portfolio accounting to Order manageme
 marks of step 2 to the decision pipeline; Order management builds the intent book and the
 feedback, and an event-driven backend's adapter only buffers its events until step 1.
 
+Amended: 2026-11-22 ([#61](https://github.com/alphachain-trading/windtunnel/issues/61)): the
+Engine triggers the settlement of internal crosses and supplies the reference price; the
+Run layer wires no reference-price function into Order management; Portfolio accounting
+returns each fill's commission lines.
+
 ## Context
 
 [#4](https://github.com/alphachain-trading/windtunnel/issues/4) decided windtunnel's
@@ -82,10 +87,10 @@ domain term.
 | Importers | `windtunnel.importers`, e.g. `windtunnel.importers.yfinance` | One module per real source: fetches the source's responses through the download cache, maps them to the snapshot format and hands them to the snapshot writer. Called by scripts, demos and tests; no framework package imports it. | Snapshot request in; snapshot ID out (ADR 0002). |
 | Strategy interface | `windtunnel.strategy_interface` | Own small module: the Strategy protocol, intents, the data view protocol, the intent book and feedback. | ADR 0005. |
 | Decision pipeline | `windtunnel.decision_pipeline` | Between the strategies and the Engine: the Portfolio construction and Risk manager interfaces and netting. The Run layer assembles strategy, Portfolio construction, Risk manager and netting, with Order management bound in. | Data view and portfolio view in; orders with order IDs out. The Engine never sees intents (ADR 0003). |
-| Order management | `windtunnel.order_management` | Outside the Engine: blotter, audit trail, the mapping from orders to allocations and intents, settlement of internal crosses, and the intent book and feedback built from allocation outcomes. | Records, targets, fates, allocations and the decision's marks from the pipeline; orders, fills, expiries and each fill's commission by order or fill ID from the Engine; the intent book and the feedback back to the pipeline (ADR 0003, ADR 0005). |
+| Order management | `windtunnel.order_management` | Outside the Engine: blotter, audit trail, the mapping from orders to allocations and intents, settlement of internal crosses, and the intent book and feedback built from allocation outcomes. | Records, targets, fates, allocations and the decision's marks from the pipeline; orders, fills, expiries and each fill's commission lines by order or fill ID, and per due decision the reference price at its fill slot, from the Engine; the intent book and the feedback back to the pipeline (ADR 0003, ADR 0005). |
 | Engine | `windtunnel.engine` | The Engine interface, plus the shared functions every backend adapter calls, whoever drives the session loop: data view construction, the reference price and evaluating the refit schedule. Optionally a reference session loop, which the native backend uses and other backends need not use. | See the obligations below. |
 | Backends | `windtunnel.backends.<name>`; Stage 1: `windtunnel.backends.native` | One subpackage per backend, each behind its backend adapter. No backend types cross the Engine interface. | ADR 0009. |
-| Portfolio accounting | `windtunnel.portfolio_accounting` | Outside the Engine; single source of truth for positions per instrument, cash, costs and PnL. The portfolio view goes to Portfolio construction and the Risk manager; the strategy does not receive it. | Fills and marks in; portfolio view, each fill's commission and accounting results out. |
+| Portfolio accounting | `windtunnel.portfolio_accounting` | Outside the Engine; single source of truth for positions per instrument, cash, costs and PnL. The portfolio view goes to Portfolio construction and the Risk manager; the strategy does not receive it. | Fills and marks in; portfolio view, each fill's commission lines and accounting results out. |
 | Cost model | `windtunnel.cost_model` | Pure module, not a layer: the interfaces for commission, borrow and slippage. | Fills, positions and reference prices in; cost lines and slipped prices out (ADR 0004). |
 | Run | `windtunnel.run` | The Run layer: takes a run config and returns a run result. It wires everything, writes the run metadata and is the process boundary for parallel runs. | Run config in; run result out (ADR 0004, ADR 0006). |
 | Persistence | `windtunnel.persistence` | Own module. | Run result (ADR 0006). |
@@ -134,9 +139,10 @@ Rules behind the table:
 - No framework package imports `windtunnel.importers`; scripts, demos and tests may. Only
   `windtunnel.importers` imports `yfinance` and `exchange_calendars`, which are an
   optional extra.
-- Order management does not import the Engine. The Run layer wires the Engine's
-  reference-price function into it, because internal crosses settle at the reference
-  price (ADR 0003).
+- Order management does not import the Engine. The Engine supplies the reference price
+  at a decision's fill slot when it triggers the settlement of that decision's internal
+  crosses (ADR 0003), so fill slot and reference price are computed only in
+  `windtunnel.engine`.
 
 ### Wiring
 
@@ -188,11 +194,16 @@ signatures are fixed in code by the walking skeleton
   ([ADR 0005](0005-strategy-interface.md)).
 - Report fills and expiries by order ID in windtunnel types in step 1: fills to Order
   management and Portfolio accounting, expiries to Order management; then pass the
-  commission Portfolio accounting computed for each fill on to Order management. An
+  commission lines Portfolio accounting computed for each fill on to Order management. An
   event-driven backend's adapter only buffers its events until step 1; Order management
   builds the intent book and the next decision's feedback from them
   ([ADR 0001](0001-causality-contract.md), [ADR 0003](0003-decision-pipeline.md),
   [ADR 0005](0005-strategy-interface.md)).
+- In step 1, trigger the settlement of the internal crosses of each decision whose fill
+  slot is due, with the reference price at that slot, in the same pass as that decision's
+  net orders; in the final step, expire the crosses of each decision whose fill slot lies
+  after the period end with "after end of period". A decision without crosses is a no-op
+  ([ADR 0003](0003-decision-pipeline.md)).
 - Be named by the run config's `backend` field, which is part of the run config ID;
   take randomness only from a `seed` parameter
   ([ADR 0004](0004-run-config-and-provenance.md)).
@@ -217,7 +228,7 @@ signatures are fixed in code by the walking skeleton
   its own interface and the kernel.
 - The kernel holds no logic beyond validation and the two canonical-form and
   construction functions of the kernel row, so other shared behaviour (e.g. the reference
-  price) lives in the layer that owns it and is wired by the Run layer. A further kernel
+  price) lives in the layer that owns it. A further kernel
   function needs an amendment of this ADR.
 - Rules out: backends importing each other, the Engine importing a backend, Portfolio
   accounting or the Cost model knowing the Engine, and framework code importing

@@ -33,6 +33,10 @@ adding `audit_records`, `audit_legs` and `allocations` bumps `result_schema_vers
 Amended: 2026-11-22 ([#60](https://github.com/alphachain-trading/windtunnel/issues/60)): per-intent PnL uses the intent
 book's arithmetic.
 
+Amended: 2026-11-22 ([#61](https://github.com/alphachain-trading/windtunnel/issues/61)):
+fee lines are split by the largest-remainder method instead of half-even with the last
+allocation taking the difference, which could give a negative share.
+
 ## Context
 
 [#10](https://github.com/alphachain-trading/windtunnel/issues/10) asks what a run result
@@ -146,14 +150,13 @@ allocation `price` is null and `commission_share` is 0.00. `allocations.order_id
 `price` is the fill price or the cross's reference price. Orders join to `fills`, and
 `cost_lines.fill_id` joins to `fills`.
 
-**Commission shares.** Commission shares are stored on the allocation, because
-otherwise Analysis would have to re-implement the pro-rata rule. ADR 0003 splits "the
-commission" with the last allocation taking the difference, while ADR 0004 splits each
-fee line onto the market allocations. We resolve this: each fee line of a net order is
-split pro rata by quantity, rounded to the cent half-even, with the last allocation
-taking the difference; `commission_share` is the sum over the fee lines of an
-allocation's shares. The shares of an order's allocations therefore add up to its fee
-lines exactly.
+**Commission shares.** Commission shares are stored on the allocation, because otherwise
+Analysis would have to re-implement the pro-rata rule. ADR 0003 originally split "the
+commission" with the last allocation taking the difference, while ADR 0004 splits each fee
+line onto the market allocations. We resolve this: each fee line of a net order is split
+pro rata by quantity in cents by the largest-remainder method of ADR 0003 (Netting);
+`commission_share` is the sum over the fee lines of an allocation's shares. The shares of
+an order's allocations therefore add up to its fee lines exactly, and none is negative.
 
 **Column types.** Money is decimal128 with precision 38 and a fixed scale per column:
 cash, cost amounts, dividend amounts and commission shares at scale 2
