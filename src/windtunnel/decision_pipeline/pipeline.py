@@ -1,17 +1,19 @@
 """The decision pipeline of one run (ADR 0003, Pipeline; ADR 0005, In the pipeline).
 
 Strategy → intents → Portfolio construction → proposed orders → Risk manager → netting
-→ orders. The intent lifecycle is #59. Opposite allocations on one instrument, and any
-order with more than one market allocation, fail the run (#61).
+→ orders. The intent lifecycle is #59; internal crosses and the commission split are
+#61.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from fractions import Fraction
 from typing import Final
 
+from windtunnel.decision_pipeline.netting import cross_split
 from windtunnel.decision_pipeline.portfolio_construction import PortfolioConstruction, Target
 from windtunnel.decision_pipeline.risk_manager import ProposedOrder, RiskManager
 from windtunnel.kernel import (
@@ -395,19 +397,23 @@ class DecisionPipeline:
                     by_instrument.setdefault(instrument, []).append(
                         Allocation(key[0], key[1], instrument, quantity)
                     )
+        # The offsetting part is an internal cross, the net remainder an order carrying
+        # its market allocations; an intent leg has at most one of each, and an
+        # instrument whose allocations cancel sends no order (ADR 0003, Netting).
         orders = []
         for instrument in sorted(by_instrument):
             allocations = by_instrument[instrument]
-            if len({a.quantity > 0 for a in allocations}) > 1:
-                raise DecisionPipelineError(
-                    f"opposite allocations on {instrument} need an internal cross (#61)"
-                )
-            if len(allocations) > 1:
-                # Until #61 an order has exactly one market allocation, which takes all
-                # commission lines; the pro-rata commission split is #61.
-                raise DecisionPipelineError(
-                    f"{len(allocations)} market allocations on {instrument} in one order: "
-                    "the commission split is #61"
-                )
-            orders.append(self._order_management.place_order(session, instrument, allocations))
+            crossed_parts = cross_split([a.quantity for a in allocations])
+            crossed = [
+                replace(a, quantity=c) for a, c in zip(allocations, crossed_parts, strict=True) if c
+            ]
+            market = [
+                replace(a, quantity=a.quantity - c)
+                for a, c in zip(allocations, crossed_parts, strict=True)
+                if a.quantity != c
+            ]
+            if crossed:
+                self._order_management.record_crosses(session, instrument, crossed)
+            if market:
+                orders.append(self._order_management.place_order(session, instrument, market))
         return orders
