@@ -16,8 +16,10 @@ trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
 
 mkdir "$work/source" "$work/demo" "$work/data"
 git -C "$repo" archive HEAD | tar -x -C "$work/source"
-"$python" -m pip wheel --quiet --no-deps --wheel-dir "$work/dist" "$work/source"
+# The wheel is built with the fresh venv's pip: a uv-created venv has no pip, so
+# "$python" may not have one (#32).
 "$python" -m venv "$work/venv"
+"$work/venv/bin/python" -m pip wheel --quiet --no-deps --wheel-dir "$work/dist" "$work/source"
 "$work/venv/bin/python" -m pip install --quiet "$work"/dist/windtunnel-*.whl
 cp "$repo/demos/first_run.py" "$work/demo/"
 
