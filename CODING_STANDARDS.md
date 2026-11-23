@@ -1,8 +1,9 @@
 # Coding standards
 
-Judgement rules that no tool checks. Read before planning an issue; `/code-review`
-checks against them. Mechanical rules belong in ruff, mypy, import-linter or a test,
-not here. A rule that has not prevented a real mistake is removed.
+Judgement rules that no tool checks. Read before planning an issue;
+`/mattpocock-skills:code-review` checks against them. Mechanical rules belong in ruff,
+mypy, import-linter or a test, not here. A rule that has not prevented a real mistake is
+removed.
 
 ## Design
 
@@ -33,8 +34,10 @@ not here. A rule that has not prevented a real mistake is removed.
 10. A rounded total is apportioned by the largest-remainder method, ties in processing
     order: the shares add up exactly and none is negative. Never "the last takes the
     difference".
-11. A float enters exact arithmetic through its stored value (`Fraction(repr(f))`), never
-    through a float product.
+11. A float enters exact arithmetic only through the conversion an ADR names:
+    `price_from_float` for prices (ADR 0006), its stored decimal form
+    (`Fraction(repr(f))`) for the scale factor (ADR 0003, ADR 0005); never through a
+    float product. A new entry point needs an ADR decision first.
 
 ## Tests
 
@@ -47,9 +50,9 @@ not here. A rule that has not prevented a real mistake is removed.
 
 ## Docs and stored formats
 
-15. An ADR or glossary change updates every parallel text in other ADRs and the glossary in
-    the same commit: `git grep -i` its key terms, and list each hit in the plan with its new
-    wording or "unchanged". Formats of the snapshot and run config belong in their ADR, not
-    only in docstrings.
+15. An ADR, glossary or coding-standards change updates every parallel text in other ADRs
+    and the glossary in the same commit: `git grep -i` its key terms, and list each hit in
+    the plan with its new wording or "unchanged". Formats of the snapshot and run config
+    belong in their ADR, not only in docstrings.
 16. Every stored format (snapshot, run config, run result, each artifact kind) has a test that
     pins its layout to its version number, like `test_the_result_schema_is_pinned_to_its_version`.
