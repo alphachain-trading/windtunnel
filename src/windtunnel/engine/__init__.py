@@ -4,6 +4,7 @@ See docs/adr/0008-architecture.md
 """
 
 from windtunnel.engine.data_view import MarketData, data_view, load_market_data
+from windtunnel.engine.dividend import ex_session_dividends
 from windtunnel.engine.engine import DecisionPipeline, Engine
 from windtunnel.engine.mark_price import mark_prices
 from windtunnel.engine.reference_price import fill_slot, reference_price
@@ -17,6 +18,7 @@ __all__ = [
     "MarketData",
     "SessionLoopError",
     "data_view",
+    "ex_session_dividends",
     "fill_slot",
     "load_market_data",
     "mark_prices",

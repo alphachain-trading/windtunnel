@@ -1,11 +1,12 @@
-"""Data view (ADR 0005, Data view). Stage 1 subset (#53): sessions, instruments, bars.
-
-Events and instrument attributes are #58.
+"""Data view (ADR 0005, Data view): sessions, instruments, bars, corporate-action events
+and instrument attributes.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
@@ -23,6 +24,32 @@ class BarField(StrEnum):
     LOW = "low"
     CLOSE = "close"
     VOLUME = "volume"
+
+
+@dataclass(frozen=True, slots=True)
+class DividendEvent:
+    """A cash dividend (glossary: Corporate action), in the snapshot's price basis.
+
+    `available_at` is a timezone-aware UTC instant (ADR 0002, Availability time).
+    """
+
+    instrument: Instrument
+    ex_session: Session
+    available_at: datetime
+    cash_per_share: float
+
+
+@dataclass(frozen=True, slots=True)
+class SplitEvent:
+    """A split (glossary: Corporate action); `ratio` is new shares per old share (ADR 0002).
+
+    `available_at` is a timezone-aware UTC instant (ADR 0002, Availability time).
+    """
+
+    instrument: Instrument
+    ex_session: Session
+    available_at: datetime
+    ratio: float
 
 
 class DataView(Protocol):
@@ -51,5 +78,26 @@ class DataView(Protocol):
 
         `instruments` selects and orders columns (all if None); `lookback` keeps the
         last `lookback` sessions (all if None).
+        """
+        ...
+
+    def dividends(self) -> tuple[DividendEvent, ...]:
+        """The dividends of the universe with ex-session at or after history start and
+        `available_at` at or before the cutoff session's close, by (ex-session,
+        instrument) (D3, D9 on #58)."""
+        ...
+
+    def splits(self) -> tuple[SplitEvent, ...]:
+        """The splits of the universe with ex-session at or after history start and
+        `available_at` at or before the cutoff session's close, by (ex-session,
+        instrument) (D3, D9 on #58)."""
+        ...
+
+    def instrument_attributes(self) -> Mapping[Instrument, Mapping[str, str]]:
+        """Read-only: each instrument of the universe to its attributes (name to value).
+
+        An instrument without attributes maps to an empty mapping; a null attribute is
+        left out (D4, D8 on #58). Static as of `fetched_at`, so they contain look-ahead
+        (ADR 0005, Consequences).
         """
         ...

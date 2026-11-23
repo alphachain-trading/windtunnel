@@ -7,7 +7,7 @@ the run's period is Monday 2026-03-09 to Friday 2026-03-13, with history from 03
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -36,7 +36,7 @@ from windtunnel.kernel import (
     StrategyEntry,
 )
 from windtunnel.run import run
-from windtunnel.strategy_interface import BarField, DataView
+from windtunnel.strategy_interface import BarField, DataView, DividendEvent, SplitEvent
 
 AAA = Instrument("AAA")
 FIRST = Session(date(2026, 3, 2))
@@ -160,6 +160,16 @@ class _OneSessionEarly:
     ) -> NDArray[np.float64]:
         rows = self.view.bars(field, instruments)[:-1]
         return rows if lookback is None else rows[len(rows) - lookback :]
+
+    # The scripted strategy reads only `sessions`; events and attributes pass through.
+    def dividends(self) -> tuple[DividendEvent, ...]:
+        return self.view.dividends()
+
+    def splits(self) -> tuple[SplitEvent, ...]:
+        return self.view.splits()
+
+    def instrument_attributes(self) -> Mapping[Instrument, Mapping[str, str]]:
+        return self.view.instrument_attributes()
 
 
 def test_a_refit_with_the_previous_sessions_data_view_fails(
