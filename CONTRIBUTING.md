@@ -68,7 +68,7 @@ ruff check . && ruff format --check . && mypy . && lint-imports \
 `set -o pipefail` keeps a failing step failing when the gate's output is piped (e.g.
 into `tail`); without it a pipe returns only the last command's status.
 
-If the diff touches `src/`, `tests/`, `scripts/`, `demos/`, `docs/adr/` or `GLOSSARY.md`, then run `/mattpocock-skills:code-review` on the branch diff; fix each finding or justify it in the PR.
+If the diff touches `src/`, `tests/`, `scripts/`, `demos/`, `docs/adr/` or `GLOSSARY.md`, then run `/mattpocock-skills:code-review` on the branch diff; fix each finding or justify it in the PR. Write the PR description as a draft file first (see PR description) and pass it to the review with the issue, so the spec axis checks the recorded decisions and evidence; then open the PR with `gh pr create --body-file <draft>`.
 
 After the merge of an issue with design work, the owner starts `/mattpocock-skills:retro` in the same session.
 
