@@ -21,6 +21,12 @@ from windtunnel.snapshot import (
 )
 from windtunnel.snapshot import build_snapshot as _build
 
+# The calendar's local open and close time and its time zone, shared with tests that need
+# a session's open or close instant (D3 on #66).
+OPEN_TIME = time(9, 30)
+CLOSE_TIME = time(16, 0)
+TIMEZONE = "America/New_York"
+
 
 def build_snapshot(
     store: Path,
@@ -48,9 +54,9 @@ def build_snapshot(
             generator_parameters=ExplicitParameters(
                 calendar=CalendarParameters(
                     sessions=sessions,
-                    open_time=time(9, 30),
-                    close_time=time(16, 0),
-                    timezone="America/New_York",
+                    open_time=OPEN_TIME,
+                    close_time=CLOSE_TIME,
+                    timezone=TIMEZONE,
                 ),
                 bars=bars,
                 dividends=tuple(dividends),
