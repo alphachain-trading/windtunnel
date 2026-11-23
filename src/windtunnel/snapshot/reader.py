@@ -63,14 +63,18 @@ def read_snapshot(store: Path, snapshot_id: str) -> Snapshot:
         if expected is None:
             raise SnapshotError(f"snapshot {snapshot_id}: the manifest lists no hash for {file}")
         try:
-            data = (directory / file).read_bytes()
+            # An Arrow-owned buffer, not Python `bytes`: pyarrow releases the parsed
+            # buffer on its thread pool, possibly after interpreter finalisation, and
+            # releasing a Python-owned buffer needs the GIL (#129).
+            with pa.OSFile(str(directory / file), "rb") as source:
+                buffer = source.read_buffer()
         except FileNotFoundError:
             raise SnapshotError(f"snapshot {snapshot_id}: {file} is listed but missing") from None
-        if hashlib.sha256(data).hexdigest() != expected:
+        if hashlib.sha256(buffer).hexdigest() != expected:
             raise SnapshotError(
                 f"snapshot {snapshot_id}: {file} does not match its hash in the manifest"
             )
-        tables[name] = pq.read_table(pa.BufferReader(data))
+        tables[name] = pq.read_table(pa.BufferReader(buffer))
     return Snapshot(snapshot_id=snapshot_id, manifest=manifest, **tables)
 
 
