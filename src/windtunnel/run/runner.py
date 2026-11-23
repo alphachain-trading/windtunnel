@@ -2,7 +2,7 @@
 
 Provenance and the run ID follow the decision on #63: the run ID is the SHA-256 of the
 canonical (run config ID, code identity, environment); git is retrieval metadata only
-(`windtunnel.run.provenance`). Run's preconditions on the snapshot are #54.
+(`windtunnel.run.provenance`). Run's preconditions are in `windtunnel.run.preconditions`.
 
 An invalid run config yields no run: it fails before the run ID, with no run log and no
 run result. Failures during a run go to the run log (decision 1 on the implementation
@@ -51,6 +51,7 @@ from windtunnel.run.data_root import ResolvedDataRoot, resolve_data_root
 from windtunnel.run.errors import RunError
 from windtunnel.run.logs import run_logging
 from windtunnel.run.normalization import normalize_run_config, resolve_component
+from windtunnel.run.preconditions import check_preconditions
 from windtunnel.run.provenance import local_modules_loaded_since, record_provenance
 from windtunnel.snapshot import read_snapshot
 from windtunnel.strategy_interface import Strategy
@@ -272,6 +273,7 @@ def _execute(
         risk_manager=cast(RiskManager, risk_manager),
         order_management=order_management,
     )
+    check_preconditions(config, snapshot, cast(Strategy, strategy))
     backend.run(config, snapshot, pipeline, accounting, order_management)
     # The code identity covers only what was loaded at run start (decision 4 on #63).
     loaded_during_run = local_modules_loaded_since(loaded_at_start)

@@ -40,6 +40,10 @@ Amended: 2026-11-20 ([#68](https://github.com/alphachain-trading/windtunnel/issu
 Amended: 2026-11-21 ([#64](https://github.com/alphachain-trading/windtunnel/issues/64)): demos use the
 normal data root; the per-demo data root of #84 is removed.
 
+Amended: 2026-11-23 ([#54](https://github.com/alphachain-trading/windtunnel/issues/54)): the
+reader, not Run, verifies the snapshot's integrity; it rejects an unknown
+`snapshot_schema_version` before parsing the rest of the manifest.
+
 ## Context
 
 Every run is bound to a frozen market-data snapshot, and no live data enters a run or a
@@ -135,11 +139,11 @@ holds the full snapshot ID and no path; the run result records it.
 
 **Immutability, guaranteed rather than promised.** The writer builds a snapshot in a
 temporary directory, then renames it atomically to `<store>/<snapshot-id>/`. It refuses
-to write to an existing ID and makes the tree read-only. Run verifies every file hash
-against the manifest, and the manifest against the ID, before the first step and fails
-on any mismatch. Readers take no locks; parallel runs are safe because nothing writes
-after the rename. Permissions only guard against accidents; the hash check is the
-guarantee.
+to write to an existing ID and makes the tree read-only. The reader verifies every file
+hash against the manifest, and the manifest against the ID, on every read and fails on any
+mismatch, so a run fails before its first step. Readers take no locks; parallel runs are
+safe because nothing writes after the rename. Permissions only guard against accidents;
+the hash check is the guarantee.
 
 **Data root.** All runtime data lives under one data root, a local directory outside the
 code repository, with the fixed subdirectories `snapshots/` (snapshot store), `runs/` (run
@@ -160,7 +164,9 @@ the run config.
 **Reading.** The reader loads a snapshot by ID from a snapshot store into an immutable
 in-memory snapshot: its ID, the typed manifest and one Arrow table per table (`bars`,
 `dividends`, `splits`, `instruments`, `calendar`), in the long format of the files. It
-does not pivot or convert; building the dense data view is the Engine's job.
+verifies the manifest and every file hash and rejects an unknown `snapshot_schema_version`
+(see Immutability, Schema evolution). It does not pivot or convert; building the dense data
+view is the Engine's job.
 
 **Snapshot store.** The snapshot store is the `snapshots/` subdirectory of the data root,
 shared by all runs on the machine. It is not a git repository. The download cache
