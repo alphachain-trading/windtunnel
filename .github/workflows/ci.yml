@@ -26,10 +26,10 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy .
+      - run: lint-imports
+      - run: python scripts/architecture_graph.py check
       - run: python -m pytest -q
       - name: Copied demo runs from a non-editable install (#63)
         run: bash scripts/copied_demo_acceptance.sh
         env:
           PYTHON: python
-      - run: lint-imports
-      - run: python scripts/architecture_graph.py check
