@@ -1,6 +1,7 @@
 ---
 description: Merge an approved PR, clean up locally and verify the result on GitHub
 argument-hint: <PR number>
+disable-model-invocation: true
 ---
 
 Merge PR #$ARGUMENTS. Running this command is the owner's merge approval (CONTRIBUTING.md,
