@@ -32,12 +32,12 @@ class Strategy(Protocol):
 
     @property
     def price_basis(self) -> PriceBasis:
-        """The price basis the strategy requires; checked by Run (#54)."""
+        """The price basis the strategy requires; checked by Run."""
         ...
 
     @property
     def min_history(self) -> int:
-        """Minimum history in sessions, computed from the parameters; checked by Run (#54)."""
+        """Minimum history in sessions, computed from the parameters; checked by Run."""
         ...
 
     def refit(self, ctx: RefitContext) -> None:

@@ -162,9 +162,6 @@ def reference_session_loop(
         snapshot, config.instruments, config.history_start, config.period_end
     )
     sessions = market_data.sessions
-    for name in ("history_start", "period_start", "period_end"):
-        if getattr(config, name) not in sessions:
-            raise SessionLoopError(f"{name} {getattr(config, name)} is not a snapshot session")
     # Over the snapshot's whole calendar, not the period's (decision 1 on #56); the period
     # only selects the refit sessions on which the refit is called. The snapshot schema
     # makes the column non-null (ADR 0002).
@@ -198,8 +195,8 @@ def reference_session_loop(
         )
         fates = _fates(session, order_management)
         _log_summary(f"session {session}", len(orders), counts, accounting, fates)
-    if view is None:
-        raise SessionLoopError("the period has no session")
+    # Run's preconditions make `period_start` a session, so the period has one at least.
+    assert view is not None
     # Final step: book the remaining (0, close) fills of `period_end`, expire the crosses
     # and orders of the decisions whose fill slot lies after it, close the ledger rows of
     # `period_end`.

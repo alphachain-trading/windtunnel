@@ -154,7 +154,8 @@ class RunConfig:
     """The immutable specification of exactly one run (glossary: Run config).
 
     Every field is required. `instruments` is stored sorted. Checks that need the
-    snapshot (sessions of its calendar, instruments in it) belong to Run (#54).
+    snapshot (sessions of its calendar, instruments in it) belong to Run
+    (`windtunnel.run.preconditions`).
     """
 
     config_schema_version: int
