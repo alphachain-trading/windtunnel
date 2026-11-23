@@ -10,9 +10,11 @@
 <!-- From the issue, its recorded decisions and the approved plan; "none" if none. -->
 
 ## Evidence
-<!-- Tests that pin the new behaviour; mutation probes with the observed failures;
-     every test added for a fix or guard, shown to fail with the fix reverted (observed
-     failure here); fingerprint of demos/first_run before and after. -->
+<!-- Tests that pin the new behaviour; mutation probes with the observed failures
+     (run each with `python scripts/mutation_probe.py <file> <old> <new> <target>...`
+     and paste its output); every test added for a fix or guard, shown to fail with the
+     fix reverted (observed failure here); fingerprint of demos/first_run before and
+     after. -->
 
 ## Merge danger
 <!-- Door: one-way (hard to reverse: schema, stored data, public interface) or two-way.
