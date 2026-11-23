@@ -61,8 +61,8 @@ Before opening a PR run, from the project root:
 
 ```
 set -o pipefail
-ruff check . && ruff format --check . && mypy . && python -m pytest -q \
-  && lint-imports && python scripts/architecture_graph.py check
+ruff check . && ruff format --check . && mypy . && lint-imports \
+  && python scripts/architecture_graph.py check && python -m pytest -q
 ```
 
 `set -o pipefail` keeps a failing step failing when the gate's output is piped (e.g.
