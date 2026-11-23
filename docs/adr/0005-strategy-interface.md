@@ -25,6 +25,9 @@ Amended: 2026-11-22 ([#61](https://github.com/alphachain-trading/windtunnel/issu
 crossed allocations enter the intent book's arithmetic at the cross's reference price,
 replayed in decision order.
 
+Amended: 2026-11-23 ([#58](https://github.com/alphachain-trading/windtunnel/issues/58)):
+instrument attributes are static as of `fetched_at` and contain look-ahead.
+
 ## Context
 
 [#9](https://github.com/alphachain-trading/windtunnel/issues/9) asks what a strategy
@@ -349,6 +352,8 @@ feedback and the intent book outside the backend (ADR 0001, ADR 0008). Nothing i
 - One small interface serves single-instrument, multi-leg and cross-sectional strategies;
   a strategy never touches orders, quantities, the portfolio view or the snapshot.
 - Causality holds by construction and costs no per-session copy.
+- Instrument attributes are static as of `fetched_at` and contain look-ahead: a later
+  change, e.g. a sector reclassification, is visible at every cutoff.
 - Per-intent PnL is available to the strategy without its own bookkeeping; attribution
   of borrow and dividends stays open (ADR 0003).
 - Strategies must handle leg risk and framework-initiated reductions themselves; the
