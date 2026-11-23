@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import stat
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -122,13 +123,13 @@ def test_a_data_file_listed_in_the_manifest_but_missing_fails_with_a_snapshot_er
     )
 
 
-def test_an_unknown_snapshot_schema_version_is_rejected(data_root: Path, snapshot_id: str) -> None:
-    # The manifest is rewritten and the snapshot re-IDed, so the ID check passes and only
-    # the version is wrong.
+def reid_with_changed_manifest(
+    data_root: Path, snapshot_id: str, change: Callable[[dict[str, Any]], None]
+) -> str:
+    """Copy a snapshot under the ID of its changed manifest, so the ID check passes."""
     source = snapshot_dir(data_root, snapshot_id)
     raw: dict[str, Any] = json.loads((source / "manifest.json").read_bytes())
-    unknown = SNAPSHOT_SCHEMA_VERSION + 1
-    raw["snapshot_schema_version"] = unknown
+    change(raw)
     data = canonical_bytes(raw)
     new_id = hashlib.sha256(data).hexdigest()
     target = source.parent / new_id
@@ -136,11 +137,68 @@ def test_an_unknown_snapshot_schema_version_is_rejected(data_root: Path, snapsho
     for path in source.iterdir():
         (target / path.name).write_bytes(path.read_bytes())
     (target / "manifest.json").write_bytes(data)
+    return new_id
+
+
+def set_version(version: object) -> Callable[[dict[str, Any]], None]:
+    def change(raw: dict[str, Any]) -> None:
+        raw["snapshot_schema_version"] = version
+
+    return change
+
+
+def test_an_unknown_snapshot_schema_version_is_rejected(data_root: Path, snapshot_id: str) -> None:
+    unknown = SNAPSHOT_SCHEMA_VERSION + 1
+    new_id = reid_with_changed_manifest(data_root, snapshot_id, set_version(unknown))
     assert_fails_without_run_result(
         make_config(new_id, LONG_AND_SHORT),
         data_root,
         SnapshotError,
         rf"unknown snapshot_schema_version {unknown}",
+    )
+
+
+def test_a_boolean_snapshot_schema_version_is_rejected(data_root: Path, snapshot_id: str) -> None:
+    # JSON `true` equals the integer 1 in Python, the current version.
+    assert SNAPSHOT_SCHEMA_VERSION == 1
+    new_id = reid_with_changed_manifest(data_root, snapshot_id, set_version(True))
+    assert_fails_without_run_result(
+        make_config(new_id, LONG_AND_SHORT),
+        data_root,
+        SnapshotError,
+        r"unknown snapshot_schema_version True",
+    )
+
+
+def test_the_schema_version_is_checked_before_the_file_hashes(
+    data_root: Path, snapshot_id: str
+) -> None:
+    # The manifest of version + 1 is not read further, so its tampered file goes unseen.
+    new_id = reid_with_changed_manifest(
+        data_root, snapshot_id, set_version(SNAPSHOT_SCHEMA_VERSION + 1)
+    )
+    bars = snapshot_dir(data_root, new_id) / "bars.parquet"
+    bars.write_bytes(bars.read_bytes() + b"\0")
+    assert_fails_without_run_result(
+        make_config(new_id, LONG_AND_SHORT),
+        data_root,
+        SnapshotError,
+        r"unknown snapshot_schema_version",
+    )
+
+
+def test_a_data_file_the_manifest_lists_no_hash_for_fails(
+    data_root: Path, snapshot_id: str
+) -> None:
+    def drop_hash(raw: dict[str, Any]) -> None:
+        del raw["file_hashes"]["splits.parquet"]
+
+    new_id = reid_with_changed_manifest(data_root, snapshot_id, drop_hash)
+    assert_fails_without_run_result(
+        make_config(new_id, LONG_AND_SHORT),
+        data_root,
+        SnapshotError,
+        r"the manifest lists no hash for splits\.parquet",
     )
 
 
