@@ -2,12 +2,16 @@
 
 The reader loads a snapshot by snapshot ID into an immutable `Snapshot`: the typed
 manifest and one Arrow table per snapshot table, in the long format of the files. It
-does not pivot or convert; the Engine builds the data view (#53). Verifying file hashes
-and rejecting an unknown snapshot schema version belong to Run (#54).
+does not pivot or convert; the Engine builds the data view (#53).
+
+`read_snapshot` verifies the manifest against the snapshot ID and every file against its
+hash in the manifest, and rejects an unknown snapshot schema version, with a
+`SnapshotError`; there is no unverified read.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,7 +21,7 @@ import pyarrow.parquet as pq
 
 from windtunnel.snapshot import schema
 from windtunnel.snapshot.errors import SnapshotError, SnapshotNotFoundError
-from windtunnel.snapshot.manifest import Manifest, parse_manifest
+from windtunnel.snapshot.manifest import Manifest, parse_manifest, snapshot_id_of
 from windtunnel.snapshot.request import SnapshotRequest
 
 _SNAPSHOT_ID = re.compile(r"[0-9a-f]{64}")
@@ -43,10 +47,27 @@ def read_snapshot(store: Path, snapshot_id: str) -> Snapshot:
     directory = store / snapshot_id
     if not directory.is_dir():
         raise SnapshotNotFoundError(f"no snapshot {snapshot_id} in {store}")
-    manifest = parse_manifest((directory / schema.MANIFEST_FILE).read_bytes())
-    tables = {
-        name: pq.read_table(directory / schema.file_name(name)) for name in schema.TABLE_NAMES
-    }
+    manifest_data = (directory / schema.MANIFEST_FILE).read_bytes()
+    if snapshot_id_of(manifest_data) != snapshot_id:
+        raise SnapshotError(
+            f"snapshot {snapshot_id}: {schema.MANIFEST_FILE} does not hash to the snapshot ID"
+        )
+    manifest = parse_manifest(manifest_data)
+    tables = {}
+    for name in schema.TABLE_NAMES:
+        file = schema.file_name(name)
+        expected = manifest.file_hashes.get(file)
+        if expected is None:
+            raise SnapshotError(f"snapshot {snapshot_id}: the manifest lists no hash for {file}")
+        try:
+            data = (directory / file).read_bytes()
+        except FileNotFoundError:
+            raise SnapshotError(f"snapshot {snapshot_id}: {file} is listed but missing") from None
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise SnapshotError(
+                f"snapshot {snapshot_id}: {file} does not match its hash in the manifest"
+            )
+        tables[name] = pq.read_table(pa.BufferReader(data))
     return Snapshot(snapshot_id=snapshot_id, manifest=manifest, **tables)
 
 

@@ -18,6 +18,7 @@ from typing import Any
 from uuid import UUID
 
 from windtunnel.kernel import Instrument, Session
+from windtunnel.snapshot import schema
 from windtunnel.snapshot.errors import SnapshotError
 from windtunnel.snapshot.request import (
     Bar,
@@ -80,8 +81,18 @@ def manifest_bytes(manifest: Manifest) -> bytes:
 
 
 def parse_manifest(data: bytes) -> Manifest:
-    """Parse the bytes of `manifest.json` into a typed manifest."""
+    """Parse the bytes of `manifest.json` into a typed manifest.
+
+    An unknown `snapshot_schema_version` raises `SnapshotError` before the rest of the
+    manifest is read (ADR 0002, Schema evolution).
+    """
     raw = json.loads(data.decode("utf-8"))
+    version = raw.get("snapshot_schema_version")
+    if version != schema.SNAPSHOT_SCHEMA_VERSION or isinstance(version, bool):
+        raise SnapshotError(
+            f"unknown snapshot_schema_version {version!r}; "
+            f"supported: {schema.SNAPSHOT_SCHEMA_VERSION}"
+        )
     return Manifest(
         snapshot_schema_version=int(raw["snapshot_schema_version"]),
         source=str(raw["source"]),
