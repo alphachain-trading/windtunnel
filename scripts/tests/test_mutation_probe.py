@@ -90,3 +90,24 @@ def test_a_probe_that_cannot_run_changes_nothing(
     assert captured.out == ""
     assert captured.err.startswith(f"mutation probe not run: {reason}")
     assert (root / "calc.py").read_text() == CALC
+
+
+def test_a_failed_write_back_is_reported_not_silent(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The run under probe makes calc.py read-only, so writing it back fails.
+    (root / "test_lock.py").write_text(
+        "import os\nfrom pathlib import Path\n\n\n"
+        "def test_lock():\n    os.chmod(Path(__file__).parent / 'calc.py', 0o444)\n"
+    )
+    try:
+        assert probe(root, "a + b", "a - b", "test_lock.py") == 1
+    finally:
+        (root / "calc.py").chmod(0o644)
+    captured = capsys.readouterr()
+    assert captured.err.startswith(
+        "NOT RESTORED: calc.py differs from its content before the probe"
+        " (write-back error: [Errno 13] Permission denied"
+    )
+    assert "restored:" not in captured.out
+    assert (root / "calc.py").read_text() == CALC.replace("a + b", "a - b")
