@@ -20,11 +20,9 @@ from __future__ import annotations
 
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-from tests.synthetic_snapshots import build_snapshot
 from tests.test_costs import short_bbb
 from tests.test_fill_conventions import (
     CONSTANT,
@@ -34,9 +32,9 @@ from tests.test_fill_conventions import (
     ONE_OPEN,
     ZERO_CLOSE,
     Paths,
-    bars,
     linear_paths,
     linear_pnl,
+    run_paths,
 )
 from tests.test_walking_skeleton import (
     AAA,
@@ -46,8 +44,6 @@ from tests.test_walking_skeleton import (
     S2,
     S3,
     S4,
-    SESSIONS,
-    make_config,
 )
 from windtunnel.kernel import (
     DividendLineRow,
@@ -55,8 +51,7 @@ from windtunnel.kernel import (
     LedgerPositionRow,
     Session,
 )
-from windtunnel.persistence import StoredRunResult, read_run_result
-from windtunnel.run import CompletedRun, run
+from windtunnel.persistence import read_run_result
 from windtunnel.snapshot import Dividend, Split
 
 AAA_CASH_PER_SHARE, BBB_CASH_PER_SHARE = 0.11125, 0.0729
@@ -65,22 +60,6 @@ AAA_CASH_PER_SHARE, BBB_CASH_PER_SHARE = 0.11125, 0.0729
 @pytest.fixture
 def data_root(tmp_path: Path) -> Path:
     return tmp_path / "data"
-
-
-def run_paths(
-    data_root: Path,
-    paths: Paths,
-    schedule: tuple[Any, ...],
-    dividends: tuple[Dividend, ...] = (),
-    splits: tuple[Split, ...] = (),
-    **changes: Any,
-) -> tuple[CompletedRun, StoredRunResult]:
-    """`tests.test_fill_conventions.run_paths` with corporate-action events."""
-    snapshot_id = build_snapshot(
-        data_root / "snapshots", SESSIONS, bars(paths), dividends=dividends, splits=splits
-    )
-    completed = run(make_config(snapshot_id, schedule, **changes), data_root=data_root)
-    return completed, read_run_result(completed.run_dir)
 
 
 def dividends(ex_session: Session) -> tuple[Dividend, ...]:
@@ -105,14 +84,9 @@ def test_a_dividend_is_booked_on_the_long_and_the_short_leg_at_its_ex_session(
     # Hand-verifiable dividend case (ADR 0007). Under every convention the fills lie in
     # S1 or S2, so the closed ledger rows of S2 hold AAA +100 and BBB -50 at ex-session
     # S3: 11.12 - 3.64 = 7.48 enters the cash of S3, on top of the price PnL.
-    completed, stored = run_paths(
-        data_root,
-        linear_paths(),
-        LONG_AND_SHORT,
-        dividends=dividends(S3),
-        fill_convention=convention,
+    completed, tables = run_paths(
+        data_root, linear_paths(), LONG_AND_SHORT, dividends(S3), fill_convention=convention
     )
-    tables = stored.tables
 
     assert tables.dividend_lines == (aaa_line(S3), bbb_line(S3))
     cash = {row.session: row.cash for row in tables.ledger_cash}
@@ -136,11 +110,11 @@ def test_a_fill_in_the_ex_session_gets_no_dividend(
     # before the mark of S2 but the ledger rows of S1 are flat: no dividend. Under
     # (0, close) the fills at close S1 are in the rows of S1, so the decision of S1 gets
     # it; this is also the positive control of the empty cases.
-    _, stored = run_paths(
-        data_root, CONSTANT, LONG_AND_SHORT, dividends=dividends(S2), fill_convention=convention
+    _, tables = run_paths(
+        data_root, CONSTANT, LONG_AND_SHORT, dividends(S2), fill_convention=convention
     )
 
-    assert stored.tables.dividend_lines == expected
+    assert tables.dividend_lines == expected
 
 
 def test_a_held_position_without_a_bar_in_the_ex_session_gets_its_dividend_line(
@@ -152,36 +126,34 @@ def test_a_held_position_without_a_bar_in_the_ex_session_gets_its_dividend_line(
         "AAA": [("10", "10"), ("10", "10"), ("10", "10"), None, ("10", "10")],
         "BBB": CONSTANT["BBB"],
     }
-    _, stored = run_paths(
+    _, tables = run_paths(
         data_root,
         paths,
         LONG_AND_SHORT,
-        dividends=(Dividend(AAA, S3, AAA_CASH_PER_SHARE),),
+        (Dividend(AAA, S3, AAA_CASH_PER_SHARE),),
         fill_convention=ONE_OPEN,
     )
 
-    assert stored.tables.dividend_lines == (aaa_line(S3),)
-    assert LedgerPositionRow(S3, AAA, 100, Decimal("10.000000"), True) in (
-        stored.tables.ledger_positions
-    )
+    assert tables.dividend_lines == (aaa_line(S3),)
+    assert LedgerPositionRow(S3, AAA, 100, Decimal("10.000000"), True) in tables.ledger_positions
 
 
 def test_zero_dividend_lines_and_unheld_instruments_are_not_booked(data_root: Path) -> None:
     # D1 on #58; only BBB -50 is held. AAA at S3 is not held: no line. BBB 0.00009 at S3:
     # -50 * 0.000090 = -0.0045 -> -0.00, not booked. BBB 0.0729 at S4 is booked: the
     # positive control.
-    _, stored = run_paths(
+    _, tables = run_paths(
         data_root,
         CONSTANT,
         (short_bbb(S1),),
-        dividends=(
+        (
             Dividend(AAA, S3, 0.5),
             Dividend(BBB, S3, 0.00009),
             Dividend(BBB, S4, BBB_CASH_PER_SHARE),
         ),
     )
 
-    assert stored.tables.dividend_lines == (bbb_line(S4),)
+    assert tables.dividend_lines == (bbb_line(S4),)
 
 
 @pytest.mark.parametrize("convention", CONVENTIONS, ids=CONVENTION_IDS)
@@ -192,7 +164,7 @@ def test_a_split_changes_nothing(tmp_path: Path, convention: FillConvention) -> 
     def fingerprint(
         name: str, dividend_events: tuple[Dividend, ...] = (), split_events: tuple[Split, ...] = ()
     ) -> str:
-        _, stored = run_paths(
+        completed, _ = run_paths(
             tmp_path / name,
             linear_paths(),
             LONG_AND_SHORT,
@@ -200,7 +172,7 @@ def test_a_split_changes_nothing(tmp_path: Path, convention: FillConvention) -> 
             split_events,
             fill_convention=convention,
         )
-        return stored.fingerprint
+        return read_run_result(completed.run_dir).fingerprint
 
     split_free = fingerprint("split-free")
 
