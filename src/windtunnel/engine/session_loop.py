@@ -11,6 +11,7 @@ from functools import partial
 from typing import cast
 
 from windtunnel.engine.data_view import data_view, load_market_data
+from windtunnel.engine.dividend import ex_session_dividends
 from windtunnel.engine.engine import DecisionPipeline
 from windtunnel.engine.mark_price import mark_prices
 from windtunnel.engine.reference_price import fill_slot, reference_price
@@ -73,11 +74,12 @@ class _Settlement:
         self.open: Session | None = None
 
     def mark(self, view: DataView) -> dict[Instrument, MarkPrice]:
-        """Step 2: mark-to-market at the close of the view's last session; returns the
-        marks, computed once, for the decision pipeline (D2 on #60)."""
+        """Step 2: mark-to-market at the close of the view's last session, with the
+        dividends whose ex-session it is (D2 on #58); returns the marks, computed once,
+        for the decision pipeline (D2 on #60)."""
         session = view.sessions[-1]
         marks = mark_prices(view)
-        self._accounting.mark_to_market(session, marks)
+        self._accounting.mark_to_market(session, marks, ex_session_dividends(view))
         self.open = session
         return marks
 
@@ -181,7 +183,8 @@ def reference_session_loop(
         due, queued = _split(queued, session)
         settlement.settle(due, view, counts)
         settlement.close()
-        # Step 2: mark-to-market at close t; the ledger rows of t stay open.
+        # Step 2: mark-to-market at close t, with borrow and the dividends of ex-session t;
+        # the ledger rows of t stay open.
         marks = settlement.mark(view)
         # Step 3: on a refit session the refit, then the decision pipeline, both with the
         # same data view; the pipeline values the intent book with the marks of step 2.
