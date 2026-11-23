@@ -47,7 +47,10 @@ def read_snapshot(store: Path, snapshot_id: str) -> Snapshot:
     directory = store / snapshot_id
     if not directory.is_dir():
         raise SnapshotNotFoundError(f"no snapshot {snapshot_id} in {store}")
-    manifest_data = (directory / schema.MANIFEST_FILE).read_bytes()
+    try:
+        manifest_data = (directory / schema.MANIFEST_FILE).read_bytes()
+    except FileNotFoundError:
+        raise SnapshotError(f"snapshot {snapshot_id}: {schema.MANIFEST_FILE} is missing") from None
     if snapshot_id_of(manifest_data) != snapshot_id:
         raise SnapshotError(
             f"snapshot {snapshot_id}: {schema.MANIFEST_FILE} does not hash to the snapshot ID"

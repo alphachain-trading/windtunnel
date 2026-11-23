@@ -123,6 +123,20 @@ def test_a_data_file_listed_in_the_manifest_but_missing_fails_with_a_snapshot_er
     )
 
 
+def test_a_snapshot_without_a_manifest_fails_with_a_snapshot_error(
+    data_root: Path, snapshot_id: str
+) -> None:
+    directory = snapshot_dir(data_root, snapshot_id)
+    make_writable(directory)
+    (directory / "manifest.json").unlink()
+    assert_fails_without_run_result(
+        make_config(snapshot_id, LONG_AND_SHORT),
+        data_root,
+        SnapshotError,
+        r"manifest\.json is missing",
+    )
+
+
 def reid_with_changed_manifest(
     data_root: Path, snapshot_id: str, change: Callable[[dict[str, Any]], None]
 ) -> str:
