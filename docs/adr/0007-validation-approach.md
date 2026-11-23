@@ -15,6 +15,10 @@ Amended: 2026-11-21 ([#63](https://github.com/alphachain-trading/windtunnel/issu
 test components are covered by the code identity instead of strict mode; the golden
 run's test side may be not reproducible without an option.
 
+Amended: 2026-11-23 ([#66](https://github.com/alphachain-trading/windtunnel/issues/66)):
+the probe strategy derives its leg weights and strength from a digest of every visible
+value instead of sums and counts, and opens its intent before updating it.
+
 ## Context
 
 windtunnel has no oracle: nothing has to match statarb_sim, and no external engine is
@@ -144,10 +148,11 @@ slots after close t may differ, including the fill of decision t under (1, open)
 The calendar is not changed, because that would move fill slots. A leak through
 `view.sessions` is caught by the probe strategy instead.
 
-**Probe strategy.** Every session it emits an `update` on one fixed intent of two or
-three instruments. Its leg weights and its strength are functions of every visible
-value: the sum of all bar fields, the number of missing values, the event amounts and
-`len(view.sessions)`. A leak therefore reaches targets, orders and fills, not only
+**Probe strategy.** It opens one fixed intent of two or three instruments at its first
+decision and emits an `update` on it every later session. Its leg weights and its
+strength are functions of a digest of every visible value (bar fields with missing
+values, events, instrument attributes, `view.sessions`). A leak therefore reaches
+targets, orders and fills, not only
 `audit_records.strength`. It trades every session, so every fill slot is exercised. On
 every call it also asserts that `view.sessions[-1]` is the decision session and that
 every visible event has `available_at` at or before the cutoff; a violation raises and
@@ -158,8 +163,8 @@ units, and strength and weights are stored as `float64` (ADR 0006), so a leak of
 single future value could vanish: absorbed in a large floating-point sum or lost in the
 rounding of a quantity. Perturbation factors and the probe's formula are chosen so that
 a change of any single visible value changes the stored strength and at least one whole
-unit of a leg quantity, e.g. large perturbation factors and weights that react to each
-value individually, not only to their sum.
+unit of a leg quantity, e.g. weights derived from a digest of every visible value, which
+reacts to each value individually, not only to their sum.
 
 **Fill conventions.** The test is parametrized over (0, close), (1, open) and
 (1, close). One rule covers all three, but their code paths differ, e.g. the (0, close)
