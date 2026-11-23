@@ -2,7 +2,8 @@
 
 One tuple of frozen row dataclasses per result table; only Persistence knows the Arrow
 schema. Stage 1 subset (#53): `ledger_cash`, `ledger_positions`, `cost_lines`, `orders`,
-`fills`; #59 adds the audit trail: `audit_records`, `audit_legs`, `allocations`.
+`fills`; #59 adds the audit trail: `audit_records`, `audit_legs`, `allocations`; #58
+adds `dividend_lines`.
 """
 
 from __future__ import annotations
@@ -116,6 +117,21 @@ class CostLineRow:
 
 
 @dataclass(frozen=True, slots=True)
+class DividendLineRow:
+    """One row of `dividend_lines` (glossary: Dividend line), keyed by the ex-session.
+
+    `quantity` is the position the dividend was booked on, `cash_per_share` at scale 6,
+    `amount` at scale 2 and negative for a short position (ADR 0006).
+    """
+
+    session: Session
+    instrument: Instrument
+    quantity: int
+    cash_per_share: Decimal
+    amount: Decimal
+
+
+@dataclass(frozen=True, slots=True)
 class OrderRow:
     """One row of `orders`.
 
@@ -215,6 +231,7 @@ class ResultTables:
     ledger_cash: tuple[LedgerCashRow, ...]
     ledger_positions: tuple[LedgerPositionRow, ...]
     cost_lines: tuple[CostLineRow, ...]
+    dividend_lines: tuple[DividendLineRow, ...]
     orders: tuple[OrderRow, ...]
     fills: tuple[FillRow, ...]
     audit_records: tuple[AuditRecordRow, ...]

@@ -9,6 +9,7 @@ from typing import Protocol
 from windtunnel.kernel import (
     CostKind,
     CostLineRow,
+    DividendLineRow,
     Fill,
     Instrument,
     LedgerCashRow,
@@ -68,4 +69,8 @@ class PortfolioAccounting(Protocol):
 
     def cost_lines_table(self) -> tuple[CostLineRow, ...]:
         """The `cost_lines` result table: commission lines per fill and borrow."""
+        ...
+
+    def dividend_lines_table(self) -> tuple[DividendLineRow, ...]:
+        """The `dividend_lines` result table."""
         ...

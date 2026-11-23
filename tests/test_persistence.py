@@ -29,6 +29,7 @@ from windtunnel.kernel import (
     CostKind,
     CostLineRow,
     Distribution,
+    DividendLineRow,
     Environment,
     ExpiryReason,
     FateKind,
@@ -104,6 +105,7 @@ TABLES = ResultTables(
         CostLineRow(S2, AAA, CostKind.BROKERAGE, 1, Decimal("1.00")),
         CostLineRow(S2, AAA, CostKind.BORROW, None, Decimal("0.05")),
     ),
+    dividend_lines=(DividendLineRow(S2, AAA, 10, Decimal("0.250000"), Decimal("2.50")),),
     orders=(OrderRow(1, S1, AAA, 10, S2, PriceField.OPEN, OrderStatus.FILLED, None),),
     fills=(FillRow(1, 1, S2, AAA, 10, Decimal("10.000000"), Decimal("10.000000")),),
     audit_records=(
@@ -176,7 +178,7 @@ def test_round_trip(tmp_path: Path) -> None:
     digests = manifest.pop("table_digests")
     fingerprint = manifest.pop("fingerprint")
     assert manifest == {
-        "result_schema_version": 3,
+        "result_schema_version": 4,
         "run_id": RUN_ID,
         "run_config_id": "b" * 64,
         "snapshot_id": "a" * 64,
@@ -187,13 +189,14 @@ def test_round_trip(tmp_path: Path) -> None:
         "audit_legs",
         "audit_records",
         "cost_lines",
+        "dividend_lines",
         "fills",
         "ledger_cash",
         "ledger_positions",
         "orders",
     ]
     assert fingerprint == sha256(
-        '{"result_schema_version":3,"tables":['
+        '{"result_schema_version":4,"tables":['
         + ",".join(f'["{name}","{digests[name]}"]' for name in sorted(digests))
         + "]}"
     )
@@ -337,7 +340,7 @@ def store_with_version(base: Path, version: int) -> Path:
     return run_dir
 
 
-OLD_VERSION_MESSAGE = r"result_schema_version 1, the current one is 3; re-run it on current code"
+OLD_VERSION_MESSAGE = r"result_schema_version 1, the current one is 4; re-run it on current code"
 
 
 def test_a_repeat_against_another_result_schema_version_is_refused(tmp_path: Path) -> None:
@@ -400,6 +403,7 @@ def test_the_digests_do_not_depend_on_row_order(tmp_path: Path) -> None:
         ledger_cash=TABLES.ledger_cash[::-1],
         ledger_positions=TABLES.ledger_positions[::-1],
         cost_lines=TABLES.cost_lines[::-1],
+        dividend_lines=TABLES.dividend_lines[::-1],
         orders=TABLES.orders[::-1],
         fills=TABLES.fills[::-1],
         audit_records=TABLES.audit_records[::-1],
@@ -420,6 +424,10 @@ CHANGED_TABLES = {
     ),
     "cost_lines": replace(
         TABLES, cost_lines=(CostLineRow(S2, AAA, CostKind.BROKERAGE, 1, Decimal("1.00")),)
+    ),
+    "dividend_lines": replace(
+        TABLES,
+        dividend_lines=(DividendLineRow(S2, AAA, 10, Decimal("0.250000"), Decimal("2.51")),),
     ),
     "orders": replace(
         TABLES, orders=(OrderRow(1, S1, AAA, 11, S2, PriceField.OPEN, OrderStatus.FILLED, None),)
@@ -527,6 +535,10 @@ REFERENCE_TABLES = ResultTables(
         CostLineRow(S2, AAA, CostKind.BROKERAGE, 1, Decimal("1.00")),
         CostLineRow(S2, AAA, CostKind.BORROW, None, Decimal("0.05")),
     ),
+    dividend_lines=(
+        DividendLineRow(S2, AAA, 10, Decimal("0.111250"), Decimal("1.11")),
+        DividendLineRow(S2, Instrument("BBB"), -5, Decimal("0.072900"), Decimal("-0.36")),
+    ),
     orders=(
         OrderRow(1, S1, AAA, 10, S2, PriceField.OPEN, OrderStatus.FILLED, None),
         OrderRow(
@@ -581,9 +593,9 @@ def test_the_result_schema_is_pinned_to_its_version(tmp_path: Path) -> None:
     stored = write_run_result(tmp_path / "runs", replace(RESULT, tables=REFERENCE_TABLES))
 
     assert (RESULT_SCHEMA_VERSION, schema_digest(), stored.fingerprint) == (
-        3,
-        "eaa00ecee0b93e685fb31624b663667ceed042a5410e01daab87cb7a32a1deb7",
-        "ba3e4172d93924bdbd34e57eedefedd6b391803bd62ae2417ce23d55ebed5774",
+        4,
+        "7c2f111ea04b001eafe34c4afce9f3e24ce3b8ebcab58f03543c8973310db89c",
+        "1389fa50fed7b52157c3903a1ce10d8973055a319382afebe05795d88d500fa3",
     ), (
         "result schema changed: bump RESULT_SCHEMA_VERSION (ADR 0006, Result schema and "
         "versioning) and update the pins"

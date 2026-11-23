@@ -14,6 +14,7 @@ from windtunnel.kernel import (
     PRICE_QUANTUM,
     CostKind,
     CostLineRow,
+    DividendLineRow,
     Fill,
     Instrument,
     LedgerCashRow,
@@ -61,6 +62,7 @@ class InMemoryPortfolioAccounting:
         self._ledger_cash: list[LedgerCashRow] = []
         self._ledger_positions: list[LedgerPositionRow] = []
         self._cost_lines: list[CostLineRow] = []
+        self._dividend_lines: list[DividendLineRow] = []
 
     def book_fill(self, fill: Fill) -> Mapping[CostKind, Decimal]:
         _check_scale(fill.fill_price, PRICE_QUANTUM, "fill price")
@@ -172,3 +174,6 @@ class InMemoryPortfolioAccounting:
 
     def cost_lines_table(self) -> tuple[CostLineRow, ...]:
         return tuple(self._cost_lines)
+
+    def dividend_lines_table(self) -> tuple[DividendLineRow, ...]:
+        return tuple(self._dividend_lines)

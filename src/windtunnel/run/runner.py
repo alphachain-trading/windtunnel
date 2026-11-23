@@ -292,6 +292,7 @@ def _execute(
             ledger_cash=accounting.ledger_cash_table(),
             ledger_positions=accounting.ledger_positions_table(),
             cost_lines=accounting.cost_lines_table(),
+            dividend_lines=accounting.dividend_lines_table(),
             orders=order_management.orders_table(),
             fills=order_management.fills_table(),
             audit_records=order_management.audit_records_table(),

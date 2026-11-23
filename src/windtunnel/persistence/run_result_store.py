@@ -3,7 +3,7 @@
 `manifest.json` (result schema version, run ID, run config ID, snapshot ID,
 `reproducible`, the fingerprint and the per-table digests), `run_config.json`,
 `provenance.json` (#63), `run_metadata.json` and `tables/*.parquet` (Stage 1 subset of
-the result tables: #53, and the audit trail of #59). The fingerprint is
+the result tables: #53, the audit trail of #59 and the dividend lines of #58). The fingerprint is
 `windtunnel.persistence.fingerprint`.
 
 Persistence never rounds: every `Decimal` is checked against its column's scale and
@@ -37,6 +37,7 @@ from windtunnel.kernel import (
     AuditRecordRow,
     CostKind,
     CostLineRow,
+    DividendLineRow,
     ExpiryReason,
     FateKind,
     FillRow,
@@ -62,7 +63,7 @@ from windtunnel.persistence.errors import (
 )
 from windtunnel.persistence.fingerprint import fingerprint, table_digest
 
-RESULT_SCHEMA_VERSION: Final = 3
+RESULT_SCHEMA_VERSION: Final = 4
 MANIFEST_FILE: Final = "manifest.json"
 RUN_CONFIG_FILE: Final = "run_config.json"
 PROVENANCE_FILE: Final = "provenance.json"
@@ -81,8 +82,8 @@ def _schema(fields: list[tuple[str, pa.DataType]]) -> pa.Schema:
     return pa.schema(fields)
 
 
-# Result schema version 3, Stage 1 tables (ADR 0006, Result tables; amended precision;
-# the audit trail of #59).
+# Result schema version 4, Stage 1 tables (ADR 0006, Result tables; amended precision;
+# the audit trail of #59; the dividend lines of #58).
 SCHEMAS: Final = {
     "ledger_cash": _schema([("session", pa.date32()), ("cash", _CASH)]),
     "ledger_positions": _schema(
@@ -100,6 +101,15 @@ SCHEMAS: Final = {
             ("instrument", pa.string()),
             ("kind", pa.string()),
             ("fill_id", pa.int64()),
+            ("amount", _CASH),
+        ]
+    ),
+    "dividend_lines": _schema(
+        [
+            ("session", pa.date32()),
+            ("instrument", pa.string()),
+            ("quantity", pa.int64()),
+            ("cash_per_share", _PRICE),
             ("amount", _CASH),
         ]
     ),
@@ -174,6 +184,7 @@ KEYS: Final[dict[str, tuple[str, ...]]] = {
     "ledger_cash": ("session",),
     "ledger_positions": ("session", "instrument"),
     "cost_lines": ("session", "instrument", "kind", "fill_id"),
+    "dividend_lines": ("session", "instrument"),
     "orders": ("order_id",),
     "fills": ("fill_id",),
     "audit_records": ("strategy_id", "intent_id", "session"),
@@ -269,6 +280,7 @@ def _arrow_tables(tables: ResultTables) -> dict[str, pa.Table]:
         "ledger_cash": tables.ledger_cash,
         "ledger_positions": tables.ledger_positions,
         "cost_lines": tables.cost_lines,
+        "dividend_lines": tables.dividend_lines,
         "orders": tables.orders,
         "fills": tables.fills,
         "audit_records": tables.audit_records,
@@ -417,6 +429,13 @@ _ROW_READERS: Final[dict[str, Callable[[dict[str, Any]], object]]] = {
         fill_id=r["fill_id"],
         amount=r["amount"],
     ),
+    "dividend_lines": lambda r: DividendLineRow(
+        session=_session(r["session"]),
+        instrument=Instrument(r["instrument"]),
+        quantity=r["quantity"],
+        cash_per_share=r["cash_per_share"],
+        amount=r["amount"],
+    ),
     "orders": lambda r: OrderRow(
         order_id=r["order_id"],
         decision_session=_session(r["decision_session"]),
@@ -507,6 +526,7 @@ def read_run_result(run_dir: Path) -> StoredRunResult:
             ledger_cash=_read_rows(run_dir, "ledger_cash"),
             ledger_positions=_read_rows(run_dir, "ledger_positions"),
             cost_lines=_read_rows(run_dir, "cost_lines"),
+            dividend_lines=_read_rows(run_dir, "dividend_lines"),
             orders=_read_rows(run_dir, "orders"),
             fills=_read_rows(run_dir, "fills"),
             audit_records=_read_rows(run_dir, "audit_records"),
