@@ -20,11 +20,8 @@ import pyarrow as pa
 from numpy.typing import NDArray
 
 from windtunnel.kernel import Instrument, Session
-from windtunnel.snapshot import Snapshot
+from windtunnel.snapshot import Snapshot, schema
 from windtunnel.strategy_interface import BarField, DataView, DividendEvent, SplitEvent
-
-# The snapshot's leading columns of `instruments`; every further column is an attribute.
-_INSTRUMENTS_LEADING = ("instrument", "fetched_at")
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +132,7 @@ def _instrument_attributes(
     table: pa.Table, instruments: tuple[Instrument, ...]
 ) -> Mapping[Instrument, Mapping[str, str]]:
     """Each instrument of the universe to its non-null attributes (D4, D8 on #58)."""
-    names = [name for name in table.column_names if name not in _INSTRUMENTS_LEADING]
+    names = table.column_names[len(schema.INSTRUMENTS_LEADING) :]
     rows = {Instrument(row["instrument"]): row for row in table.to_pylist()}
     # Run's preconditions put every instrument of the universe in the instruments table.
     return MappingProxyType(
@@ -190,12 +187,15 @@ class _CutoffDataView:
         return selected
 
     def dividends(self) -> tuple[DividendEvent, ...]:
-        cutoff = self.market_data.closes[self.end - 1]
-        return tuple(e for e in self.market_data.dividends if e.available_at <= cutoff)
+        return self._available(self.market_data.dividends)
 
     def splits(self) -> tuple[SplitEvent, ...]:
+        return self._available(self.market_data.splits)
+
+    def _available[E: (DividendEvent, SplitEvent)](self, events: tuple[E, ...]) -> tuple[E, ...]:
+        """The events available at or before the cutoff session's close (D3 on #58)."""
         cutoff = self.market_data.closes[self.end - 1]
-        return tuple(e for e in self.market_data.splits if e.available_at <= cutoff)
+        return tuple(e for e in events if e.available_at <= cutoff)
 
     def instrument_attributes(self) -> Mapping[Instrument, Mapping[str, str]]:
         return self.market_data.instrument_attributes
