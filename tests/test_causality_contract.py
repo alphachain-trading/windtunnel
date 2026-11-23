@@ -19,6 +19,7 @@ from typing import Any, Final
 
 import pytest
 
+from tests.components.probe_strategy import ProbeViolationError
 from tests.cost_configs import borrow, commission, slippage
 from tests.synthetic_snapshots import CLOSE_TIME, TIMEZONE, build_snapshot
 from tests.test_fill_conventions import CONVENTION_IDS, CONVENTIONS
@@ -49,7 +50,7 @@ def _weekdays(start: date, n: int) -> tuple[Session, ...]:
 
 
 # 15 weekdays: 3 sessions of history, the 10-session period P0..P9, and 2 trailing
-# sessions after the period end, so the last cut point has data after it too (D9).
+# sessions after the period end, so the last cut point has data after it too (D9 on #66).
 CALENDAR: Final = _weekdays(date(2026, 3, 2), 15)
 HISTORY, P = CALENDAR[:3], CALENDAR[3:13]
 
@@ -76,7 +77,7 @@ def baseline_bars() -> list[Bar]:
 
 
 # One dividend and one split before the middle of the period (between P4 and P5) and one
-# of each after it (D5); the CCC dividend falls on the short leg.
+# of each after it (D5 on #66); the CCC dividend falls on the short leg.
 BASELINE_DIVIDENDS: Final = (Dividend(BBB, P[2], 0.5), Dividend(CCC, P[7], 0.8))
 BASELINE_SPLITS: Final = (Split(CCC, P[3], 2.0), Split(AAA, P[8], 3.0))
 
@@ -100,13 +101,13 @@ BASELINE: Final = SnapshotData(tuple(baseline_bars()), BASELINE_DIVIDENDS, BASEL
 
 
 def factor(session: Session, instrument: Instrument) -> float:
-    """1 + k/100 with k in 1..13, varying per (instrument, session); never 1 (D5)."""
+    """1 + k/100 with k in 1..13, varying per (instrument, session); never 1 (D5 on #66)."""
     k = 1 + (5 * CALENDAR.index(session) + 3 * INSTRUMENTS.index(instrument)) % 13
     return 1 + k / 100
 
 
 def perturbed(t: Session, perturbations: Sequence[Perturbation]) -> SnapshotData:
-    """`BASELINE` with every value after t perturbed by `perturbations` (D5)."""
+    """`BASELINE` with every value after t perturbed by `perturbations` (D5 on #66)."""
     bars, dividends, splits = BASELINE.bars, BASELINE.dividends, BASELINE.splits
     after = CALENDAR[CALENDAR.index(t) + 1 :]
     if Perturbation.BARS in perturbations:
@@ -163,7 +164,7 @@ def run_config(snapshot_id: str, convention: FillConvention) -> RunConfig:
             {"gross_notional": "1000000"},
         ),
         risk_manager=ComponentConfig("windtunnel.components.risk_manager:PassThrough", {}),
-        # Non-zero costs, so cost lines (borrow included) are guarded too (D9).
+        # Non-zero costs, so cost lines (borrow included) are guarded too (D9 on #66).
         commission=commission(
             per_share="0.005",
             min_per_order="1.00",
@@ -238,7 +239,7 @@ def up_to(tables: ResultTables, name: str, t: Session) -> list[dict[str, Any]]:
 
 
 def assert_unchanged_up_to(t: Session, baseline: ResultTables, other: ResultTables) -> None:
-    # Driven by the store's schemas, so a new result table cannot go unchecked (D11).
+    # Driven by the store's schemas, so a new result table cannot go unchecked (D11 on #66).
     for name in SCHEMAS:
         assert up_to(other, name, t) == up_to(baseline, name, t), f"{name} up to {t}"
 
@@ -249,10 +250,15 @@ def probe_record(tables: ResultTables, session: Session) -> AuditRecordRow:
 
 
 def assert_reaches_the_probe(t: Session, baseline: ResultTables, other: ResultTables) -> None:
-    """The positive control (D6): the decision at t+1 differs, in its stored strength."""
+    """The positive control (D6 on #66): the decision at t+1 differs in its stored
+    strength and in its leg targets, so a leak would reach quantities, not only strength."""
     following = P[P.index(t) + 1]
-    assert probe_record(other, following) != probe_record(baseline, following)
     assert probe_record(other, following).strength != probe_record(baseline, following).strength
+    assert targets(other, following) != targets(baseline, following)
+
+
+def targets(tables: ResultTables, session: Session) -> dict[Instrument, int | None]:
+    return {leg.instrument: leg.target for leg in tables.audit_legs if leg.session == session}
 
 
 @pytest.fixture
@@ -278,9 +284,25 @@ def test_data_after_t_changes_no_result_up_to_t(
 def test_each_perturbation_reaches_the_probe(
     data_root: Path, convention: FillConvention, perturbation: Perturbation
 ) -> None:
-    # D9 (Q1): each leak class alone changes the next decision, at t = P4.
+    # D9 on #66 (Q1): each leak class alone changes the next decision, at t = P4.
     t = P[4]
     baseline = run_on(data_root, BASELINE, convention)
     other = run_on(data_root, perturbed(t, (perturbation,)), convention)
     assert_unchanged_up_to(t, baseline, other)
     assert_reaches_the_probe(t, baseline, other)
+
+
+def test_the_probe_fails_the_run_on_an_event_available_after_its_close(
+    data_root: Path,
+) -> None:
+    # Positive control of the probe's in-run event check (D3 on #66): a close time
+    # before the calendar's open makes the BBB dividend, available at the open of its
+    # ex-session P2, visible after the probe's close of P2.
+    snapshot_id = build_snapshot(
+        data_root / "snapshots", CALENDAR, BASELINE.bars, BASELINE.dividends, BASELINE.splits
+    )
+    config = run_config(snapshot_id, CONVENTIONS[0])
+    (entry,) = config.strategies
+    early = replace(entry, params={**entry.params, "close_time": "09:00:00"})
+    with pytest.raises(ProbeViolationError, match=f"decide on {P[2]}: events available after"):
+        run(replace(config, strategies=(early,)), data_root=data_root)

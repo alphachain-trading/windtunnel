@@ -42,16 +42,13 @@ class ProbeViolationError(AssertionError):
     """The data view handed to the Probe strategy breaks the causality contract."""
 
 
-def _length_prefixed(data: bytes) -> bytes:
-    return len(data).to_bytes(8, "big") + data
+def _count(n: int) -> bytes:
+    return n.to_bytes(8, "big")
 
 
 def _text(value: str) -> bytes:
-    return _length_prefixed(value.encode())
-
-
-def _count(n: int) -> bytes:
-    return n.to_bytes(8, "big")
+    data = value.encode()
+    return _count(len(data)) + data
 
 
 def _microseconds(instant: datetime) -> bytes:
@@ -143,17 +140,13 @@ class ProbeStrategy:
         instruments = params["instruments"]
         if not isinstance(instruments, tuple) or len(instruments) != len(SIGNS):
             raise ValueError(f"instruments must be an array of {len(SIGNS)}, got {instruments!r}")
-        tickers = tuple(_string(i, f"instruments[{n}]") for n, i in enumerate(instruments))
-        if len(set(tickers)) != len(tickers):
-            raise ValueError(f"instruments must be distinct, got {tickers}")
-        close_time = _string(params["close_time"], "close_time")
-        try:
-            parsed = time.fromisoformat(close_time)
-        except ValueError:
-            raise ValueError(f"close_time is not an ISO time: {close_time!r}") from None
-        timezone = _string(params["timezone"], "timezone")
-        ZoneInfo(timezone)  # raises on an unknown zone
-        return {"instruments": tickers, "close_time": parsed.isoformat(), "timezone": timezone}
+        return {
+            "instruments": tuple(
+                _string(i, f"instruments[{n}]") for n, i in enumerate(instruments)
+            ),
+            "close_time": _string(params["close_time"], "close_time"),
+            "timezone": _string(params["timezone"], "timezone"),
+        }
 
     def __init__(self, params: Mapping[str, ParamValue]) -> None:
         normalized = self.normalize_params(params)
@@ -184,7 +177,7 @@ class ProbeStrategy:
         return (OpenIntent(INTENT_ID, legs, strength, None),)
 
     def _check_cutoff(self, session: Session, view: DataView) -> None:
-        last = view.sessions[-1] if view.sessions else None
+        last = view.sessions[-1]
         if last != session:
             raise ProbeViolationError(
                 f"decide on {session}: the data view ends at {last}, expected {session}"
