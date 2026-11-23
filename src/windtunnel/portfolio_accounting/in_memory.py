@@ -1,6 +1,6 @@
 """The in-memory Portfolio accounting of one run (ADR 0001, ADR 0003, Money; ADR 0006).
 
-Stage 1 subset: fills, marks, commission lines and borrow; dividends are #58.
+Stage 1 subset: fills, marks, commission lines, borrow and cash dividends.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from windtunnel.kernel import (
     PRICE_QUANTUM,
     CostKind,
     CostLineRow,
+    DividendLineRow,
     Fill,
     Instrument,
     LedgerCashRow,
@@ -43,7 +44,10 @@ class InMemoryPortfolioAccounting:
     Commission lines are booked with their fill; borrow at the mark-to-market of t+1 on
     the net short positions of the closed ledger rows of t, valued at their mark price,
     for the calendar days from t to t+1 (ADR 0001, Mark price and borrow; decisions 1
-    and 2 on #57). A cost line of amount 0 is not booked (decision 4 on #57).
+    and 2 on #57). A cost line of amount 0 is not booked (decision 4 on #57). A cash
+    dividend is booked at the mark-to-market of its ex-session t+1 on the positions of
+    the closed ledger rows of t, long and short (ADR 0001, Dividends; D1 on #58); a
+    dividend line of amount 0 is not booked.
     """
 
     def __init__(self, initial_capital: Decimal, commission: Commission, borrow: Borrow) -> None:
@@ -56,11 +60,13 @@ class InMemoryPortfolioAccounting:
         self._open: Session | None = None
         self._marks: dict[Instrument, MarkPrice] = {}
         self._closed: Session | None = None
-        # The borrow basis: net short positions and mark prices of the closed ledger rows.
-        self._shorts: list[LedgerPositionRow] = []
+        # The position rows of the last closed ledger rows: the basis of borrow (its net
+        # short positions, valued at their mark prices) and of dividends.
+        self._closed_positions: list[LedgerPositionRow] = []
         self._ledger_cash: list[LedgerCashRow] = []
         self._ledger_positions: list[LedgerPositionRow] = []
         self._cost_lines: list[CostLineRow] = []
+        self._dividend_lines: list[DividendLineRow] = []
 
     def book_fill(self, fill: Fill) -> Mapping[CostKind, Decimal]:
         _check_scale(fill.fill_price, PRICE_QUANTUM, "fill price")
@@ -96,7 +102,12 @@ class InMemoryPortfolioAccounting:
                 booked[kind] = lines[kind]
         return booked
 
-    def mark_to_market(self, session: Session, marks: Mapping[Instrument, MarkPrice]) -> None:
+    def mark_to_market(
+        self,
+        session: Session,
+        marks: Mapping[Instrument, MarkPrice],
+        dividends: Mapping[Instrument, Decimal],
+    ) -> None:
         if self._open is not None:
             raise PortfolioAccountingError(
                 f"mark of {session} while the ledger rows of {self._open} are open"
@@ -109,9 +120,13 @@ class InMemoryPortfolioAccounting:
         self._marks = dict(marks)
         if self._closed is not None:
             days = (session - self._closed).days
-            for short in self._shorts:
+            for short in (row for row in self._closed_positions if row.quantity < 0):
                 amount = self._borrow.borrow(-short.quantity * short.mark_price, days)
                 self._book_cost(session, short.instrument, CostKind.BORROW, None, amount)
+        for row in self._closed_positions:
+            cash_per_share = dividends.get(row.instrument)
+            if cash_per_share is not None:
+                self._book_dividend(session, row.instrument, row.quantity, cash_per_share)
 
     def close_ledger(self, session: Session) -> None:
         if session != self._open:
@@ -136,9 +151,9 @@ class InMemoryPortfolioAccounting:
             )
         self._ledger_cash.append(LedgerCashRow(session=session, cash=self._cash))
         self._ledger_positions.extend(rows)
-        # Borrow accrues only up to the next mark-to-market of the period; after the last
-        # one (`period_end`) nothing reads this basis (decision 1 on #57).
-        self._shorts = [row for row in rows if row.quantity < 0]
+        # Borrow and dividends accrue only up to the next mark-to-market of the period;
+        # after the last one (`period_end`) nothing reads this basis (decision 1 on #57).
+        self._closed_positions = rows
         self._closed, self._open, self._marks = session, None, {}
 
     def _book_cost(
@@ -161,6 +176,18 @@ class InMemoryPortfolioAccounting:
         self._cost_lines.append(CostLineRow(session, instrument, kind, fill_id, amount))
         return True
 
+    def _book_dividend(
+        self, session: Session, instrument: Instrument, quantity: int, cash_per_share: Decimal
+    ) -> None:
+        """Book quantity x cash per share at scale 2 into cash, signed; 0 is not booked."""
+        amount = (quantity * cash_per_share).quantize(CASH_QUANTUM, rounding=ROUND_HALF_EVEN)
+        if amount == 0:
+            return
+        self._cash += amount
+        self._dividend_lines.append(
+            DividendLineRow(session, instrument, quantity, cash_per_share, amount)
+        )
+
     def portfolio_view(self) -> PortfolioView:
         return PortfolioView(cash=self._cash, positions=dict(self._positions))
 
@@ -172,3 +199,6 @@ class InMemoryPortfolioAccounting:
 
     def cost_lines_table(self) -> tuple[CostLineRow, ...]:
         return tuple(self._cost_lines)
+
+    def dividend_lines_table(self) -> tuple[DividendLineRow, ...]:
+        return tuple(self._dividend_lines)

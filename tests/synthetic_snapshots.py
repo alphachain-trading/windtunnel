@@ -5,25 +5,38 @@ All tickers and values are invented; the exchange is the fictitious `SYNTH`.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import time
 from pathlib import Path
 
-from windtunnel.kernel import Session
+from windtunnel.kernel import Instrument, Session
 from windtunnel.snapshot import (
     Bar,
     CalendarParameters,
+    Dividend,
     ExplicitParameters,
     SnapshotRequest,
+    Split,
     SyntheticParameters,
 )
 from windtunnel.snapshot import build_snapshot as _build
 
 
-def build_snapshot(store: Path, sessions: tuple[Session, ...], bars: Iterable[Bar]) -> str:
-    """Build a snapshot of `bars` on the calendar `sessions`; returns its snapshot ID."""
+def build_snapshot(
+    store: Path,
+    sessions: tuple[Session, ...],
+    bars: Iterable[Bar],
+    dividends: Iterable[Dividend] = (),
+    splits: Iterable[Split] = (),
+    attributes: Mapping[Instrument, Mapping[str, str]] | None = None,
+) -> str:
+    """Build a snapshot of `bars`, `dividends` and `splits` on the calendar `sessions`;
+    returns its snapshot ID. The universe is the instruments with bars; `attributes`
+    defaults to currency USD for each of them."""
     bars = tuple(bars)
     instruments = tuple(sorted({b.instrument for b in bars}))
+    if attributes is None:
+        attributes = {i: {"currency": "USD"} for i in instruments}
     request = SnapshotRequest(
         instruments=instruments,
         period_start=sessions[0],
@@ -40,9 +53,9 @@ def build_snapshot(store: Path, sessions: tuple[Session, ...], bars: Iterable[Ba
                     timezone="America/New_York",
                 ),
                 bars=bars,
-                dividends=(),
-                splits=(),
-                instrument_attributes={i: {"currency": "USD"} for i in instruments},
+                dividends=tuple(dividends),
+                splits=tuple(splits),
+                instrument_attributes=attributes,
             ),
         ),
     )

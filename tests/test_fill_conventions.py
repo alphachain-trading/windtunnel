@@ -51,7 +51,7 @@ from windtunnel.kernel import (
 )
 from windtunnel.persistence import read_run_result
 from windtunnel.run import CompletedRun, run
-from windtunnel.snapshot import Bar
+from windtunnel.snapshot import Bar, Dividend, Split
 
 ZERO_CLOSE = FillConvention(0, PriceField.CLOSE)
 ONE_OPEN = FillConvention(1, PriceField.OPEN)
@@ -93,9 +93,17 @@ def bars(paths: Paths, sessions: Sequence[Session] = SESSIONS) -> tuple[Bar, ...
 
 
 def run_paths(
-    data_root: Path, paths: Paths, schedule: tuple[Any, ...], **changes: Any
+    data_root: Path,
+    paths: Paths,
+    schedule: tuple[Any, ...],
+    dividends: tuple[Dividend, ...] = (),
+    splits: tuple[Split, ...] = (),
+    /,
+    **changes: Any,
 ) -> tuple[CompletedRun, ResultTables]:
-    snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, bars(paths))
+    """Run `schedule` on a snapshot of `paths` with the corporate-action events
+    `dividends` and `splits`; `changes` go to the run config."""
+    snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, bars(paths), dividends, splits)
     completed = run(make_config(snapshot_id, schedule, **changes), data_root=data_root)
     return completed, read_run_result(completed.run_dir).tables
 

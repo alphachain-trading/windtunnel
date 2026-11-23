@@ -9,6 +9,7 @@ from typing import Protocol
 from windtunnel.kernel import (
     CostKind,
     CostLineRow,
+    DividendLineRow,
     Fill,
     Instrument,
     LedgerCashRow,
@@ -39,13 +40,22 @@ class PortfolioAccounting(Protocol):
         """
         ...
 
-    def mark_to_market(self, session: Session, marks: Mapping[Instrument, MarkPrice]) -> None:
+    def mark_to_market(
+        self,
+        session: Session,
+        marks: Mapping[Instrument, MarkPrice],
+        dividends: Mapping[Instrument, Decimal],
+    ) -> None:
         """Step 2: mark positions at close `session`; opens the ledger rows of `session`.
 
         Books borrow in arrears on the net short positions of the last closed ledger
-        rows, valued at their mark price, for the calendar days since that session.
+        rows, valued at their mark price, for the calendar days since that session; and
+        each cash dividend on the position of the last closed ledger rows, credited to a
+        long and debited to a short, also without a mark in `session` (D1 on #58).
 
-        `marks` holds the mark price of every instrument with an available close.
+        `marks` holds the mark price of every instrument with an available close;
+        `dividends` the cash per share at scale 6 of every dividend whose ex-session is
+        `session` (D2 on #58).
         """
         ...
 
@@ -68,4 +78,8 @@ class PortfolioAccounting(Protocol):
 
     def cost_lines_table(self) -> tuple[CostLineRow, ...]:
         """The `cost_lines` result table: commission lines per fill and borrow."""
+        ...
+
+    def dividend_lines_table(self) -> tuple[DividendLineRow, ...]:
+        """The `dividend_lines` result table: one row per booked cash dividend."""
         ...
