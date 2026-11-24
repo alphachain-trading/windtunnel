@@ -60,7 +60,8 @@ def encode_declared(value: object, path: str) -> Any:
         return arrow_columns(value)
     if isinstance(value, pa.DataType):
         return str(value)
-    if isinstance(value, str):
+    # `bool` is a subclass of `int` and has no encoding here.
+    if isinstance(value, str | int | float) and not isinstance(value, bool):
         return value
     if isinstance(value, tuple | list):
         return [encode_declared(v, f"{path}[{i}]") for i, v in enumerate(value)]
