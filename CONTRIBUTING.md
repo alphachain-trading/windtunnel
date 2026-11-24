@@ -95,7 +95,7 @@ The PR is the single review artifact.
   `.github/pull_request_template.md`. Right after the merge, the agent applies them
   with `/post-merge <PR>`.
 - The map's dependency graph (between `<!-- graph:start -->` and `<!-- graph:end -->`)
-  is generated from native GitHub data by `scripts/map_graph.py`, refreshed by
+  is generated from native GitHub data by the drydock plugin's map-graph script, refreshed by
   `/post-merge` (in the open map that is the parent of the closed ticket) and by
   `/map-graph <map issue>`, and never edited by hand; it is derived content, not
   wording. Closed maps are never rewritten.
