@@ -52,9 +52,9 @@ def pin_message(what: str, version_name: str, adr: str) -> str:
 def encode_declared(value: object, path: str) -> Any:
     """A declared constant as JSON-able data; fails on a value it cannot represent.
 
-    Arrow schemas become their columns, Arrow types their text, sequences lists,
-    mappings dicts. Anything else raises, so a new kind of constant is
-    handled here on purpose and never skipped.
+    Arrow schemas become their columns, Arrow types their text, strings and
+    numbers (not `bool`) stay, sequences become lists, mappings dicts. Anything else
+    raises, so a new kind of constant is handled here on purpose and never skipped.
     """
     if isinstance(value, pa.Schema):
         return arrow_columns(value)

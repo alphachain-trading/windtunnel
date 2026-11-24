@@ -20,7 +20,13 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
-from tests.schema_pins import arrow_columns, canonical_digest, declared_constants, pin_message
+from tests.schema_pins import (
+    arrow_columns,
+    canonical_digest,
+    declared_constants,
+    encode_declared,
+    pin_message,
+)
 from tests.synthetic_paths import constant, gap
 from windtunnel.kernel import Instrument, Session
 from windtunnel.snapshot import (
@@ -758,6 +764,12 @@ def snapshot_schema_digest() -> str:
     """SHA-256 of the declarative snapshot schema: every public constant of
     `snapshot.schema` except the version itself (D9 on #109)."""
     return canonical_digest(declared_constants(schema, exclude=("SNAPSHOT_SCHEMA_VERSION",)))
+
+
+def test_a_boolean_constant_has_no_encoding() -> None:
+    # The positive control is the pin test, which encodes int and float constants.
+    with pytest.raises(TypeError, match="cannot encode bool"):
+        encode_declared(True, "constant")
 
 
 def snapshot_content_digest(directory: Path) -> str:

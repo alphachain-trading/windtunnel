@@ -2,7 +2,7 @@
 
 The writer computes the report on `bars` and stores it as `data_quality.json`. It only
 reports: it never fills, corrects or rejects. The fields of `InstrumentDataQuality` are the
-single list of categories; encoding and decoding iterate over them.
+single list of category names: the stored keys and the decoded fields come from them.
 """
 
 from __future__ import annotations
