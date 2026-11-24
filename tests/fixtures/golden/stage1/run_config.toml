@@ -3,7 +3,7 @@
 # are not IBKR's: they are chosen so that every cost kind reaches a cent.
 
 config_schema_version = 1
-snapshot_id = "1695f425b3624b784cd0b15a9606711acfcfe6bd4b5438a2661ac4383a862bd2"
+snapshot_id = "a54936804618eda33ba5290d7235e631e2e1b21d6d4621b899ece94e9c906966"
 instruments = ["AAA", "BBB", "CCC"]
 history_start = 2026-03-02
 period_start = 2026-03-03

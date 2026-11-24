@@ -1,4 +1,4 @@
-"""Snapshot schema version 1: tables, columns and types (ADR 0002, Format and layout)."""
+"""The snapshot schema: tables, columns, types and constants (ADR 0002, Format and layout)."""
 
 from __future__ import annotations
 
@@ -6,9 +6,15 @@ from typing import Final
 
 import pyarrow as pa
 
-SNAPSHOT_SCHEMA_VERSION: Final = 1
+SNAPSHOT_SCHEMA_VERSION: Final = 2
 PRICE_BASIS: Final = "split_adjusted"
 MANIFEST_FILE: Final = "manifest.json"
+DATA_QUALITY_FILE: Final = "data_quality.json"
+
+# The data-quality report (ADR 0002, Data-quality report): the absolute close-to-close
+# return above which a bar is an outlier, and the number of example sessions per category.
+OUTLIER_RETURN_THRESHOLD: Final = 0.3
+MAX_EXAMPLE_SESSIONS: Final = 5
 
 UTC_INSTANT: Final = pa.timestamp("ns", tz="UTC")
 

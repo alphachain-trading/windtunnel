@@ -154,7 +154,7 @@ def reid_with_changed_manifest(
     return new_id
 
 
-def set_version(version: object) -> Callable[[dict[str, Any]], None]:
+def set_version(version: int) -> Callable[[dict[str, Any]], None]:
     def change(raw: dict[str, Any]) -> None:
         raw["snapshot_schema_version"] = version
 
@@ -169,18 +169,6 @@ def test_an_unknown_snapshot_schema_version_is_rejected(data_root: Path, snapsho
         data_root,
         SnapshotError,
         rf"unknown snapshot_schema_version {unknown}",
-    )
-
-
-def test_a_boolean_snapshot_schema_version_is_rejected(data_root: Path, snapshot_id: str) -> None:
-    # JSON `true` equals the integer 1 in Python, the current version.
-    assert SNAPSHOT_SCHEMA_VERSION == 1
-    new_id = reid_with_changed_manifest(data_root, snapshot_id, set_version(True))
-    assert_fails_without_run_result(
-        make_config(new_id, LONG_AND_SHORT),
-        data_root,
-        SnapshotError,
-        r"unknown snapshot_schema_version True",
     )
 
 

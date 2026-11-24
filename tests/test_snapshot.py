@@ -20,7 +20,13 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
-from tests.schema_pins import arrow_columns, canonical_digest, declared_constants, pin_message
+from tests.schema_pins import (
+    arrow_columns,
+    canonical_digest,
+    declared_constants,
+    encode_declared,
+    pin_message,
+)
 from tests.synthetic_paths import constant, gap
 from windtunnel.kernel import Instrument, Session
 from windtunnel.snapshot import (
@@ -134,7 +140,7 @@ def test_write_read_round_trip_returns_the_written_data(store: Path) -> None:
     assert manifest.snapshot_request == request
     assert manifest.source == "synthetic"
     assert manifest.price_basis == "split_adjusted"
-    assert manifest.snapshot_schema_version == 1
+    assert manifest.snapshot_schema_version == schema.SNAPSHOT_SCHEMA_VERSION
     assert manifest.calendar_timezone == TZ
     assert manifest.importer == "synthetic.explicit"
     assert set(manifest.library_versions) == {"pyarrow", "windtunnel"}
@@ -145,6 +151,7 @@ def test_write_read_round_trip_returns_the_written_data(store: Path) -> None:
         "splits.parquet",
         "instruments.parquet",
         "calendar.parquet",
+        "data_quality.json",
     }
 
     closes = [utc(2026, 3, 6, 21), utc(2026, 3, 9, 20), utc(2026, 3, 10, 20), utc(2026, 3, 11, 20)]
@@ -265,7 +272,7 @@ def test_the_snapshot_tree_is_read_only(store: Path) -> None:
 
     assert directory.stat().st_mode & write_bits == 0
     paths = list(directory.iterdir())
-    assert len(paths) == 6
+    assert len(paths) == 7
     for path in paths:
         assert path.is_file()
         assert path.stat().st_mode & write_bits == 0
@@ -315,7 +322,7 @@ def test_untyped_source_parameters_are_refused() -> None:
 
 
 def test_a_synthetic_request_keeps_its_flat_manifest_form(store: Path) -> None:
-    # The form before the tagged union, so existing synthetic snapshots stay readable.
+    # The flat form is part of the snapshot schema.
     snapshot_id = build_snapshot(store, make_request())
     raw = json.loads((store / snapshot_id / "manifest.json").read_bytes())
     assert set(raw["snapshot_request"]) == {
@@ -518,6 +525,41 @@ def test_guard_key_columns_not_null(store: Path) -> None:
     assert store_entries(store) == []
 
 
+@pytest.mark.parametrize(
+    ("table", "column", "value", "substitute"),
+    [
+        ("bars", "close", float("nan"), with_bars),
+        ("bars", "volume", float("inf"), with_bars),
+        ("bars", "low", float("-inf"), with_bars),
+        ("dividends", "cash_per_share", float("nan"), with_dividends),
+        ("splits", "ratio", float("inf"), with_splits),
+    ],
+)
+def test_guard_float_columns_finite(
+    store: Path,
+    table: str,
+    column: str,
+    value: float,
+    substitute: Callable[[SnapshotContent, pa.Table], SnapshotContent],
+) -> None:
+    request = make_request(
+        dividends=(Dividend(Instrument("AAA"), TUE, 0.1),),
+        splits=(Split(Instrument("BBB"), MON, 2.0),),
+    )
+    content = content_of(request)
+    original = content.table(table)
+    values = [value, *original.column(column).to_pylist()[1:]]
+    index = original.schema.get_field_index(column)
+    altered = substitute(
+        content, original.set_column(index, column, pa.array(values, pa.float64()))
+    )
+
+    with pytest.raises(SnapshotWriteError, match=f"{table}: column {column} has 1 non-finite"):
+        write_snapshot(store, request, altered)
+
+    assert store_entries(store) == []
+
+
 def test_importer_library_versions_go_into_the_manifest(store: Path) -> None:
     request = make_request()
     content = replace(content_of(request), library_versions={"somelib": "1.2.3"})
@@ -675,6 +717,41 @@ def test_find_snapshot_fails_on_more_than_one_match(store: Path) -> None:
     assert first in str(excinfo.value) and second in str(excinfo.value)
 
 
+@pytest.mark.parametrize("offset", [-1, 1])
+def test_find_snapshot_skips_another_schema_version(store: Path, offset: int) -> None:
+    # The rest of the other version's manifest cannot be parsed either.
+    version = schema.SNAPSHOT_SCHEMA_VERSION + offset
+    current = build_snapshot(store, make_request())
+
+    def other_version(raw: dict[str, Any]) -> None:
+        raw["snapshot_schema_version"] = version
+
+    def other_version_unparseable(raw: dict[str, Any]) -> None:
+        raw["snapshot_schema_version"] = version
+        raw["snapshot_request"] = "another form"
+
+    others = [
+        _rewrite_manifest(store, current, change)
+        for change in (other_version, other_version_unparseable)
+    ]
+
+    assert find_snapshot(store, make_request()) == current
+    for other in others:
+        with pytest.raises(SnapshotError, match=f"unknown snapshot_schema_version {version}"):
+            read_snapshot(store, other)
+
+
+def test_find_snapshot_fails_on_an_invalid_manifest_of_the_current_version(store: Path) -> None:
+    snapshot_id = build_snapshot(store, make_request())
+
+    def to_unknown(raw: dict[str, Any]) -> None:
+        raw["snapshot_request"]["source"] = "nowhere"
+
+    _rewrite_manifest(store, snapshot_id, to_unknown)
+    with pytest.raises(SnapshotError, match="unknown source 'nowhere'"):
+        find_snapshot(store, make_request())
+
+
 def test_find_snapshot_fails_on_a_missing_store(tmp_path: Path) -> None:
     with pytest.raises(SnapshotError, match="not a directory"):
         find_snapshot(tmp_path / "missing", make_request())
@@ -689,12 +766,18 @@ def snapshot_schema_digest() -> str:
     return canonical_digest(declared_constants(schema, exclude=("SNAPSHOT_SCHEMA_VERSION",)))
 
 
+def test_a_boolean_constant_has_no_encoding() -> None:
+    # The positive control is the pin test, which encodes int and float constants.
+    with pytest.raises(TypeError, match="cannot encode bool"):
+        encode_declared(True, "constant")
+
+
 def snapshot_content_digest(directory: Path) -> str:
     """SHA-256 of what a stored snapshot says, independent of the Parquet bytes.
 
-    Each table read back (schema and rows), the file list, and the manifest without its
-    volatile or byte-dependent fields: `creation_nonce`, `created_at`, `file_hashes` and
-    the library versions (their names stay).
+    Each table read back (schema and rows), the data-quality report, the file list,
+    and the manifest without its volatile or byte-dependent fields: `creation_nonce`,
+    `created_at`, `file_hashes` and the library versions (their names stay).
     """
     manifest = json.loads((directory / schema.MANIFEST_FILE).read_bytes())
     for volatile in ("creation_nonce", "created_at", "file_hashes"):
@@ -705,7 +788,15 @@ def snapshot_content_digest(directory: Path) -> str:
         table = pq.read_table(directory / schema.file_name(name))
         tables[name] = {"columns": arrow_columns(table.schema), "rows": table.to_pylist()}
     files = sorted(p.name for p in directory.iterdir())
-    return canonical_digest({"manifest": manifest, "tables": tables, "files": files})
+    data_quality = json.loads((directory / schema.DATA_QUALITY_FILE).read_bytes())
+    return canonical_digest(
+        {
+            "manifest": manifest,
+            "tables": tables,
+            "data_quality": data_quality,
+            "files": files,
+        }
+    )
 
 
 def test_the_snapshot_schema_is_pinned_to_its_version(
@@ -731,7 +822,7 @@ def test_the_snapshot_schema_is_pinned_to_its_version(
     assert first_id != second_id
     assert snapshot_content_digest(second / second_id) == reference
     assert (schema.SNAPSHOT_SCHEMA_VERSION, snapshot_schema_digest(), reference) == (
-        1,
-        "4145f73f36cd56e1c92bb7db3a3a6065ee8a600b1bca412a07063232419a2db8",
-        "8a456d36b5721b78e796bb910859e505e09f7ffb0625a62f47efa00cc0ba0f29",
+        2,
+        "afa91097c844df02ce9958ba39c95f672c5c477f2fb98f766cc534026df056b8",
+        "c1e542c1d5367e1adbebe0ab0b1f944ca185843ad2d82487dbb3274121e3d2d5",
     ), pin_message("snapshot schema", "SNAPSHOT_SCHEMA_VERSION", "ADR 0002, Schema evolution")

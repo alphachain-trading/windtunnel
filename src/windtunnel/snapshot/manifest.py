@@ -39,9 +39,9 @@ type JsonValue = bool | int | float | str | list[JsonValue] | dict[str, JsonValu
 class Manifest:
     """The typed content of `manifest.json` (ADR 0002, Format and layout).
 
-    `file_hashes` maps each data file name to the SHA-256 of its bytes. `created_at`
-    and `creation_nonce` are the creation metadata that give every build its own
-    snapshot ID.
+    `file_hashes` maps the name of every other file of the snapshot to the SHA-256 of its
+    bytes. `created_at` and `creation_nonce` are the creation metadata that give every
+    build its own snapshot ID.
     """
 
     snapshot_schema_version: int
@@ -80,6 +80,16 @@ def manifest_bytes(manifest: Manifest) -> bytes:
     return canonical_bytes(_manifest_to_json(manifest))
 
 
+def has_current_schema_version(data: bytes) -> bool:
+    """Whether the bytes of `manifest.json` are of the current snapshot schema version;
+    nothing else of the manifest is read."""
+    return _is_current(json.loads(data.decode("utf-8")).get("snapshot_schema_version"))
+
+
+def _is_current(version: object) -> bool:
+    return version == schema.SNAPSHOT_SCHEMA_VERSION
+
+
 def parse_manifest(data: bytes) -> Manifest:
     """Parse the bytes of `manifest.json` into a typed manifest.
 
@@ -88,7 +98,7 @@ def parse_manifest(data: bytes) -> Manifest:
     """
     raw = json.loads(data.decode("utf-8"))
     version = raw.get("snapshot_schema_version")
-    if version != schema.SNAPSHOT_SCHEMA_VERSION or isinstance(version, bool):
+    if not _is_current(version):
         raise SnapshotError(
             f"unknown snapshot_schema_version {version!r}; "
             f"supported: {schema.SNAPSHOT_SCHEMA_VERSION}"
@@ -126,9 +136,7 @@ def request_to_json(request: SnapshotRequest) -> JsonValue:
     """The snapshot request as a JSON value, recorded in full in the manifest.
 
     The JSON is flat: the common fields, `source` as the tag, and the source's own
-    parameters as further keys. A synthetic request keeps the form it had before the
-    tagged union (#68), so the manifests and snapshot IDs of existing synthetic snapshots
-    stay valid.
+    parameters as further keys. The flat form is part of the snapshot schema.
     """
     common: dict[str, JsonValue] = {
         "source": request.source,

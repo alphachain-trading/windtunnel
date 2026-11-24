@@ -1,10 +1,10 @@
 """The snapshot writer (ADR 0002, Immutability, Creation).
 
-The writer checks structure only, serializes every table in memory, computes the
-snapshot ID from the canonical manifest and refuses an existing ID, all before it
-touches the snapshot store. It then builds the snapshot in
-`<store>/.tmp-<creation_nonce>-<pid>/`, makes the tree read-only and renames it
-atomically to `<store>/<snapshot-id>/`. On any error after the temporary directory
+The writer checks structure only, computes the data-quality report, serializes the report
+and every table in memory, computes the snapshot ID from the canonical manifest and
+refuses an existing ID, all before it touches the snapshot store. It then builds the
+snapshot in `<store>/.tmp-<creation_nonce>-<pid>/`, makes the tree read-only and renames
+it atomically to `<store>/<snapshot-id>/`. On any error after the temporary directory
 exists, the directory is removed.
 """
 
@@ -24,16 +24,18 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from windtunnel.snapshot import schema, synthetic
 from windtunnel.snapshot.content import SnapshotContent
+from windtunnel.snapshot.data_quality import data_quality_report, report_to_json
 from windtunnel.snapshot.errors import (
     SnapshotExistsError,
     SnapshotRequestError,
     SnapshotWriteError,
 )
-from windtunnel.snapshot.manifest import Manifest, manifest_bytes, snapshot_id_of
+from windtunnel.snapshot.manifest import Manifest, canonical_bytes, manifest_bytes, snapshot_id_of
 from windtunnel.snapshot.request import SnapshotRequest
 
 _MAX_EXAMPLES = 5
@@ -64,11 +66,16 @@ def write_snapshot(store: Path, request: SnapshotRequest, content: SnapshotConte
         raise SnapshotWriteError(f"snapshot store {store} is not a directory")
     _check_structure(request, content)
 
-    files: dict[str, bytes] = {}
-    for name in schema.TABLE_NAMES:
-        table = content.table(name)
-        table = table.sort_by([(key, "ascending") for key in schema.SORT_KEYS[name]])
-        files[schema.file_name(name)] = _parquet_bytes(table)
+    tables = {
+        name: content.table(name).sort_by([(key, "ascending") for key in schema.SORT_KEYS[name]])
+        for name in schema.TABLE_NAMES
+    }
+    files = {schema.file_name(name): _parquet_bytes(table) for name, table in tables.items()}
+    report = data_quality_report(tables["bars"], tables["calendar"])
+    try:
+        files[schema.DATA_QUALITY_FILE] = canonical_bytes(report_to_json(report))
+    except ValueError as exc:
+        raise SnapshotWriteError(f"data-quality report is not canonical JSON: {exc}") from exc
 
     library_versions = {"pyarrow": pa.__version__, "windtunnel": version("windtunnel")}
     clashes = sorted(set(content.library_versions) & set(library_versions))
@@ -161,6 +168,7 @@ def _check_structure(request: SnapshotRequest, content: SnapshotContent) -> None
         )
     _check_sessions_in_calendar(content, set(sessions))
     _check_non_null(content)
+    _check_finite(content)
     _check_unique_keys(content)
     _check_available_at(content)
     _check_period_covered(request, sessions)
@@ -236,6 +244,20 @@ def _check_non_null(content: SnapshotContent) -> None:
             nulls = table.column(column).null_count
             if nulls:
                 raise SnapshotWriteError(f"{name}: column {column} has {nulls} null values")
+
+
+def _check_finite(content: SnapshotContent) -> None:
+    for name in schema.TABLE_NAMES:
+        table = content.table(name)
+        for column in table.schema:
+            if not pa.types.is_floating(column.type):
+                continue
+            finite = pc.is_finite(table.column(column.name)).to_pylist()
+            non_finite = finite.count(False)  # a null is neither
+            if non_finite:
+                raise SnapshotWriteError(
+                    f"{name}: column {column.name} has {non_finite} non-finite values"
+                )
 
 
 def _check_unique_keys(content: SnapshotContent) -> None:

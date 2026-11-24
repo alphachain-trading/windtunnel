@@ -19,6 +19,8 @@ from typing import Any
 
 import pytest
 
+from windtunnel.snapshot.schema import SNAPSHOT_SCHEMA_VERSION
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = Path("tests/fixtures/golden/stage1")
 REFERENCE = GOLDEN / "reference"
@@ -52,8 +54,8 @@ RESULT_BUMP: Edit = (
 )
 SNAPSHOT_BUMP: Edit = (
     "src/windtunnel/snapshot/schema.py",
-    "SNAPSHOT_SCHEMA_VERSION: Final = 1",
-    "SNAPSHOT_SCHEMA_VERSION: Final = 2",
+    f"SNAPSHOT_SCHEMA_VERSION: Final = {SNAPSHOT_SCHEMA_VERSION}",
+    f"SNAPSHOT_SCHEMA_VERSION: Final = {SNAPSHOT_SCHEMA_VERSION + 1}",
 )
 
 

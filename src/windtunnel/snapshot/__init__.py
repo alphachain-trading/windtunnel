@@ -6,6 +6,12 @@ See docs/adr/0008-architecture.md
 """
 
 from windtunnel.snapshot.content import SnapshotContent
+from windtunnel.snapshot.data_quality import (
+    Category,
+    DataQualityReport,
+    InstrumentDataQuality,
+    OutlierCategory,
+)
 from windtunnel.snapshot.errors import (
     SnapshotError,
     SnapshotExistsError,
@@ -31,9 +37,13 @@ from windtunnel.snapshot.writer import build_snapshot, write_snapshot
 __all__ = [
     "Bar",
     "CalendarParameters",
+    "Category",
+    "DataQualityReport",
     "Dividend",
     "ExplicitParameters",
+    "InstrumentDataQuality",
     "Manifest",
+    "OutlierCategory",
     "Snapshot",
     "SnapshotContent",
     "SnapshotError",
