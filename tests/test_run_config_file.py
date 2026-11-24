@@ -640,6 +640,51 @@ class TestRunFromToml:
 # --- run config schema pin (ADR 0004, Run config; Format and identity) ----------------------
 
 
+# The reference run config of the pin: its own text, so that other tests may vary BASE
+# (D10 on #109). Every field of the run config is set, each to a value of its own.
+PIN_REFERENCE = """\
+config_schema_version = 1
+snapshot_id = "{snapshot_id}"
+instruments = ["ZZZ", "YYY"]
+history_start = 2026-01-05
+period_start = 2026-02-02
+period_end = 2026-03-02
+fill_convention = { bar_offset = 0, price_field = "close" }
+backend = "native"
+initial_capital = { amount = "250000.50", currency = "USD" }
+
+[[strategies]]
+id = "ref_strategy"
+component = "ref.strategies:Reference"
+refit_schedule = "last_session_of_month"
+
+[strategies.params]
+window = 20
+threshold = 1.5
+label = "x"
+
+[portfolio_construction]
+component = "ref.portfolio:Construction"
+params = { gross_notional = "5000" }
+
+[risk_manager]
+component = "ref.risk:Manager"
+params = { limit = "0.25" }
+
+[commission]
+component = "ref.commission:Rate"
+params = { per_share = "0.005" }
+
+[borrow]
+component = "ref.borrow:Rate"
+params = { annual = "0.01" }
+
+[slippage]
+component = "ref.slippage:Bps"
+params = { bps = "2" }
+"""
+
+
 def run_config_schema_digest() -> str:
     """SHA-256 of the run config's frame: the type tree of `RunConfig` (D3, D9 on #109).
 
@@ -651,12 +696,12 @@ def run_config_schema_digest() -> str:
 
 
 def test_the_run_config_schema_is_pinned_to_its_version(tmp_path: Path) -> None:
-    # BASE sets every field of the run config, loaded through the TOML file format (D7).
-    config = load_run_config(write(tmp_path, BASE))
+    # The reference text sets every field, loaded through the TOML file format (D7, D10).
+    config = load_run_config(write(tmp_path, PIN_REFERENCE))
     reference = hashlib.sha256(canonical_run_config(config)).hexdigest()
 
     assert (CONFIG_SCHEMA_VERSION, run_config_schema_digest(), reference) == (
         1,
         "d7522b6e5ba06bde5f0c4ef616cfda2834f0252a0afb0c81dbe00a678333143c",
-        "3d6703b93f373b97fc29a7a10b8329fb886f8c0d5381234021a958b149c534a5",
+        "4b99a4f3eef10ba5ee98c44713b4225158db8b8f98d9087bd25ebbc6a0fd9ebf",
     ), pin_message("run config schema", "CONFIG_SCHEMA_VERSION", "ADR 0004, Run config")
