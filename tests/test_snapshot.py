@@ -20,7 +20,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
-from tests.schema_pins import arrow_columns, canonical_digest, pin_message
+from tests.schema_pins import arrow_columns, canonical_digest, declared_constants, pin_message
 from tests.synthetic_paths import constant, gap
 from windtunnel.kernel import Instrument, Session
 from windtunnel.snapshot import (
@@ -684,24 +684,9 @@ def test_find_snapshot_fails_on_a_missing_store(tmp_path: Path) -> None:
 
 
 def snapshot_schema_digest() -> str:
-    """SHA-256 of the declarative snapshot schema: the constants of `snapshot.schema`."""
-    return canonical_digest(
-        {
-            "tables": {
-                "bars": arrow_columns(schema.BARS),
-                "dividends": arrow_columns(schema.DIVIDENDS),
-                "splits": arrow_columns(schema.SPLITS),
-                "calendar": arrow_columns(schema.CALENDAR),
-                "instruments_leading": arrow_columns(schema.INSTRUMENTS_LEADING),
-            },
-            "instrument_attribute_type": str(schema.INSTRUMENT_ATTRIBUTE_TYPE),
-            "table_names": list(schema.TABLE_NAMES),
-            "non_null_columns": {k: list(v) for k, v in schema.NON_NULL_COLUMNS.items()},
-            "sort_keys": {k: list(v) for k, v in schema.SORT_KEYS.items()},
-            "price_basis": schema.PRICE_BASIS,
-            "manifest_file": schema.MANIFEST_FILE,
-        }
-    )
+    """SHA-256 of the declarative snapshot schema: every public constant of
+    `snapshot.schema` except the version itself (D9 on #109)."""
+    return canonical_digest(declared_constants(schema, exclude=("SNAPSHOT_SCHEMA_VERSION",)))
 
 
 def snapshot_content_digest(directory: Path) -> str:
@@ -747,6 +732,6 @@ def test_the_snapshot_schema_is_pinned_to_its_version(
     assert snapshot_content_digest(second / second_id) == reference
     assert (schema.SNAPSHOT_SCHEMA_VERSION, snapshot_schema_digest(), reference) == (
         1,
-        "606c91466707cfc463b80cb684f011e35486258ffc9d88cab35a59ff397b5f2f",
+        "4145f73f36cd56e1c92bb7db3a3a6065ee8a600b1bca412a07063232419a2db8",
         "8a456d36b5721b78e796bb910859e505e09f7ffb0625a62f47efa00cc0ba0f29",
     ), pin_message("snapshot schema", "SNAPSHOT_SCHEMA_VERSION", "ADR 0002, Schema evolution")
