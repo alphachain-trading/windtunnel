@@ -246,9 +246,9 @@ each other.
 2. an intended behaviour change in a result-affecting component or step;
 3. an artifact kind's version bump: only the artifacts change, the fingerprint must be
    unchanged;
-4. a change of the reference platform's environment (any provenance field the comparison matches, e.g. Python, distributions, libc or the machine) whose run
-   passes the tolerance comparison against the old reference, so that the bit-exact mode
-   stays the normal mode;
+4. a change of the reference platform's environment (any provenance field the comparison
+   matches, e.g. Python, distributions, libc or the machine) whose run passes the tolerance
+   comparison against the old reference, so that the bit-exact mode stays the normal mode;
 5. a component referenced by the golden run config is moved or renamed: the fingerprint
    must be unchanged, only the stored config and identity are replaced.
 
