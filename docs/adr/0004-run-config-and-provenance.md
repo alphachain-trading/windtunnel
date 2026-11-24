@@ -402,7 +402,8 @@ No result may depend on the iteration order of sets (string hashing varies with
 - Tests and development need no option; runs from changed or untracked code are flagged
   not reproducible and never serve as golden runs.
 - Golden runs compare bit-identically only on a matching platform; elsewhere they need a
-  tolerance. The golden-run policy is in [ADR 0007, Golden run](0007-validation-approach.md#golden-run).
+  tolerance. The golden-run policy is in
+  [ADR 0007, Golden run](0007-validation-approach.md#golden-run).
 - Constraints: every component interface takes a parameter model that validates and
   normalizes its parameters with no defaults; the framework sets the strategy ID from
   the run config entry; the strategy does not receive it (ADR 0005; #9). The run result

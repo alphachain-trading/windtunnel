@@ -212,11 +212,12 @@ during development); it is only compared and never becomes a reference.
 reference side only.
 
 **Storage.** `tests/fixtures/golden/<name>/` holds the source `run_config.toml` and, as
-`reference/`, the reference run result directory exactly as Persistence wrote it: `manifest.json` with the
-fingerprint and per-table digests, `run_config.json`, `provenance.json`,
-`run_metadata.json`, `tables/` and `artifacts/`. There is no second format. The
-provenance is needed to choose the comparison mode. The snapshot is committed under
-`tests/fixtures/snapshots/<snapshot-id>/` (ADR 0002); its snapshot request is versioned in `scripts/golden_snapshot.py`.
+`reference/`, the reference run result directory exactly as Persistence wrote it:
+`manifest.json` with the fingerprint and per-table digests, `run_config.json`,
+`provenance.json`, `run_metadata.json`, `tables/` and `artifacts/`. There is no second
+format. The provenance is needed to choose the comparison mode. The snapshot is committed
+under `tests/fixtures/snapshots/<snapshot-id>/` (ADR 0002); its snapshot request is
+versioned in `scripts/golden_snapshot.py`.
 
 **Comparison.** The test decides the mode from the provenance fields OS, libc, CPU
 architecture and model, Python build and installed distributions; the code identity and
