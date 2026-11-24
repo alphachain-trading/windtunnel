@@ -259,10 +259,11 @@ takes the reason, enforces the reason's expectation and prints the comparison re
 against the old reference. The expectations are: for 1, at least one of the three schema
 versions differs from the old reference; for 3, the fingerprint is unchanged, at least one
 artifact kind's version differs and the kinds whose version did not change have equal
-rows; for 4, at least one matched provenance field differs and the tolerance comparison passes; for 5, the fingerprint and the artifacts are
-unchanged; 2 has none. When `snapshot_schema_version` differs, the script rebuilds the
-snapshot from its snapshot request and writes the new snapshot ID into `run_config.toml`.
-The PR states the reason and contains that report.
+rows; for 4, at least one matched provenance field differs and the tolerance comparison
+passes; for 5, the fingerprint and the artifacts are unchanged; 2 has none. When
+`snapshot_schema_version` differs, the script rebuilds the snapshot from its snapshot
+request and writes the new snapshot ID into `run_config.toml`. The PR states the reason
+and contains that report.
 
 The first reference is created by the same script with `--initial`, allowed only when no
 reference exists. This is an addition to the five reasons, not a sixth one; the PR states
@@ -296,6 +297,6 @@ required tests of ADR 0003 and ADR 0004 are referenced there, not restated.
 - Rules out: golden runs as gates on research runs, regeneration by an environment
   switch or from a dirty tree, a reference from an unreproducible run, property-based
   testing in Stage 1, calendar perturbation in the causality test.
-- Open points, not decided here: golden runs for
-  Stage 2 ([#18](https://github.com/alphachain-trading/windtunnel/issues/18)); the trace
+- Open points, not decided here: golden runs for Stage 2
+  ([#18](https://github.com/alphachain-trading/windtunnel/issues/18)); the trace
   equivalence test (#41); CI.
