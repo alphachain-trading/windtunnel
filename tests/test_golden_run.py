@@ -331,6 +331,21 @@ def test_a_deviation_within_the_relative_bound_fails_on_integers_and_decimals(
     assert not found.found
 
 
+@pytest.mark.parametrize(
+    ("key", "message"),
+    [
+        (("k",), "t: key (k) is not unique, rows not compared"),
+        (("gone",), "t: no shared key (gone), rows not compared"),
+    ],
+)
+def test_a_key_the_old_table_does_not_have_is_reported(key: tuple[str, ...], message: str) -> None:
+    # A bump may change a key; the report against the old reference must still be printed.
+    table = pa.table({"k": ["a", "a"], "value": [1, 2]})
+    found = gr.Differences()
+    gr.compare_table("t", key, table, table, TOLERANCE, found)
+    assert found.structure == [message]
+
+
 ARTIFACT_CHANGES: dict[str, tuple[str, str, Callable[[Rows], None]]] = {
     "realized PnL": (
         "per_intent_pnl",
@@ -375,7 +390,7 @@ def test_a_missing_artifact_kind_fails_in_both_modes(
     (copy / "artifacts" / kind).rename(tmp_path / "moved")
     for pair in ((REFERENCE, copy), (copy, REFERENCE)):
         (line,) = gr.compare(*pair, mode).differences.structure
-        assert line.startswith("artifact kinds differ: declared ")
+        assert line.startswith("artifact kinds: declared ")
 
 
 @pytest.mark.parametrize("mode", gr.ComparisonMode)
@@ -417,7 +432,7 @@ def test_changed_columns_and_tables_fail_in_both_modes(
     pq.write_table(pq.read_table(cash).append_column("extra", pa.array([1] * 19)), cash)
     (copy / "tables/fills.parquet").unlink()
     structure = gr.compare(REFERENCE, copy, mode).differences.structure
-    assert any(line.startswith("result_schema_version differs: reference ") for line in structure)
+    assert any(line.startswith("result_schema_version: reference ") for line in structure)
     assert any(line.startswith("ledger_cash: columns differ") for line in structure)
     assert any(line.startswith("fills: in the result schema True") for line in structure)
 

@@ -28,6 +28,8 @@ ACCOUNTING = "src/windtunnel/portfolio_accounting/in_memory.py"
 METRICS = "src/windtunnel/analysis/performance_metrics.py"
 AVERAGE_COST = "src/windtunnel/intent_pnl/average_cost.py"
 
+PIPELINE = "src/windtunnel/decision_pipeline/pipeline.py"
+
 type Edit = tuple[str, str, str]
 
 # A changed booking: the dividend's cash sign.
@@ -53,6 +55,19 @@ SNAPSHOT_BUMP: Edit = (
     "SNAPSHOT_SCHEMA_VERSION: Final = 1",
     "SNAPSHOT_SCHEMA_VERSION: Final = 2",
 )
+
+
+RUN_CONFIG = str(GOLDEN / "run_config.toml")
+CONFIG_BUMP: tuple[Edit, ...] = (
+    (
+        "src/windtunnel/kernel/run_config.py",
+        "CONFIG_SCHEMA_VERSION: Final = 1",
+        "CONFIG_SCHEMA_VERSION: Final = 2",
+    ),
+    (RUN_CONFIG, "config_schema_version = 1", "config_schema_version = 2"),
+)
+# A float deviation within the tolerance; the fingerprint changes.
+WITHIN_TOLERANCE: Edit = (PIPELINE, "else record.strength,", "else record.strength + 1e-13,")
 
 
 def git(repo: Path, *args: str) -> str:
@@ -192,6 +207,14 @@ def test_a_reason_is_refused_without_a_reference(repo_without_reference: Path) -
     assert_refused(repo_without_reference, ("--reason", "2"), "create it with --initial")
 
 
+def test_a_run_config_without_a_replaceable_snapshot_id_is_refused(
+    repo_without_reference: Path,
+) -> None:
+    edit(repo_without_reference, (RUN_CONFIG, 'snapshot_id = "', 'snapshot_id  = "'))
+    commit(repo_without_reference)
+    assert_refused(repo_without_reference, ("--initial",), "0 snapshot_id lines, expected one")
+
+
 # --- the tree and the run -------------------------------------------------------------
 
 
@@ -217,7 +240,7 @@ def test_a_run_that_is_not_reproducible_is_refused(repo: Path) -> None:
     edit(
         repo,
         (
-            str(GOLDEN / "run_config.toml"),
+            RUN_CONFIG,
             "tests.components.scripted_strategy:",
             "tests.components.local_strategy:",
         ),
@@ -252,6 +275,7 @@ def test_exactly_one_action_and_a_known_reason(repo: Path, args: tuple[str, ...]
         ("3", (METRICS_BUMP, BOOKING), "reason 3 needs an unchanged fingerprint"),
         ("3", (METRICS_BUMP, AVERAGE_PRICE), "needs unchanged artifacts ['per_intent_pnl']"),
         ("4", (BOOKING,), "reason 4 needs a passing tolerance comparison"),
+        ("2", (SNAPSHOT_BUMP,), "this is reason 1, not 2"),
         ("5", (BOOKING,), "reason 5 needs an unchanged fingerprint"),
         ("5", (AVERAGE_PRICE,), "reason 5 needs unchanged artifacts"),
         ("5", (METRICS_BUMP,), "reason 5 needs unchanged artifacts"),
@@ -272,7 +296,7 @@ def moved_strategy(repo: Path) -> None:
     edit(
         repo,
         (
-            str(GOLDEN / "run_config.toml"),
+            RUN_CONFIG,
             "tests.components.scripted_strategy:",
             "tests.components.moved_strategy:",
         ),
@@ -283,9 +307,10 @@ def moved_strategy(repo: Path) -> None:
     ("reason", "change", "fingerprint_changes"),
     [
         ("1", lambda repo: edit(repo, RESULT_BUMP), True),
+        ("1", lambda repo: edit(repo, *CONFIG_BUMP), False),
         ("2", lambda repo: edit(repo, BOOKING), True),
         ("3", lambda repo: edit(repo, METRICS_BUMP), False),
-        ("4", lambda repo: edit(repo, (METRICS, "Stage 1 metric", "the metric")), False),
+        ("4", lambda repo: edit(repo, WITHIN_TOLERANCE), True),
         ("5", moved_strategy, False),
     ],
 )

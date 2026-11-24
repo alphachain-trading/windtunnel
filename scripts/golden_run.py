@@ -10,7 +10,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
-import re
 import shutil
 import tomllib
 import typing
@@ -194,20 +193,25 @@ def comparison_mode(reference: Mapping[str, Any], actual: Mapping[str, Any]) -> 
 class Differences:
     """What differs between two sets of tables. `structure` (columns, tables, rows,
     versions, digests) and `cells` are failures; `deviations` is the largest deviation per
-    table and numeric column, also within the tolerance."""
+    table and numeric column, also within the tolerance. `subjects` is what the failures
+    are about: tables, artifact kinds, or the run result as a whole."""
 
     structure: list[str] = field(default_factory=list)
     cells: list[str] = field(default_factory=list)
     deviations: dict[str, Any] = field(default_factory=dict)
+    subjects: set[str] = field(default_factory=set)
+
+    def add_structure(self, subject: str, what: str) -> None:
+        self.subjects.add(subject)
+        self.structure.append(f"{subject}: {what}")
+
+    def add_cell(self, table: str, what: str) -> None:
+        self.subjects.add(table)
+        self.cells.append(f"{table}.{what}")
 
     @property
     def found(self) -> bool:
         return bool(self.structure or self.cells)
-
-    def tables(self) -> list[str]:
-        """What the failures are about: tables, artifact kinds or the run as a whole."""
-        subjects = {re.split(r"[:. ]", line)[0] for line in [*self.structure, *self.cells]}
-        return sorted(subjects - {"fingerprint"}) or sorted(subjects)
 
 
 def _close(reference: Any, actual: Any, kind: pa.DataType, mode: ComparisonMode) -> bool:
@@ -224,11 +228,11 @@ def _is_number(kind: pa.DataType) -> bool:
     )
 
 
-def _rows(name: str, table: pa.Table, key: Sequence[str]) -> dict[tuple[Any, ...], dict[str, Any]]:
+def _rows(table: pa.Table, key: Sequence[str]) -> dict[tuple[Any, ...], dict[str, Any]] | None:
+    """The rows by key; None if the key is not unique, e.g. in an old reference whose key
+    was longer."""
     rows = {tuple(row[column] for column in key): row for row in table.to_pylist()}
-    if len(rows) != table.num_rows:
-        raise GoldenRunError(f"{name}: key ({', '.join(key)}) is not unique")
-    return rows
+    return rows if len(rows) == table.num_rows else None
 
 
 def _shown(key: Sequence[Any]) -> str:
@@ -247,21 +251,23 @@ def compare_table(
     reference_columns = {f.name: f.type for f in reference.schema}
     actual_columns = {f.name: f.type for f in actual.schema}
     if list(reference_columns.items()) != list(actual_columns.items()):
-        result.structure.append(
-            f"{name}: columns differ: reference {reference_columns}, actual {actual_columns}"
+        result.add_structure(
+            name, f"columns differ: reference {reference_columns}, actual {actual_columns}"
         )
     shared = {n: t for n, t in reference_columns.items() if actual_columns.get(n) == t}
     if not set(key) <= set(shared):
-        result.structure.append(f"{name}: no shared key ({', '.join(key)}), rows not compared")
+        result.add_structure(name, f"no shared key ({', '.join(key)}), rows not compared")
         return
-    reference_rows = _rows(name, reference, key)
-    actual_rows = _rows(name, actual, key)
+    reference_rows, actual_rows = _rows(reference, key), _rows(actual, key)
+    if reference_rows is None or actual_rows is None:
+        result.add_structure(name, f"key ({', '.join(key)}) is not unique, rows not compared")
+        return
     for k in reference_rows:
         if k not in actual_rows:
-            result.structure.append(f"{name}: row {_shown(k)} is missing")
+            result.add_structure(name, f"row {_shown(k)} is missing")
     for k in actual_rows:
         if k not in reference_rows:
-            result.structure.append(f"{name}: row {_shown(k)} is not in the reference")
+            result.add_structure(name, f"row {_shown(k)} is not in the reference")
     for k in (k for k in reference_rows if k in actual_rows):
         for column, kind in shared.items():
             expected, value = reference_rows[k][column], actual_rows[k][column]
@@ -271,9 +277,7 @@ def compare_table(
                 if deviation and deviation > result.deviations.get(where, 0):
                     result.deviations[where] = deviation
             if not _close(expected, value, kind, mode):
-                result.cells.append(
-                    f"{name}.{column} {_shown(k)}: actual {value}, expected {expected}"
-                )
+                result.add_cell(name, f"{column} {_shown(k)}: actual {value}, expected {expected}")
 
 
 def _read_tables(run_dir: Path) -> dict[str, pa.Table]:
@@ -287,9 +291,10 @@ def compare_result_tables(
     reference_tables, actual_tables = _read_tables(reference), _read_tables(actual)
     for name in sorted(set(reference_tables) | set(actual_tables)):
         if name not in KEYS or name not in reference_tables or name not in actual_tables:
-            result.structure.append(
-                f"{name}: in the result schema {name in KEYS}, in the reference "
-                f"{name in reference_tables}, in the actual result {name in actual_tables}"
+            result.add_structure(
+                name,
+                f"in the result schema {name in KEYS}, in the reference "
+                f"{name in reference_tables}, in the actual result {name in actual_tables}",
             )
             continue
         compare_table(name, KEYS[name], reference_tables[name], actual_tables[name], mode, result)
@@ -297,13 +302,10 @@ def compare_result_tables(
 
 def artifact_versions(run_dir: Path) -> dict[str, int]:
     """The version of each artifact kind in a run directory, which holds one per kind."""
-    versions: dict[str, int] = {}
-    for path in sorted((run_dir / "artifacts").glob("*/v*")):
-        kind = path.parent.name
-        if kind in versions:
-            raise GoldenRunError(f"{run_dir}: more than one version of artifact {kind}")
-        versions[kind] = int(path.name.removeprefix("v"))
-    return versions
+    return {
+        path.parent.name: int(path.name.removeprefix("v"))
+        for path in sorted((run_dir / "artifacts").glob("*/v*"))
+    }
 
 
 def compare_artifacts(
@@ -316,17 +318,18 @@ def compare_artifacts(
     """Compare the artifact kinds, and the versions and rows of `kinds`."""
     reference_versions, actual_versions = artifact_versions(reference), artifact_versions(actual)
     if not set(ARTIFACT_KEYS) == set(reference_versions) == set(actual_versions):
-        result.structure.append(
-            f"artifact kinds differ: declared {sorted(ARTIFACT_KEYS)}, reference "
-            f"{sorted(reference_versions)}, actual {sorted(actual_versions)}"
+        result.add_structure(
+            "artifact kinds",
+            f"declared {sorted(ARTIFACT_KEYS)}, reference "
+            f"{sorted(reference_versions)}, actual {sorted(actual_versions)}",
         )
     for kind in kinds:
         if kind not in reference_versions or kind not in actual_versions:
             continue
         versions = reference_versions[kind], actual_versions[kind]
         if versions[0] != versions[1]:
-            result.structure.append(
-                f"{kind}: version differs: reference {versions[0]}, actual {versions[1]}"
+            result.add_structure(
+                kind, f"version differs: reference {versions[0]}, actual {versions[1]}"
             )
         tables = [
             pq.read_table(run_dir / "artifacts" / kind / f"v{version}" / "data.parquet")
@@ -342,7 +345,7 @@ def _compare_digests(
         expected = reference["table_digests"].get(name)
         digest = actual["table_digests"].get(name)
         if expected != digest:
-            result.structure.append(f"{name}: digest {digest}, expected {expected}")
+            result.add_structure(name, f"digest {digest}, expected {expected}")
     if reference["fingerprint"] != actual["fingerprint"]:
         result.structure.append(
             f"fingerprint {actual['fingerprint']}, expected {reference['fingerprint']}"
@@ -364,7 +367,7 @@ class Comparison:
     def report(self) -> str:
         """The comparison report (ADR 0007, Comparison)."""
         found = self.differences
-        outcome = "passed" if self.passed else f"FAILED in {', '.join(found.tables())}"
+        outcome = "passed" if self.passed else f"FAILED in {', '.join(sorted(found.subjects))}"
         lines = [f"golden run {GOLDEN_NAME}, {self.mode} comparison: {outcome}"]
         lines.append("differing provenance fields:" + ("" if self.provenance else " none"))
         lines += [f"  {line}" for line in self.provenance]
@@ -407,8 +410,8 @@ def compare(reference: Path, actual: Path, mode: ComparisonMode) -> Comparison:
         _compare_digests(*manifests, result)
     versions = [m["result_schema_version"] for m in manifests]
     if versions[0] != versions[1]:
-        result.structure.append(
-            f"result_schema_version differs: reference {versions[0]}, actual {versions[1]}"
+        result.add_structure(
+            "result_schema_version", f"reference {versions[0]}, actual {versions[1]}"
         )
     if mode is ComparisonMode.TOLERANCE or result.found:
         compare_result_tables(reference, actual, mode, result)

@@ -15,7 +15,8 @@ against the old reference and enforces the reason's expectation. Every check pre
 first write, so a refusal changes nothing. The PR states the reason and contains the
 report.
 
-Exit codes: 0 the reference is written; 1 refused, nothing is changed.
+Exit codes: 0 the reference is written; 1 refused, or the run failed (traceback), nothing
+is changed; 2 wrong usage.
 
 Usage: python scripts/regenerate_golden.py (--initial | --reason {1,2,3,4,5})
 """
@@ -122,10 +123,15 @@ def regenerate(root: Path, reason: int | None) -> None:
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         run_config, snapshots = files.run_config, files.snapshots
-        # Only a snapshot schema bump, which is reason 1, rebuilds the snapshot (D7 on #67).
+        # Only a snapshot schema bump rebuilds the snapshot (D7 on #67); it is reason 1.
         rebuilt = reason is None or (
-            reason == 1 and old_versions["snapshot_schema_version"] != SNAPSHOT_SCHEMA_VERSION
+            old_versions["snapshot_schema_version"] != SNAPSHOT_SCHEMA_VERSION
         )
+        if rebuilt and reason not in (None, 1):
+            raise RefusedError(
+                f"the snapshot schema version is {SNAPSHOT_SCHEMA_VERSION}, the reference's "
+                f"{old_versions['snapshot_schema_version']}: this is reason 1, not {reason}"
+            )
         if rebuilt:
             snapshots = work / "snapshots"
             snapshots.mkdir()
