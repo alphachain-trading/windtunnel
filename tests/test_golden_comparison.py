@@ -141,3 +141,6 @@ def test_the_comparison_mode_checks_the_classification(monkeypatch: pytest.Monke
     monkeypatch.setattr(gr, "CLASSIFICATION", incomplete)
     with pytest.raises(gr.GoldenRunError, match=r"unclassified fields \['code_identity'\]"):
         gr.comparison_mode(record(), record())
+    # The report and update reason 4 use the differing fields without choosing a mode.
+    with pytest.raises(gr.GoldenRunError, match=r"unclassified fields \['code_identity'\]"):
+        gr.differing_fields(record(), record())

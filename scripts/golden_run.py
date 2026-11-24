@@ -168,7 +168,9 @@ def _field(record: Mapping[str, Any], path: str) -> Any:
 
 
 def differing_fields(reference: Mapping[str, Any], actual: Mapping[str, Any]) -> tuple[str, ...]:
-    """The matched fields that differ between two provenance records (`provenance.json`)."""
+    """The matched fields that differ between two provenance records (`provenance.json`);
+    an unclassified provenance field fails."""
+    check_classification(Provenance, CLASSIFICATION)
     return tuple(
         path
         for path, match in CLASSIFICATION.items()
@@ -178,7 +180,6 @@ def differing_fields(reference: Mapping[str, Any], actual: Mapping[str, Any]) ->
 
 def comparison_mode(reference: Mapping[str, Any], actual: Mapping[str, Any]) -> ComparisonMode:
     """The comparison mode of two provenance records (ADR 0007, Comparison)."""
-    check_classification(Provenance, CLASSIFICATION)
     return (
         ComparisonMode.TOLERANCE
         if differing_fields(reference, actual)

@@ -82,7 +82,7 @@ def check_expectation(
     new_versions: dict[str, int],
     comparison: gr.Comparison,
 ) -> None:
-    """Enforce the reason's expectation (ADR 0007, Update policy; D3, D8 on #67)."""
+    """Enforce the reason's expectation (ADR 0007, Update policy)."""
     if reason == 1 and old_versions == new_versions:
         raise RefusedError(f"reason 1 needs a schema version bump, all equal: {new_versions}")
     if reason in (3, 5):
