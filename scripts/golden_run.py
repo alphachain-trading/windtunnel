@@ -301,16 +301,20 @@ def artifact_versions(run_dir: Path) -> dict[str, int]:
 
 
 def compare_artifacts(
-    reference: Path, actual: Path, mode: ComparisonMode, result: Differences
+    reference: Path,
+    actual: Path,
+    mode: ComparisonMode,
+    result: Differences,
+    kinds: Sequence[str] = tuple(ARTIFACT_KEYS),
 ) -> None:
-    """Compare the artifact kinds, versions and rows."""
+    """Compare the artifact kinds, and the versions and rows of `kinds`."""
     reference_versions, actual_versions = artifact_versions(reference), artifact_versions(actual)
     if not set(ARTIFACT_KEYS) == set(reference_versions) == set(actual_versions):
         result.structure.append(
             f"artifact kinds differ: declared {sorted(ARTIFACT_KEYS)}, reference "
             f"{sorted(reference_versions)}, actual {sorted(actual_versions)}"
         )
-    for kind, key in ARTIFACT_KEYS.items():
+    for kind in kinds:
         if kind not in reference_versions or kind not in actual_versions:
             continue
         versions = reference_versions[kind], actual_versions[kind]
@@ -322,7 +326,7 @@ def compare_artifacts(
             pq.read_table(run_dir / "artifacts" / kind / f"v{version}" / "data.parquet")
             for run_dir, version in zip((reference, actual), versions, strict=True)
         ]
-        compare_table(kind, key, tables[0], tables[1], mode, result)
+        compare_table(kind, ARTIFACT_KEYS[kind], tables[0], tables[1], mode, result)
 
 
 def _compare_digests(

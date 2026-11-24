@@ -1,0 +1,332 @@
+"""Tests for scripts/regenerate_golden.py, run as the script in a subprocess.
+
+Each test works on a copy of the working tree's code, committed to a temporary git
+repository with its `src` first on `PYTHONPATH`, so the runs are reproducible whatever the
+state of the developer's tree.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+GOLDEN = Path("tests/fixtures/golden/stage1")
+REFERENCE = GOLDEN / "reference"
+SNAPSHOTS = Path("tests/fixtures/snapshots")
+
+ACCOUNTING = "src/windtunnel/portfolio_accounting/in_memory.py"
+METRICS = "src/windtunnel/analysis/performance_metrics.py"
+AVERAGE_COST = "src/windtunnel/intent_pnl/average_cost.py"
+
+type Edit = tuple[str, str, str]
+
+# A changed booking: the dividend's cash sign.
+BOOKING: Edit = (ACCOUNTING, "self._cash += amount", "self._cash -= amount")
+# A changed artifact value of per_intent_pnl; no result table changes.
+AVERAGE_PRICE: Edit = (
+    AVERAGE_COST,
+    "(Fraction(average) * held + Fraction(price) * quantity) / after",
+    "(Fraction(average) + Fraction(price)) / 2",
+)
+METRICS_BUMP: Edit = (
+    METRICS,
+    "PERFORMANCE_METRICS_VERSION: Final = 1",
+    "PERFORMANCE_METRICS_VERSION: Final = 2",
+)
+RESULT_BUMP: Edit = (
+    "src/windtunnel/persistence/run_result_store.py",
+    "RESULT_SCHEMA_VERSION: Final = 4",
+    "RESULT_SCHEMA_VERSION: Final = 5",
+)
+SNAPSHOT_BUMP: Edit = (
+    "src/windtunnel/snapshot/schema.py",
+    "SNAPSHOT_SCHEMA_VERSION: Final = 1",
+    "SNAPSHOT_SCHEMA_VERSION: Final = 2",
+)
+
+
+def git(repo: Path, *args: str) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+    return subprocess.run(
+        ["git", *identity, *args], cwd=repo, env=env, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def commit(repo: Path) -> None:
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "change")
+
+
+def regenerate(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(repo / "scripts/regenerate_golden.py"), *args],
+        cwd=repo.parent,
+        env={**os.environ, "PYTHONPATH": str(repo / "src"), "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def edit(repo: Path, *edits: Edit) -> None:
+    for file, old, new in edits:
+        text = (repo / file).read_text("utf-8")
+        assert text.count(old) == 1, (file, old)
+        (repo / file).write_text(text.replace(old, new), "utf-8")
+
+
+def files_of(repo: Path) -> dict[str, str]:
+    return {
+        str(p.relative_to(repo)): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(repo.rglob("*"))
+        if p.is_file() and ".git" not in p.relative_to(repo).parts
+    }
+
+
+def manifest(repo: Path) -> dict[str, Any]:
+    value: dict[str, Any] = json.loads((repo / REFERENCE / "manifest.json").read_bytes())
+    return value
+
+
+def snapshot_ids(repo: Path) -> list[str]:
+    return sorted(p.name for p in (repo / SNAPSHOTS).iterdir())
+
+
+def assert_refused(repo: Path, args: tuple[str, ...], *messages: str) -> None:
+    before = files_of(repo)
+    result = regenerate(repo, *args)
+    assert result.returncode == 1, result.stdout + result.stderr
+    for message in ("refused, nothing is changed", *messages):
+        assert message in result.stderr
+    assert files_of(repo) == before
+
+
+@pytest.fixture(scope="module")
+def bare(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The committed copy without a reference."""
+    repo = tmp_path_factory.mktemp("bare") / "repo"
+    no_cache = shutil.ignore_patterns("__pycache__", "*.egg-info")
+    shutil.copytree(REPO_ROOT / "src", repo / "src", ignore=no_cache)
+    shutil.copytree(REPO_ROOT / "tests/components", repo / "tests/components", ignore=no_cache)
+    shutil.copy(REPO_ROOT / "tests/__init__.py", repo / "tests/__init__.py")
+    shutil.copy(REPO_ROOT / ".gitignore", repo / ".gitignore")
+    for directory, pattern in (("scripts", "*golden*.py"), (str(GOLDEN), "run_config.toml")):
+        (repo / directory).mkdir(parents=True)
+        for path in (REPO_ROOT / directory).glob(pattern):
+            shutil.copy(path, repo / directory)
+    git(repo.parent, "init", "-q", str(repo))
+    commit(repo)
+    return repo
+
+
+@pytest.fixture(scope="module")
+def initial(
+    bare: Path, tmp_path_factory: pytest.TempPathFactory
+) -> tuple[Path, subprocess.CompletedProcess[str]]:
+    """The copy with a first reference, not committed, and the script's result."""
+    repo = tmp_path_factory.mktemp("initial") / "repo"
+    shutil.copytree(bare, repo)
+    return repo, regenerate(repo, "--initial")
+
+
+@pytest.fixture
+def repo(initial: tuple[Path, subprocess.CompletedProcess[str]], tmp_path: Path) -> Path:
+    """The copy with a committed first reference."""
+    path = tmp_path / "repo"
+    shutil.copytree(initial[0], path)
+    commit(path)
+    return path
+
+
+@pytest.fixture
+def repo_without_reference(bare: Path, tmp_path: Path) -> Path:
+    path = tmp_path / "repo"
+    shutil.copytree(bare, path)
+    return path
+
+
+# --- --initial ------------------------------------------------------------------------
+
+
+def test_initial_writes_reference_snapshot_and_snapshot_id(
+    initial: tuple[Path, subprocess.CompletedProcess[str]],
+) -> None:
+    repo, result = initial
+    assert result.returncode == 0, result.stderr
+    written = manifest(repo)
+    assert written["reproducible"] is True
+    assert written["fingerprint"] in result.stdout
+    (snapshot_id,) = snapshot_ids(repo)
+    assert written["snapshot_id"] == snapshot_id
+    assert f'\nsnapshot_id = "{snapshot_id}"\n' in (repo / GOLDEN / "run_config.toml").read_text()
+    status = git(repo, "status", "--porcelain", "--untracked-files=all").splitlines()
+    changed = {line[3:] for line in status}
+    assert f"{GOLDEN}/run_config.toml" in changed
+    assert {
+        p
+        for p in changed
+        if not p.startswith((f"{REFERENCE}/", f"{SNAPSHOTS}/{snapshot_id}/", f"{GOLDEN}/run_c"))
+    } == set()
+    # git must be able to replace the files.
+    for path in [*(repo / SNAPSHOTS).rglob("*"), *(repo / REFERENCE).rglob("*")]:
+        assert os.access(path, os.W_OK), path
+
+
+def test_initial_is_refused_with_a_reference(repo: Path) -> None:
+    assert_refused(repo, ("--initial",), "--initial is only for the first reference")
+
+
+def test_a_reason_is_refused_without_a_reference(repo_without_reference: Path) -> None:
+    assert_refused(repo_without_reference, ("--reason", "2"), "create it with --initial")
+
+
+# --- the tree and the run -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("args", [("--initial",), ("--reason", "2")])
+def test_an_untracked_file_is_refused(repo: Path, args: tuple[str, ...]) -> None:
+    (repo / "note.txt").write_text("x")
+    assert_refused(repo, args, "the tree is dirty", "?? note.txt")
+
+
+def test_a_changed_file_is_refused(repo: Path) -> None:
+    edit(repo, BOOKING)
+    assert_refused(repo, ("--reason", "2"), "the tree is dirty", f" M {ACCOUNTING}")
+
+
+def test_a_run_that_is_not_reproducible_is_refused(repo: Path) -> None:
+    # A git-ignored component: the tree is clean, but the component is not retrievable.
+    with (repo / ".gitignore").open("a") as ignore:
+        ignore.write("local_strategy.py\n")
+    (repo / "tests/components/local_strategy.py").write_text(
+        "from tests.components.scripted_strategy import ScriptedStrategy\n\n"
+        "__all__ = ['ScriptedStrategy']\n"
+    )
+    edit(
+        repo,
+        (
+            str(GOLDEN / "run_config.toml"),
+            "tests.components.scripted_strategy:",
+            "tests.components.local_strategy:",
+        ),
+    )
+    commit(repo)
+    assert_refused(
+        repo, ("--reason", "2"), "not reproducible", "tests.components.local_strategy", "untracked"
+    )
+
+
+def test_an_undeclared_artifact_kind_is_refused(repo: Path) -> None:
+    edit(repo, ("scripts/golden_run.py", '    "performance_metrics": (),\n', ""))
+    commit(repo)
+    assert_refused(repo, ("--reason", "2"), "artifact kinds differ: declared ['per_intent_pnl']")
+
+
+@pytest.mark.parametrize("args", [(), ("--initial", "--reason", "2"), ("--reason", "6")])
+def test_exactly_one_action_and_a_known_reason(repo: Path, args: tuple[str, ...]) -> None:
+    before = files_of(repo)
+    assert regenerate(repo, *args).returncode == 2
+    assert files_of(repo) == before
+
+
+# --- the reasons' expectations --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("reason", "edits", "message"),
+    [
+        ("1", (BOOKING,), "reason 1 needs a schema version bump"),
+        ("3", (), "reason 3 needs an artifact version bump"),
+        ("3", (METRICS_BUMP, BOOKING), "reason 3 needs an unchanged fingerprint"),
+        ("3", (METRICS_BUMP, AVERAGE_PRICE), "needs unchanged artifacts ['per_intent_pnl']"),
+        ("4", (BOOKING,), "reason 4 needs a passing tolerance comparison"),
+        ("5", (BOOKING,), "reason 5 needs an unchanged fingerprint"),
+        ("5", (AVERAGE_PRICE,), "reason 5 needs unchanged artifacts"),
+        ("5", (METRICS_BUMP,), "reason 5 needs unchanged artifacts"),
+    ],
+)
+def test_a_broken_expectation_is_refused(
+    repo: Path, reason: str, edits: tuple[Edit, ...], message: str
+) -> None:
+    edit(repo, *edits)
+    commit(repo)
+    assert_refused(repo, ("--reason", reason), message)
+
+
+def moved_strategy(repo: Path) -> None:
+    shutil.copy(
+        repo / "tests/components/scripted_strategy.py", repo / "tests/components/moved_strategy.py"
+    )
+    edit(
+        repo,
+        (
+            str(GOLDEN / "run_config.toml"),
+            "tests.components.scripted_strategy:",
+            "tests.components.moved_strategy:",
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("reason", "change", "fingerprint_changes"),
+    [
+        ("1", lambda repo: edit(repo, RESULT_BUMP), True),
+        ("2", lambda repo: edit(repo, BOOKING), True),
+        ("3", lambda repo: edit(repo, METRICS_BUMP), False),
+        ("4", lambda repo: edit(repo, (METRICS, "Stage 1 metric", "the metric")), False),
+        ("5", moved_strategy, False),
+    ],
+)
+def test_a_met_expectation_replaces_the_reference_and_keeps_the_snapshot(
+    repo: Path, reason: str, change: Callable[[Path], None], fingerprint_changes: bool
+) -> None:
+    old, snapshots = manifest(repo), snapshot_ids(repo)
+    change(repo)
+    commit(repo)
+    config = (repo / GOLDEN / "run_config.toml").read_bytes()
+    result = regenerate(repo, "--reason", reason)
+    assert result.returncode == 0, result.stderr
+    assert f"reason {reason}\ngolden run stage1, tolerance comparison: " in result.stdout
+    new = manifest(repo)
+    assert new["run_id"] != old["run_id"]
+    assert (new["fingerprint"] != old["fingerprint"]) is fingerprint_changes
+    assert snapshot_ids(repo) == snapshots
+    assert (repo / GOLDEN / "run_config.toml").read_bytes() == config
+
+
+def test_the_report_names_what_a_behaviour_change_changes(repo: Path) -> None:
+    edit(repo, BOOKING)
+    commit(repo)
+    out = regenerate(repo, "--reason", "2").stdout
+    assert "tolerance comparison: FAILED" in out
+    # The sign of -34.72 and of 40.35 flips: 69.44 up, then 69.44 - 80.70 = -11.26.
+    assert "  ledger_cash.cash: 69.44" in out
+    assert "  performance_metrics.total_net_pnl: 11.26" in out
+
+
+def test_a_snapshot_schema_bump_rebuilds_the_snapshot(repo: Path) -> None:
+    (old_id,) = snapshot_ids(repo)
+    old = manifest(repo)
+    edit(repo, SNAPSHOT_BUMP)
+    commit(repo)
+    result = regenerate(repo, "--reason", "1")
+    assert result.returncode == 0, result.stderr
+    (new_id,) = snapshot_ids(repo)
+    assert new_id != old_id
+    assert manifest(repo)["snapshot_id"] == new_id
+    assert manifest(repo)["fingerprint"] == old["fingerprint"]
+    config = (repo / GOLDEN / "run_config.toml").read_text()
+    assert f'snapshot_id = "{new_id}"' in config
+    assert old_id not in config
