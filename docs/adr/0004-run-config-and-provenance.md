@@ -67,7 +67,8 @@ its kind package, `windtunnel.components.<kind>:<Class>`; Run rejects deeper pat
 `windtunnel.components.`; the path is canonical as written; kind package paths are public
 API.
 
-Amended: 2026-11-24 ([#67](https://github.com/alphachain-trading/windtunnel/issues/67)): the golden-run policy is no longer open; it is decided in ADR 0007.
+Amended: 2026-11-24 ([#67](https://github.com/alphachain-trading/windtunnel/issues/67)):
+the golden-run policy is no longer open; it is decided in ADR 0007.
 
 ## Context
 

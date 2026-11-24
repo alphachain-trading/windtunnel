@@ -44,7 +44,9 @@ Amended: 2026-11-23 ([#54](https://github.com/alphachain-trading/windtunnel/issu
 reader, not Run, verifies the snapshot's integrity; it rejects an unknown
 `snapshot_schema_version` before parsing the rest of the manifest.
 
-Amended: 2026-11-24 ([#67](https://github.com/alphachain-trading/windtunnel/issues/67)): golden-run storage is no longer an open point; it is decided in [ADR 0007](0007-validation-approach.md#golden-run).
+Amended: 2026-11-24 ([#67](https://github.com/alphachain-trading/windtunnel/issues/67)): golden-run
+storage is no longer an open point; it is decided in
+[ADR 0007](0007-validation-approach.md#golden-run).
 
 ## Context
 
