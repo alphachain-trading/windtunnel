@@ -7,7 +7,7 @@ of ADR 0007:
 1  a bump of the result, config or snapshot schema version
 2  an intended behaviour change in a result-affecting component or step
 3  an artifact kind's version bump
-4  an environment change on the reference platform
+4  a change of the reference platform's environment
 5  a component referenced by the golden run config is moved or renamed
 
 The script runs the golden run in a temporary data root, prints the comparison report
