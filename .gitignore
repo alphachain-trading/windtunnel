@@ -1,6 +1,6 @@
 .venv/
 .claude/*
-!.claude/commands/
+!.claude/settings.json
 .idea/
 __pycache__/
 *.pyc

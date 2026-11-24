@@ -1,0 +1,13 @@
+{
+  "extraKnownMarketplaces": {
+    "drydock": {
+      "source": {
+        "source": "github",
+        "repo": "alphachain-trading/drydock"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "drydock@drydock": true
+  }
+}
