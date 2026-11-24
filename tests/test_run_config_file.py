@@ -7,16 +7,30 @@ rule has one failing load. All values are invented.
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 from pathlib import Path
 
 import pytest
 
+from tests.schema_pins import canonical_digest, pin_message
 from tests.synthetic_paths import constant
 from tests.synthetic_snapshots import build_snapshot
 from tests.test_walking_skeleton import LONG_AND_SHORT, SESSIONS, make_config
 from windtunnel.backends.native import NativeBackend
-from windtunnel.kernel import FillConvention, PriceField, RunConfigError
+from windtunnel.kernel import (
+    CONFIG_SCHEMA_VERSION,
+    ComponentConfig,
+    FillConvention,
+    InitialCapital,
+    PriceField,
+    RefitSchedule,
+    RunConfig,
+    RunConfigError,
+    StrategyEntry,
+    canonical_run_config,
+)
 from windtunnel.persistence import read_run_result
 from windtunnel.run import load_run_config, run, run_config_id
 
@@ -626,3 +640,41 @@ class TestRunFromToml:
         assert first["strategies"][0]["strategy"] == second["strategies"][0]["strategy"]
         assert first["strategies"][0]["id"] != second["strategies"][0]["id"]
         assert forms[0] != forms[1]
+
+
+# --- run config schema pin (ADR 0004, Run config; Format and identity) ----------------------
+
+
+def run_config_schema_digest() -> str:
+    """SHA-256 of the run config's frame: its fields and slot structure (D3 on #109).
+
+    Component parameters are not part of it: the component itself rejects an unknown or
+    missing key (ADR 0004).
+    """
+    return canonical_digest(
+        {
+            "classes": {
+                cls.__name__: [[f.name, str(f.type)] for f in dataclasses.fields(cls)]
+                for cls in (
+                    RunConfig,
+                    StrategyEntry,
+                    ComponentConfig,
+                    InitialCapital,
+                    FillConvention,
+                )
+            },
+            "refit_schedules": [member.value for member in RefitSchedule],
+        }
+    )
+
+
+def test_the_run_config_schema_is_pinned_to_its_version(tmp_path: Path) -> None:
+    # BASE sets every field of the run config, loaded through the TOML file format (D7).
+    config = load_run_config(write(tmp_path, BASE))
+    reference = hashlib.sha256(canonical_run_config(config)).hexdigest()
+
+    assert (CONFIG_SCHEMA_VERSION, run_config_schema_digest(), reference) == (
+        1,
+        "4343276a0c6da24f943b6d38c4ee3b0d202dbd30f728bd9f24b4f1e701884fcb",
+        "3d6703b93f373b97fc29a7a10b8329fb886f8c0d5381234021a958b149c534a5",
+    ), pin_message("run config schema", "CONFIG_SCHEMA_VERSION", "ADR 0004, Run config")
