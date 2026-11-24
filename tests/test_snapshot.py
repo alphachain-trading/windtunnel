@@ -17,8 +17,10 @@ from uuid import UUID
 
 import pyarrow as pa
 import pyarrow.compute as pc
+import pyarrow.parquet as pq
 import pytest
 
+from tests.schema_pins import arrow_columns, canonical_digest, pin_message
 from tests.synthetic_paths import constant, gap
 from windtunnel.kernel import Instrument, Session
 from windtunnel.snapshot import (
@@ -39,6 +41,7 @@ from windtunnel.snapshot import (
     build_snapshot,
     find_snapshot,
     read_snapshot,
+    schema,
     synthetic,
     write_snapshot,
 )
@@ -675,3 +678,75 @@ def test_find_snapshot_fails_on_more_than_one_match(store: Path) -> None:
 def test_find_snapshot_fails_on_a_missing_store(tmp_path: Path) -> None:
     with pytest.raises(SnapshotError, match="not a directory"):
         find_snapshot(tmp_path / "missing", make_request())
+
+
+# --- snapshot schema pin (ADR 0002, Format and layout; Schema evolution) -------------------
+
+
+def snapshot_schema_digest() -> str:
+    """SHA-256 of the declarative snapshot schema: the constants of `snapshot.schema`."""
+    return canonical_digest(
+        {
+            "tables": {
+                "bars": arrow_columns(schema.BARS),
+                "dividends": arrow_columns(schema.DIVIDENDS),
+                "splits": arrow_columns(schema.SPLITS),
+                "calendar": arrow_columns(schema.CALENDAR),
+                "instruments_leading": arrow_columns(schema.INSTRUMENTS_LEADING),
+            },
+            "instrument_attribute_type": str(schema.INSTRUMENT_ATTRIBUTE_TYPE),
+            "table_names": list(schema.TABLE_NAMES),
+            "non_null_columns": {k: list(v) for k, v in schema.NON_NULL_COLUMNS.items()},
+            "sort_keys": {k: list(v) for k, v in schema.SORT_KEYS.items()},
+            "price_basis": schema.PRICE_BASIS,
+            "manifest_file": schema.MANIFEST_FILE,
+        }
+    )
+
+
+def snapshot_content_digest(directory: Path) -> str:
+    """SHA-256 of what a stored snapshot says, independent of the Parquet bytes.
+
+    Each table read back (schema and rows), the file list, and the manifest without its
+    volatile or byte-dependent fields: `creation_nonce`, `created_at`, `file_hashes` and
+    the library versions (their names stay).
+    """
+    manifest = json.loads((directory / schema.MANIFEST_FILE).read_bytes())
+    for volatile in ("creation_nonce", "created_at", "file_hashes"):
+        del manifest[volatile]
+    manifest["library_versions"] = sorted(manifest["library_versions"])
+    tables = {}
+    for name in schema.TABLE_NAMES:
+        table = pq.read_table(directory / schema.file_name(name))
+        tables[name] = {"columns": arrow_columns(table.schema), "rows": table.to_pylist()}
+    files = sorted(p.name for p in directory.iterdir())
+    return canonical_digest({"manifest": manifest, "tables": tables, "files": files})
+
+
+def test_the_snapshot_schema_is_pinned_to_its_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Every table, a null bar field, two attribute columns; `fetched_at` held fixed.
+    monkeypatch.setattr(synthetic, "_utc_now", lambda: utc(2026, 3, 1, 12))
+    request = make_request(
+        bars=constant("BBB", SESSIONS, 20.0) + gap(constant("AAA", SESSIONS, 10.0), [MON]),
+        dividends=(Dividend(instrument=Instrument("AAA"), ex_session=TUE, cash_per_share=0.25),),
+        splits=(Split(instrument=Instrument("BBB"), ex_session=MON, ratio=0.5),),
+        attributes={"BBB": {"currency": "USD"}, "AAA": {"currency": "USD", "name": "Aaa Inc"}},
+    )
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    first_id = build_snapshot(first, request)
+    second_id = build_snapshot(second, request)
+
+    reference = snapshot_content_digest(first / first_id)
+
+    # Two writes differ in their IDs (nonce, creation time) but not in the pinned value.
+    assert first_id != second_id
+    assert snapshot_content_digest(second / second_id) == reference
+    assert (schema.SNAPSHOT_SCHEMA_VERSION, snapshot_schema_digest(), reference) == (
+        1,
+        "606c91466707cfc463b80cb684f011e35486258ffc9d88cab35a59ff397b5f2f",
+        "8a456d36b5721b78e796bb910859e505e09f7ffb0625a62f47efa00cc0ba0f29",
+    ), pin_message("snapshot schema", "SNAPSHOT_SCHEMA_VERSION", "ADR 0002, Schema evolution")

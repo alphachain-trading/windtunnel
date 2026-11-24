@@ -16,8 +16,11 @@ import pyarrow as pa
 
 
 def canonical_digest(declared: Any) -> str:
-    """SHA-256 of the canonical JSON (sorted keys, no whitespace) of a declaration."""
-    text = json.dumps(declared, sort_keys=True, separators=(",", ":"))
+    """SHA-256 of the canonical JSON (sorted keys, no whitespace) of a declaration.
+
+    Dates and instants, which JSON has no form for, enter as their `str`.
+    """
+    text = json.dumps(declared, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
