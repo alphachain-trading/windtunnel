@@ -12,6 +12,8 @@ import hashlib
 import json
 import re
 import shutil
+from dataclasses import replace
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -34,19 +36,38 @@ from tests.test_intent_book_feedback import (
     open_,
     update,
 )
+from tests.test_persistence import RESULT as PERSISTED_RESULT
+from tests.test_persistence import TABLES as PERSISTED_TABLES
 from tests.test_walking_skeleton import LONG_AND_SHORT, moving_bars
 from tests.test_walking_skeleton import SESSIONS as SKELETON_SESSIONS
 from tests.test_walking_skeleton import make_config as skeleton_config
 from windtunnel.analysis import (
     AnalysisError,
     PerIntentPnlRow,
+    analyse_run,
     read_per_intent_pnl,
     read_performance_metrics,
 )
 from windtunnel.analysis import per_intent_pnl as per_intent_pnl_module
 from windtunnel.analysis import performance_metrics as performance_metrics_module
-from windtunnel.kernel import Instrument, RunConfig, RunOutcome
-from windtunnel.persistence import ArtifactColumns, PersistenceError, read_run_result
+from windtunnel.kernel import (
+    AllocationKind,
+    AllocationOutcome,
+    AllocationRow,
+    ExpiryReason,
+    Instrument,
+    LedgerCashRow,
+    LedgerPositionRow,
+    RunConfig,
+    RunOutcome,
+    Session,
+)
+from windtunnel.persistence import (
+    ArtifactColumns,
+    PersistenceError,
+    read_run_result,
+    write_run_result,
+)
 from windtunnel.run import OnExistingRun, run
 
 AAA, BBB = Instrument("AAA"), Instrument("BBB")
@@ -347,35 +368,88 @@ def artifact_content_digest(version_dir: Path) -> str:
     return canonical_digest({"columns": arrow_columns(table.schema), "rows": table.to_pylist()})
 
 
-def test_the_per_intent_pnl_schema_is_pinned_to_its_version(data_root: Path) -> None:
-    # The hand-checked run: negative and positive amounts, both decimal scales, integers
-    # of both signs, several instruments.
-    completed = run(d6_config(data_root), data_root=data_root)
+def pin_run_dir(tmp_path: Path) -> Path:
+    """The reference input of the artifact pins (D8 on #109): a fixed run result written
+    directly, no engine run, so a change in fills, costs or dividends cannot move a pin.
+
+    Intent x trades AAA 10 in and out (negative PnL, closed: no average entry price), y
+    holds AAA long and BBB short, an expired allocation of z has no row. The last session
+    has a non-zero total net PnL.
+    """
+    d1, d2, d3 = (Session(date(2026, 3, day)) for day in (2, 3, 4))
+    bbb = Instrument("BBB")
+
+    def allocation(
+        intent: str, session: Session, instrument: Instrument, quantity: int, price: str | None
+    ) -> AllocationRow:
+        filled = price is not None
+        return AllocationRow(
+            "s",
+            intent,
+            session,
+            instrument,
+            AllocationKind.MARKET,
+            quantity,
+            None,
+            None,
+            AllocationOutcome.FILLED if filled else AllocationOutcome.EXPIRED,
+            None if filled else ExpiryReason.AFTER_END_OF_PERIOD,
+            Decimal(price) if price else None,
+            Decimal("0.50") if filled else Decimal("0.00"),
+        )
+
+    tables = replace(
+        PERSISTED_TABLES,
+        ledger_cash=(LedgerCashRow(d1, Decimal("1000.00")), LedgerCashRow(d3, Decimal("913.50"))),
+        ledger_positions=(
+            LedgerPositionRow(d3, AAA, 5, Decimal("9.876543"), False),
+            LedgerPositionRow(d3, bbb, -4, Decimal("20.123456"), False),
+        ),
+        allocations=(
+            allocation("x", d1, AAA, 10, "10.000000"),
+            allocation("x", d2, AAA, -10, "9.000000"),
+            allocation("y", d1, AAA, 5, "10.000000"),
+            allocation("y", d1, bbb, -4, "20.000000"),
+            allocation("z", d2, Instrument("CCC"), 3, None),
+        ),
+    )
+    stored = write_run_result(tmp_path / "runs", replace(PERSISTED_RESULT, tables=tables))
+    analyse_run(stored.run_dir)
+    return stored.run_dir
+
+
+def test_the_per_intent_pnl_schema_is_pinned_to_its_version(tmp_path: Path) -> None:
+    run_dir = pin_run_dir(tmp_path)
     module = per_intent_pnl_module
 
     assert (
         module.PER_INTENT_PNL_VERSION,
         artifact_schema_digest(module.PER_INTENT_PNL_KIND, module.COLUMNS),
-        artifact_content_digest(completed.run_dir / PER_INTENT / "v1"),
+        artifact_content_digest(run_dir / PER_INTENT / "v1"),
     ) == (
         1,
         "bb32137efd72274d5df00fd3ca3b19dafede410115e35f1bfad25659f78a7f6e",
-        "b1d62f137a56a48ed0876f8a9866c6207e5bdc06efad276e6d770a51dc96f999",
+        "33e110fa2008499b6336574da54d4b346fb55353c94b7f205371967728b5a1d6",
     ), pin_message("per_intent_pnl", "PER_INTENT_PNL_VERSION", "ADR 0006, Artifacts")
+    # The input stays non-trivial: a closed intent, a negative PnL, several instruments.
+    rows = read_per_intent_pnl(run_dir)
+    assert any(r.average_entry_price is None for r in rows)
+    assert any(r.realized_pnl < 0 for r in rows)
+    assert len({r.instrument for r in rows}) > 1
 
 
-def test_the_performance_metrics_schema_is_pinned_to_its_version(data_root: Path) -> None:
-    # The walking skeleton's hand-derived total_net_pnl of 90.00, at scale 6.
-    snapshot_id = build_snapshot(data_root / "snapshots", SKELETON_SESSIONS, moving_bars())
-    completed = run(skeleton_config(snapshot_id, LONG_AND_SHORT), data_root=data_root)
+def test_the_performance_metrics_schema_is_pinned_to_its_version(tmp_path: Path) -> None:
+    run_dir = pin_run_dir(tmp_path)
     module = performance_metrics_module
 
     assert (
         module.PERFORMANCE_METRICS_VERSION,
         artifact_schema_digest(module.PERFORMANCE_METRICS_KIND, module.COLUMNS),
-        artifact_content_digest(completed.run_dir / METRICS / "v1"),
+        artifact_content_digest(run_dir / METRICS / "v1"),
     ) == (
         1,
         "db194e153019dadf75db6eeb93d313d12b02965c834573505fe1e808dba27c61",
-        "e905cc25ace99aee2d24af339c2547b19e1069ec9645cb5192111453f88df88e",
+        "ad1b27ae523886b299174f4c88fede205e97d6f9fcc6d95f9e433964ad166157",
     ), pin_message("performance_metrics", "PERFORMANCE_METRICS_VERSION", "ADR 0006, Artifacts")
+    # The input stays non-trivial: 913.50 + 5 * 9.876543 - 4 * 20.123456 - 1000.00 != 0.
+    assert read_performance_metrics(run_dir).total_net_pnl != 0
