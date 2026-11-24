@@ -44,6 +44,8 @@ Amended: 2026-11-23 ([#54](https://github.com/alphachain-trading/windtunnel/issu
 reader, not Run, verifies the snapshot's integrity; it rejects an unknown
 `snapshot_schema_version` before parsing the rest of the manifest.
 
+Amended: 2026-11-24 ([#67](https://github.com/alphachain-trading/windtunnel/issues/67)): golden-run storage is no longer an open point; it is decided in [ADR 0007](0007-validation-approach.md#golden-run).
+
 ## Context
 
 Every run is bound to a frozen market-data snapshot, and no live data enters a run or a
@@ -235,5 +237,4 @@ snapshot is not imported: its prices are total-return-adjusted and it stores no 
   several exchanges or calendars (preferred direction, not a decision: a snapshot stays
   single-exchange; multi-market runs use several snapshots); several currencies (Stage 1 assumes USD); sharing
   snapshots across machines (rsync, object storage); dividend declaration dates for an
-  earlier availability time; golden-run storage
-  ([map #3](https://github.com/alphachain-trading/windtunnel/issues/3)).
+  earlier availability time.
