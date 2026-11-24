@@ -167,9 +167,9 @@ metadata. Two builds of the same data get different IDs; reuse means referencing
 existing ID.
 
 **Snapshot schema**:
-The layout of a snapshot: its tables, columns and types, the manifest format and the data-quality report's format and constants.
-Versioned by one integer, the snapshot schema version (`snapshot_schema_version` in the
-manifest); a loader rejects an unknown one.
+The layout of a snapshot: its tables, columns and types, the manifest format and the
+data-quality report's format and constants. Versioned by one integer, the snapshot schema
+version (`snapshot_schema_version` in the manifest); a loader rejects an unknown one.
 _Avoid_: schema (unqualified)
 
 **Data-quality report**:

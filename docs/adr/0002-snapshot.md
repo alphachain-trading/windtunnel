@@ -125,10 +125,10 @@ and the manifest holds `calendar_timezone`, the exchange's IANA time zone name (
 `America/New_York`).
 
 **Missing values.** A session without a bar for an instrument (halt, not yet listed,
-delisted) has no row; a single missing field is null. The snapshot never fills
-or interpolates, and derives no market data; the data-quality report only describes the stored bars. The stale rule of the mark-to-market (ADR 0001) is a
-runtime valuation rule in Portfolio accounting and stores nothing; the strategy sees a
-gap as a gap.
+delisted) has no row; a single missing field is null. The snapshot never fills or
+interpolates, and derives no market data; the data-quality report only describes the
+stored bars. The stale rule of the mark-to-market (ADR 0001) is a runtime valuation rule
+in Portfolio accounting and stores nothing; the strategy sees a gap as a gap.
 
 **Data-quality report.** The writer computes a report on `bars`, deterministic from the
 snapshot's tables, and stores it as `data_quality.json` in the canonical form. It only
@@ -192,11 +192,11 @@ The snapshot reader and writer and Persistence receive explicit paths, so tests 
 the run config.
 
 **Reading.** The reader loads a snapshot by ID from a snapshot store into an immutable
-in-memory snapshot: its ID, the typed manifest, the typed data-quality report and one Arrow table per table (`bars`,
-`dividends`, `splits`, `instruments`, `calendar`), in the long format of the files. It
-verifies the manifest and every file hash and rejects an unknown `snapshot_schema_version`
-(see Immutability, Schema evolution). It does not pivot or convert; building the dense data
-view is the Engine's job.
+in-memory snapshot: its ID, the typed manifest, the typed data-quality report and one
+Arrow table per table (`bars`, `dividends`, `splits`, `instruments`, `calendar`), in the
+long format of the files. It verifies the manifest and every file hash and rejects an
+unknown `snapshot_schema_version` (see Immutability, Schema evolution). It does not pivot
+or convert; building the dense data view is the Engine's job.
 
 **Snapshot store.** The snapshot store is the `snapshots/` subdirectory of the data root,
 shared by all runs on the machine. It is not a git repository. The download cache
@@ -216,15 +216,16 @@ being a separate field of the run config.
 creation is reproducible as a procedure, not in its bytes, because sources revise their
 data. Before writing, the writer checks only structure: unique (instrument, session),
 sessions present in the calendar, calendar sessions unique, `available_at` consistent with
-the calendar, column types, key columns non-null, float columns finite (no NaN or infinity), `calendar_timezone` a valid IANA time
-zone name, every requested instrument present, the requested period covered by the
-calendar, and nothing beyond the request. An instrument is present when it has a row in
-`instruments` and at least one bar within the requested period. Nothing beyond the request
-means that `bars`, `dividends`, `splits` and `instruments` hold rows only for requested
-instruments, and every session and ex-session lies within the requested period; the
-calendar is exempt, because the period-covered check needs a session at or before the
-period start (e.g. when the period starts on a weekend). The writer refuses on any failed
-check. It then computes the data-quality report; a report that the canonical form cannot hold (an infinite outlier return) is refused too.
+the calendar, column types, key columns non-null, float columns finite (no NaN or
+infinity), `calendar_timezone` a valid IANA time zone name, every requested instrument
+present, the requested period covered by the calendar, and nothing beyond the request. An
+instrument is present when it has a row in `instruments` and at least one bar within the
+requested period. Nothing beyond the request means that `bars`, `dividends`, `splits` and
+`instruments` hold rows only for requested instruments, and every session and ex-session
+lies within the requested period; the calendar is exempt, because the period-covered check
+needs a session at or before the period start (e.g. when the period starts on a weekend).
+The writer refuses on any failed check. It then computes the data-quality report; a report
+that the canonical form cannot hold (an infinite outlier return) is refused too.
 
 **Synthetic snapshots.** Synthetic data is a source (`synthetic`, with generator
 parameters and seed in the snapshot request) and goes through the same writer. Tests
@@ -234,8 +235,10 @@ snapshot a golden run references is committed as frozen files under
 because its ID must stay stable and Parquet bytes are not guaranteed to be identical
 across library versions.
 
-**Schema evolution.** A loader rejects an unknown `snapshot_schema_version`. A search for a snapshot by its snapshot request skips snapshots of another version, reading the version before the rest of the manifest. There is no
-in-place migration; a new snapshot schema means building a new snapshot.
+**Schema evolution.** A loader rejects an unknown `snapshot_schema_version`. A search for
+a snapshot by its snapshot request skips snapshots of another version, reading the version
+before the rest of the manifest. There is no in-place migration; a new snapshot schema
+means building a new snapshot.
 
 **Stage 1 source.** The tracer bullet and all tests run on synthetic snapshots. A real
 snapshot from yfinance through its importer is a separate Stage 1 issue. The legacy
