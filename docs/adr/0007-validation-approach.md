@@ -22,7 +22,7 @@ value instead of sums and counts, and opens its intent before updating it.
 Amended: 2026-11-24 ([#67](https://github.com/alphachain-trading/windtunnel/issues/67)):
 the tolerance values are fixed; the reference lies in `reference/`; the golden snapshot's
 snapshot request is versioned; the first reference, the expectations of update reasons 1, 3
-and 4 and the snapshot rebuild are stated.
+and 4, the scope of reason 4 and the snapshot rebuild are stated.
 
 ## Context
 
@@ -246,7 +246,7 @@ each other.
 2. an intended behaviour change in a result-affecting component or step;
 3. an artifact kind's version bump: only the artifacts change, the fingerprint must be
    unchanged;
-4. an environment change on the reference platform (Python or distributions) whose run
+4. a change of the reference platform's environment (any provenance field the comparison matches, e.g. Python, distributions, libc or the machine) whose run
    passes the tolerance comparison against the old reference, so that the bit-exact mode
    stays the normal mode;
 5. a component referenced by the golden run config is moved or renamed: the fingerprint
