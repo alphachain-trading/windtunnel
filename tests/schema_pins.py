@@ -13,7 +13,7 @@ import hashlib
 import json
 import types
 import typing
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 from enum import Enum
 from typing import Any
@@ -49,26 +49,24 @@ def pin_message(what: str, version_name: str, adr: str) -> str:
     return f"{what} changed: bump {version_name} ({adr}) and update the pins"
 
 
-def encode_declared(value: object, where: str) -> Any:
+def encode_declared(value: object, path: str) -> Any:
     """A declared constant as JSON-able data; fails on a value it cannot represent.
 
-    Arrow schemas become their columns, Arrow types their text, sequences lists, sets
-    sorted lists, mappings dicts. Anything else raises, so a new kind of constant is
+    Arrow schemas become their columns, Arrow types their text, sequences lists,
+    mappings dicts. Anything else raises, so a new kind of constant is
     handled here on purpose and never skipped.
     """
     if isinstance(value, pa.Schema):
         return arrow_columns(value)
     if isinstance(value, pa.DataType):
         return str(value)
-    if value is None or isinstance(value, bool | int | float | str):
+    if isinstance(value, str):
         return value
     if isinstance(value, tuple | list):
-        return [encode_declared(v, f"{where}[{i}]") for i, v in enumerate(value)]
-    if isinstance(value, frozenset | set):
-        return sorted(encode_declared(v, where) for v in value)
+        return [encode_declared(v, f"{path}[{i}]") for i, v in enumerate(value)]
     if isinstance(value, dict):
-        return {str(k): encode_declared(v, f"{where}[{k!r}]") for k, v in value.items()}
-    raise TypeError(f"{where}: cannot encode {type(value).__name__} for a schema digest")
+        return {str(k): encode_declared(v, f"{path}[{k!r}]") for k, v in value.items()}
+    raise TypeError(f"{path}: cannot encode {type(value).__name__} for a schema digest")
 
 
 def declared_constants(module: types.ModuleType, exclude: tuple[str, ...]) -> dict[str, Any]:
@@ -80,7 +78,7 @@ def declared_constants(module: types.ModuleType, exclude: tuple[str, ...]) -> di
     }
 
 
-_SCALARS: tuple[type, ...] = (bool, int, float, str, Decimal, date, datetime)
+_SCALARS: tuple[type, ...] = (bool, int, float, str, Decimal, date)
 
 
 def type_tree(tp: Any, seen: tuple[str, ...] = ()) -> Any:
@@ -91,8 +89,6 @@ def type_tree(tp: Any, seen: tuple[str, ...] = ()) -> Any:
     aliases what they stand for (a recursive alias is cut at its second visit). A type
     that is none of these and no known scalar raises.
     """
-    if tp is None or tp is type(None):
-        return "None"
     if tp is Ellipsis:
         return "..."
     if isinstance(tp, typing.TypeAliasType):

@@ -377,25 +377,24 @@ def pin_run_dir(tmp_path: Path) -> Path:
     has a non-zero total net PnL.
     """
     d1, d2, d3 = (Session(date(2026, 3, day)) for day in (2, 3, 4))
-    bbb = Instrument("BBB")
 
     def allocation(
         intent: str, session: Session, instrument: Instrument, quantity: int, price: str | None
     ) -> AllocationRow:
         filled = price is not None
         return AllocationRow(
-            "s",
-            intent,
-            session,
-            instrument,
-            AllocationKind.MARKET,
-            quantity,
-            None,
-            None,
-            AllocationOutcome.FILLED if filled else AllocationOutcome.EXPIRED,
-            None if filled else ExpiryReason.AFTER_END_OF_PERIOD,
-            Decimal(price) if price else None,
-            Decimal("0.50") if filled else Decimal("0.00"),
+            strategy_id="s",
+            intent_id=intent,
+            session=session,
+            instrument=instrument,
+            kind=AllocationKind.MARKET,
+            quantity=quantity,
+            order_id=None,
+            fill_session=None,
+            outcome=AllocationOutcome.FILLED if filled else AllocationOutcome.EXPIRED,
+            expiry_reason=None if filled else ExpiryReason.AFTER_END_OF_PERIOD,
+            price=Decimal(price) if price else None,
+            commission_share=Decimal("0.50") if filled else Decimal("0.00"),
         )
 
     tables = replace(
@@ -403,13 +402,13 @@ def pin_run_dir(tmp_path: Path) -> Path:
         ledger_cash=(LedgerCashRow(d1, Decimal("1000.00")), LedgerCashRow(d3, Decimal("913.50"))),
         ledger_positions=(
             LedgerPositionRow(d3, AAA, 5, Decimal("9.876543"), False),
-            LedgerPositionRow(d3, bbb, -4, Decimal("20.123456"), False),
+            LedgerPositionRow(d3, BBB, -4, Decimal("20.123456"), False),
         ),
         allocations=(
             allocation("x", d1, AAA, 10, "10.000000"),
             allocation("x", d2, AAA, -10, "9.000000"),
             allocation("y", d1, AAA, 5, "10.000000"),
-            allocation("y", d1, bbb, -4, "20.000000"),
+            allocation("y", d1, BBB, -4, "20.000000"),
             allocation("z", d2, Instrument("CCC"), 3, None),
         ),
     )
