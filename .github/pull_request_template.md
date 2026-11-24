@@ -14,7 +14,7 @@
      (run each with `python scripts/mutation_probe.py <file> <old> <new> <target>...`
      and paste its output); every test added for a fix or guard, shown to fail with the
      fix reverted (observed failure here); fingerprint of demos/first_run before and
-     after. -->
+     after, both values as printed. -->
 
 ## Merge danger
 <!-- Door: one-way (hard to reverse: schema, stored data, public interface) or two-way.
