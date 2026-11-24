@@ -20,6 +20,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from tests.cost_configs import commission, slippage
+from tests.schema_pins import arrow_columns, canonical_digest, pin_message
 from tests.synthetic_snapshots import build_snapshot
 from tests.test_intent_book_feedback import (
     S0,
@@ -44,7 +45,7 @@ from windtunnel.analysis import (
 )
 from windtunnel.analysis import per_intent_pnl as per_intent_pnl_module
 from windtunnel.kernel import Instrument, RunConfig, RunOutcome
-from windtunnel.persistence import PersistenceError, read_run_result
+from windtunnel.persistence import ArtifactColumns, PersistenceError, read_run_result
 from windtunnel.run import OnExistingRun, run
 
 AAA, BBB = Instrument("AAA"), Instrument("BBB")
@@ -329,3 +330,34 @@ def test_a_stored_version_with_other_columns_fails_the_run(data_root: Path) -> N
 
     assert files_of(version) == before
     assert entries(version.parent) == ["v1"]
+
+
+# --- artifact schema pins (ADR 0006, Artifacts; CODING_STANDARDS.md rule 16) ------------------
+
+
+def artifact_schema_digest(kind: str, columns: ArtifactColumns) -> str:
+    """SHA-256 of an artifact kind's declared columns: names and column types."""
+    return canonical_digest({"kind": kind, "columns": [[name, str(t)] for name, t in columns]})
+
+
+def artifact_content_digest(version_dir: Path) -> str:
+    """SHA-256 of a stored artifact version: its Arrow columns and rows as read back."""
+    table = pq.read_table(version_dir / "data.parquet")
+    return canonical_digest({"columns": arrow_columns(table.schema), "rows": table.to_pylist()})
+
+
+def test_the_per_intent_pnl_schema_is_pinned_to_its_version(data_root: Path) -> None:
+    # The hand-checked run: negative and positive amounts, both decimal scales, integers
+    # of both signs, several instruments.
+    completed = run(d6_config(data_root), data_root=data_root)
+    module = per_intent_pnl_module
+
+    assert (
+        module.PER_INTENT_PNL_VERSION,
+        artifact_schema_digest(module.PER_INTENT_PNL_KIND, module.COLUMNS),
+        artifact_content_digest(completed.run_dir / PER_INTENT / "v1"),
+    ) == (
+        1,
+        "bb32137efd72274d5df00fd3ca3b19dafede410115e35f1bfad25659f78a7f6e",
+        "b1d62f137a56a48ed0876f8a9866c6207e5bdc06efad276e6d770a51dc96f999",
+    ), pin_message("per_intent_pnl", "PER_INTENT_PNL_VERSION", "ADR 0006, Artifacts")
