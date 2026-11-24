@@ -19,6 +19,7 @@ import pyarrow as pa
 import pytest
 
 from tests.cost_configs import ZERO_BORROW, ZERO_COMMISSION, ZERO_SLIPPAGE
+from tests.schema_pins import arrow_columns, canonical_digest, pin_message
 from windtunnel.kernel import (
     AllocationKind,
     AllocationOutcome,
@@ -499,25 +500,14 @@ def test_a_non_finite_float_writes_nothing(tmp_path: Path, value: float) -> None
 
 def schema_digest() -> str:
     """SHA-256 of the declarative result schema: tables, keys, manifest keys, files."""
-    declared = {
-        "tables": {
-            name: [
-                [
-                    field.name,
-                    str(field.type),
-                    getattr(field.type, "precision", None),
-                    getattr(field.type, "scale", None),
-                    field.nullable,
-                ]
-                for field in schema
-            ]
-            for name, schema in SCHEMAS.items()
-        },
-        "keys": {name: list(key) for name, key in KEYS.items()},
-        "manifest_keys": list(MANIFEST_KEYS),
-        "run_dir_files": list(RUN_DIR_FILES),
-    }
-    return sha256(json.dumps(declared, sort_keys=True, separators=(",", ":")))
+    return canonical_digest(
+        {
+            "tables": {name: arrow_columns(schema) for name, schema in SCHEMAS.items()},
+            "keys": {name: list(key) for name, key in KEYS.items()},
+            "manifest_keys": list(MANIFEST_KEYS),
+            "run_dir_files": list(RUN_DIR_FILES),
+        }
+    )
 
 
 # Every column type with a non-null and, where nullable in practice, a null value;
@@ -596,7 +586,6 @@ def test_the_result_schema_is_pinned_to_its_version(tmp_path: Path) -> None:
         4,
         "7c2f111ea04b001eafe34c4afce9f3e24ce3b8ebcab58f03543c8973310db89c",
         "1389fa50fed7b52157c3903a1ce10d8973055a319382afebe05795d88d500fa3",
-    ), (
-        "result schema changed: bump RESULT_SCHEMA_VERSION (ADR 0006, Result schema and "
-        "versioning) and update the pins"
+    ), pin_message(
+        "result schema", "RESULT_SCHEMA_VERSION", "ADR 0006, Result schema and versioning"
     )
