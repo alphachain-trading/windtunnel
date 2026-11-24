@@ -67,6 +67,9 @@ its kind package, `windtunnel.components.<kind>:<Class>`; Run rejects deeper pat
 `windtunnel.components.`; the path is canonical as written; kind package paths are public
 API.
 
+Amended: 2026-11-24 ([#67](https://github.com/alphachain-trading/windtunnel/issues/67)):
+the golden-run policy is no longer open; it is decided in ADR 0007.
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -400,8 +403,8 @@ No result may depend on the iteration order of sets (string hashing varies with
 - Tests and development need no option; runs from changed or untracked code are flagged
   not reproducible and never serve as golden runs.
 - Golden runs compare bit-identically only on a matching platform; elsewhere they need a
-  tolerance. This feeds the open golden-run policy
-  ([map #3](https://github.com/alphachain-trading/windtunnel/issues/3)).
+  tolerance. The golden-run policy is in
+  [ADR 0007, Golden run](0007-validation-approach.md#golden-run).
 - Constraints: every component interface takes a parameter model that validates and
   normalizes its parameters with no defaults; the framework sets the strategy ID from
   the run config entry; the strategy does not receive it (ADR 0005; #9). The run result

@@ -19,6 +19,11 @@ Amended: 2026-11-23 ([#66](https://github.com/alphachain-trading/windtunnel/issu
 the probe strategy derives its leg weights and strength from a digest of every visible
 value instead of sums and counts, and opens its intent before updating it.
 
+Amended: 2026-11-24 ([#67](https://github.com/alphachain-trading/windtunnel/issues/67)):
+the tolerance values are fixed; the reference lies in `reference/`; the golden snapshot's
+snapshot request is versioned; the first reference, the expectations of update reasons 1, 3
+and 4, the scope of reason 4 and the snapshot rebuild are stated.
+
 ## Context
 
 windtunnel has no oracle: nothing has to match statarb_sim, and no external engine is
@@ -206,12 +211,13 @@ during development); it is only compared and never becomes a reference.
 "Unreproducible runs never serve as references" (ADR 0004, ADR 0006) applies to the
 reference side only.
 
-**Storage.** `tests/fixtures/golden/<name>/` holds the source `run_config.toml` and the
-reference run result directory exactly as Persistence wrote it: `manifest.json` with the
-fingerprint and per-table digests, `run_config.json`, `provenance.json`,
-`run_metadata.json`, `tables/` and `artifacts/`. There is no second format. The
-provenance is needed to choose the comparison mode. The snapshot is committed under
-`tests/fixtures/snapshots/<snapshot-id>/` (ADR 0002).
+**Storage.** `tests/fixtures/golden/<name>/` holds the source `run_config.toml` and, as
+`reference/`, the reference run result directory exactly as Persistence wrote it:
+`manifest.json` with the fingerprint and per-table digests, `run_config.json`,
+`provenance.json`, `run_metadata.json`, `tables/` and `artifacts/`. There is no second
+format. The provenance is needed to choose the comparison mode. The snapshot is committed
+under `tests/fixtures/snapshots/<snapshot-id>/` (ADR 0002); its snapshot request is
+versioned in `scripts/golden_snapshot.py`.
 
 **Comparison.** The test decides the mode from the provenance fields OS, libc, CPU
 architecture and model, Python build and installed distributions; the code identity and
@@ -224,8 +230,10 @@ the retrieval metadata are not part of the match.
   applies only to float columns and to decimal columns derived from float arithmetic,
   and is kept tight. The test reports which provenance fields differ and the maximum
   deviation per table and column, and lists the first differing cells with actual
-  against expected. Concrete tolerance values are decided in
-  [#67](https://github.com/alphachain-trading/windtunnel/issues/67).
+  against expected. Float columns compare with
+  `math.isclose(rel_tol=1e-12, abs_tol=1e-12)`. Stage 1 has no decimal column derived from
+  float arithmetic, so decimal columns compare exactly
+  ([#67](https://github.com/alphachain-trading/windtunnel/issues/67)).
 
 **Hash-seed independence.** The test of ADR 0004 runs the golden run config in two
 subprocesses with different `PYTHONHASHSEED` values and compares their fingerprints with
@@ -238,18 +246,28 @@ each other.
 2. an intended behaviour change in a result-affecting component or step;
 3. an artifact kind's version bump: only the artifacts change, the fingerprint must be
    unchanged;
-4. an environment change on the reference platform (Python or distributions) whose run
-   passes the tolerance comparison against the old reference, so that the bit-exact mode
-   stays the normal mode;
+4. a change of the reference platform's environment (any provenance field the comparison
+   matches, e.g. Python, distributions, libc or the machine) whose run passes the tolerance
+   comparison against the old reference, so that the bit-exact mode stays the normal mode;
 5. a component referenced by the golden run config is moved or renamed: the fingerprint
    must be unchanged, only the stored config and identity are replaced.
 
 An unexplained difference, or a refactor that changes numbers, is not a reason; it is a
 bug to find. Regeneration runs only through a script (`scripts/regenerate_golden.py`)
-started by a human. The script refuses a dirty tree, takes the reason, enforces the
-reason's expectation (unchanged fingerprint for 3 and 5, a passing tolerance comparison
-for 4) and prints the comparison report against the old reference. The PR states the
-reason and contains that report.
+started by a human. The script refuses a dirty tree and a run that is not reproducible,
+takes the reason, enforces the reason's expectation and prints the comparison report
+against the old reference. The expectations are: for 1, at least one of the three schema
+versions differs from the old reference; for 3, the fingerprint is unchanged, at least one
+artifact kind's version differs and the kinds whose version did not change have equal
+rows; for 4, at least one matched provenance field differs and the tolerance comparison
+passes; for 5, the fingerprint and the artifacts are unchanged; 2 has none. When
+`snapshot_schema_version` differs, the script rebuilds the snapshot from its snapshot
+request and writes the new snapshot ID into `run_config.toml`. The PR states the reason
+and contains that report.
+
+The first reference is created by the same script with `--initial`, allowed only when no
+reference exists. This is an addition to the five reasons, not a sixth one; the PR states
+it.
 
 ### Where test obligations land
 
@@ -279,6 +297,6 @@ required tests of ADR 0003 and ADR 0004 are referenced there, not restated.
 - Rules out: golden runs as gates on research runs, regeneration by an environment
   switch or from a dirty tree, a reference from an unreproducible run, property-based
   testing in Stage 1, calendar perturbation in the causality test.
-- Open points, not decided here: concrete tolerance values (#67); golden runs for
-  Stage 2 ([#18](https://github.com/alphachain-trading/windtunnel/issues/18)); the trace
+- Open points, not decided here: golden runs for Stage 2
+  ([#18](https://github.com/alphachain-trading/windtunnel/issues/18)); the trace
   equivalence test (#41); CI.
