@@ -28,7 +28,7 @@ Fixes #
 <!--
 Wayfinder PRs only (CONTRIBUTING.md, "Wayfinder tickets"): put the ticket's full decision
 summary under "What and why" and add the three sections below; delete them otherwise.
-The three headings are binding: /post-merge <PR> reads them after the merge and posts or
+The three headings are binding: /drydock:post-merge <PR> reads them after the merge and posts or
 applies their texts verbatim. Example blocks inside HTML comments are ignored.
 -->
 
