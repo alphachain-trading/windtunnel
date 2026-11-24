@@ -306,8 +306,29 @@ def test_bit_exact_names_the_differing_table_by_its_digest(tmp_path: Path, case:
     comparison = gr.compare(REFERENCE, copy, BIT_EXACT)
     expected = stored_digests(REFERENCE)
     digests = [line for line in comparison.differences.structure if ": digest " in line]
+    assert comparison.report().splitlines()[0].endswith(f"comparison: FAILED in {name}")
     assert digests == [f"{name}: digest {stored_digests(copy)[name]}, expected {expected[name]}"]
     assert not comparison.passed
+
+
+@pytest.mark.parametrize("value", [10**15, Decimal("1000000000000000.00")], ids=["int", "decimal"])
+def test_a_deviation_within_the_relative_bound_fails_on_integers_and_decimals(
+    value: int | Decimal,
+) -> None:
+    # At the reference's magnitudes one quantum exceeds the tolerance anyway; here it is
+    # 1e-15 or less of the value, so only an exact comparison fails it.
+    step = 1 if isinstance(value, int) else Decimal("0.01")
+    kind = pa.int64() if isinstance(value, int) else pa.decimal128(38, 2)
+    schema = pa.schema([("k", pa.string()), ("value", kind)])
+    tables = [
+        pa.Table.from_pylist([{"k": "a", "value": v}], schema=schema) for v in (value, value + step)
+    ]
+    found = gr.Differences()
+    gr.compare_table("t", ("k",), tables[0], tables[1], TOLERANCE, found)
+    assert found.cells == [f"t.value (a): actual {value + step}, expected {value}"]
+    found = gr.Differences()
+    gr.compare_table("t", ("k",), tables[0], tables[0], TOLERANCE, found)
+    assert not found.found
 
 
 ARTIFACT_CHANGES: dict[str, tuple[str, str, Callable[[Rows], None]]] = {
@@ -412,7 +433,7 @@ def test_the_report_names_provenance_fields_deviations_and_first_cells(tmp_path:
     provenance["environment"]["distributions"].pop()
     (copy / "provenance.json").write_text(json.dumps(provenance))
     report = gr.compare(REFERENCE, copy, TOLERANCE).report().splitlines()
-    assert report[0] == "golden run stage1, tolerance comparison: FAILED"
+    assert report[0] == "golden run stage1, tolerance comparison: FAILED in ledger_cash"
     assert "differing provenance fields:" in report
     assert any(
         line.startswith("  environment.platform.cpu_model: actual another CPU") for line in report

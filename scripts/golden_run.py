@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import re
 import shutil
 import tomllib
 import typing
@@ -203,6 +204,11 @@ class Differences:
     def found(self) -> bool:
         return bool(self.structure or self.cells)
 
+    def tables(self) -> list[str]:
+        """What the failures are about: tables, artifact kinds or the run as a whole."""
+        subjects = {re.split(r"[:. ]", line)[0] for line in [*self.structure, *self.cells]}
+        return sorted(subjects - {"fingerprint"}) or sorted(subjects)
+
 
 def _close(reference: Any, actual: Any, kind: pa.DataType, mode: ComparisonMode) -> bool:
     if reference is None or actual is None:
@@ -358,7 +364,7 @@ class Comparison:
     def report(self) -> str:
         """The comparison report (ADR 0007, Comparison)."""
         found = self.differences
-        outcome = "passed" if self.passed else "FAILED"
+        outcome = "passed" if self.passed else f"FAILED in {', '.join(found.tables())}"
         lines = [f"golden run {GOLDEN_NAME}, {self.mode} comparison: {outcome}"]
         lines.append("differing provenance fields:" + ("" if self.provenance else " none"))
         lines += [f"  {line}" for line in self.provenance]
