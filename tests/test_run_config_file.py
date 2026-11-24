@@ -7,16 +7,25 @@ rule has one failing load. All values are invented.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
 import pytest
 
+from tests.schema_pins import canonical_digest, pin_message, type_tree
 from tests.synthetic_paths import constant
 from tests.synthetic_snapshots import build_snapshot
 from tests.test_walking_skeleton import LONG_AND_SHORT, SESSIONS, make_config
 from windtunnel.backends.native import NativeBackend
-from windtunnel.kernel import FillConvention, PriceField, RunConfigError
+from windtunnel.kernel import (
+    CONFIG_SCHEMA_VERSION,
+    FillConvention,
+    PriceField,
+    RunConfig,
+    RunConfigError,
+    canonical_run_config,
+)
 from windtunnel.persistence import read_run_result
 from windtunnel.run import load_run_config, run, run_config_id
 
@@ -626,3 +635,73 @@ class TestRunFromToml:
         assert first["strategies"][0]["strategy"] == second["strategies"][0]["strategy"]
         assert first["strategies"][0]["id"] != second["strategies"][0]["id"]
         assert forms[0] != forms[1]
+
+
+# --- run config schema pin (ADR 0004, Run config; Format and identity) ----------------------
+
+
+# The reference run config of the pin: its own text, so that other tests may vary BASE
+# (D10 on #109). Every field of the run config is set, each to a value of its own.
+PIN_REFERENCE = """\
+config_schema_version = 1
+snapshot_id = "{snapshot_id}"
+instruments = ["ZZZ", "YYY"]
+history_start = 2026-01-05
+period_start = 2026-02-02
+period_end = 2026-03-02
+fill_convention = { bar_offset = 0, price_field = "close" }
+backend = "native"
+initial_capital = { amount = "250000.50", currency = "USD" }
+
+[[strategies]]
+id = "ref_strategy"
+component = "ref.strategies:Reference"
+refit_schedule = "last_session_of_month"
+
+[strategies.params]
+window = 20
+threshold = 1.5
+label = "x"
+
+[portfolio_construction]
+component = "ref.portfolio:Construction"
+params = { gross_notional = "5000" }
+
+[risk_manager]
+component = "ref.risk:Manager"
+params = { limit = "0.25" }
+
+[commission]
+component = "ref.commission:Rate"
+params = { per_share = "0.005" }
+
+[borrow]
+component = "ref.borrow:Rate"
+params = { annual = "0.01" }
+
+[slippage]
+component = "ref.slippage:Bps"
+params = { bps = "2" }
+"""
+
+
+def run_config_schema_digest() -> str:
+    """SHA-256 of the run config's frame: the type tree of `RunConfig` (D3, D9 on #109).
+
+    Dataclass fields, enum members and generic arguments are walked from the source, so a
+    new field, class or member is covered without editing this test. Component parameters
+    are not part of it: the component itself rejects an unknown or missing key (ADR 0004).
+    """
+    return canonical_digest(type_tree(RunConfig))
+
+
+def test_the_run_config_schema_is_pinned_to_its_version(tmp_path: Path) -> None:
+    # The reference text sets every field, loaded through the TOML file format (D7, D10).
+    config = load_run_config(write(tmp_path, PIN_REFERENCE))
+    reference = hashlib.sha256(canonical_run_config(config)).hexdigest()
+
+    assert (CONFIG_SCHEMA_VERSION, run_config_schema_digest(), reference) == (
+        1,
+        "d7522b6e5ba06bde5f0c4ef616cfda2834f0252a0afb0c81dbe00a678333143c",
+        "4b99a4f3eef10ba5ee98c44713b4225158db8b8f98d9087bd25ebbc6a0fd9ebf",
+    ), pin_message("run config schema", "CONFIG_SCHEMA_VERSION", "ADR 0004, Run config")
