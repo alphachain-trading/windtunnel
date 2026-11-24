@@ -69,6 +69,9 @@ CONFIG_BUMP: tuple[Edit, ...] = (
 # A float deviation within the tolerance; the fingerprint changes.
 WITHIN_TOLERANCE: Edit = (PIPELINE, "else record.strength,", "else record.strength + 1e-13,")
 
+# The reference as if created with another libc: one matched provenance field differs.
+OTHER_LIBC: Edit = (str(REFERENCE / "provenance.json"), '"libc":"', '"libc":"other ')
+
 
 def git(repo: Path, *args: str) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -274,7 +277,13 @@ def test_exactly_one_action_and_a_known_reason(repo: Path, args: tuple[str, ...]
         ("3", (), "reason 3 needs an artifact version bump"),
         ("3", (METRICS_BUMP, BOOKING), "reason 3 needs an unchanged fingerprint"),
         ("3", (METRICS_BUMP, AVERAGE_PRICE), "needs unchanged artifacts ['per_intent_pnl']"),
-        ("4", (BOOKING,), "reason 4 needs a passing tolerance comparison"),
+        ("4", (), "reason 4 needs at least one differing matched provenance field"),
+        (
+            "4",
+            (WITHIN_TOLERANCE,),
+            "reason 4 needs at least one differing matched provenance field",
+        ),
+        ("4", (OTHER_LIBC, BOOKING), "reason 4 needs a passing tolerance comparison"),
         ("2", (SNAPSHOT_BUMP,), "this is reason 1, not 2"),
         ("5", (BOOKING,), "reason 5 needs an unchanged fingerprint"),
         ("5", (AVERAGE_PRICE,), "reason 5 needs unchanged artifacts"),
@@ -310,7 +319,7 @@ def moved_strategy(repo: Path) -> None:
         ("1", lambda repo: edit(repo, *CONFIG_BUMP), False),
         ("2", lambda repo: edit(repo, BOOKING), True),
         ("3", lambda repo: edit(repo, METRICS_BUMP), False),
-        ("4", lambda repo: edit(repo, WITHIN_TOLERANCE), True),
+        ("4", lambda repo: edit(repo, OTHER_LIBC, WITHIN_TOLERANCE), True),
         ("5", moved_strategy, False),
     ],
 )

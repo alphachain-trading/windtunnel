@@ -104,6 +104,10 @@ def check_expectation(
                 f"reason {reason} needs unchanged artifacts {kinds}:\n"
                 + "\n".join([*found.structure, *found.cells[: gr.MAX_CELLS]])
             )
+    # Without a differing matched provenance field, a refactor that shifts a float within
+    # the tolerance could pass as an environment change (refs #67).
+    if reason == 4 and not comparison.provenance:
+        raise RefusedError("reason 4 needs at least one differing matched provenance field")
     if reason == 4 and not comparison.passed:
         raise RefusedError("reason 4 needs a passing tolerance comparison")
 
