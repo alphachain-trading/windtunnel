@@ -44,6 +44,7 @@ from windtunnel.analysis import (
     read_performance_metrics,
 )
 from windtunnel.analysis import per_intent_pnl as per_intent_pnl_module
+from windtunnel.analysis import performance_metrics as performance_metrics_module
 from windtunnel.kernel import Instrument, RunConfig, RunOutcome
 from windtunnel.persistence import ArtifactColumns, PersistenceError, read_run_result
 from windtunnel.run import OnExistingRun, run
@@ -361,3 +362,20 @@ def test_the_per_intent_pnl_schema_is_pinned_to_its_version(data_root: Path) -> 
         "bb32137efd72274d5df00fd3ca3b19dafede410115e35f1bfad25659f78a7f6e",
         "b1d62f137a56a48ed0876f8a9866c6207e5bdc06efad276e6d770a51dc96f999",
     ), pin_message("per_intent_pnl", "PER_INTENT_PNL_VERSION", "ADR 0006, Artifacts")
+
+
+def test_the_performance_metrics_schema_is_pinned_to_its_version(data_root: Path) -> None:
+    # The walking skeleton's hand-derived total_net_pnl of 90.00, at scale 6.
+    snapshot_id = build_snapshot(data_root / "snapshots", SKELETON_SESSIONS, moving_bars())
+    completed = run(skeleton_config(snapshot_id, LONG_AND_SHORT), data_root=data_root)
+    module = performance_metrics_module
+
+    assert (
+        module.PERFORMANCE_METRICS_VERSION,
+        artifact_schema_digest(module.PERFORMANCE_METRICS_KIND, module.COLUMNS),
+        artifact_content_digest(completed.run_dir / METRICS / "v1"),
+    ) == (
+        1,
+        "db194e153019dadf75db6eeb93d313d12b02965c834573505fe1e808dba27c61",
+        "e905cc25ace99aee2d24af339c2547b19e1069ec9645cb5192111453f88df88e",
+    ), pin_message("performance_metrics", "PERFORMANCE_METRICS_VERSION", "ADR 0006, Artifacts")
