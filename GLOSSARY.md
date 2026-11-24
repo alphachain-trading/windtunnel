@@ -167,10 +167,16 @@ metadata. Two builds of the same data get different IDs; reuse means referencing
 existing ID.
 
 **Snapshot schema**:
-The layout of a snapshot: its tables, columns and types and the manifest format.
+The layout of a snapshot: its tables, columns and types, the manifest format and the data-quality report's format and constants.
 Versioned by one integer, the snapshot schema version (`snapshot_schema_version` in the
 manifest); a loader rejects an unknown one.
 _Avoid_: schema (unqualified)
+
+**Data-quality report**:
+The findings of fixed checks on a snapshot's bars, per instrument (ADR 0002), computed by
+the snapshot writer and stored in the snapshot. It reports and never fills, corrects or
+rejects.
+_Avoid_: data profile, validation report
 
 **Snapshot store**:
 The local directory holding snapshots by snapshot ID, shared by all runs on a

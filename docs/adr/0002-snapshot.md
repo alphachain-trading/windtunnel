@@ -48,6 +48,12 @@ Amended: 2026-11-24 ([#67](https://github.com/alphachain-trading/windtunnel/issu
 storage is no longer an open point; it is decided in
 [ADR 0007](0007-validation-approach.md#golden-run).
 
+Amended: 2026-11-24 ([#127](https://github.com/alphachain-trading/windtunnel/issues/127)):
+the writer stores a data-quality report, `data_quality.json`, in every snapshot (new
+paragraph "Data-quality report") and refuses non-finite floats; the snapshot derives no
+market data; a search by snapshot request skips snapshots of another
+`snapshot_schema_version`; data-quality checks are no longer an open point.
+
 ## Context
 
 Every run is bound to a frozen market-data snapshot, and no live data enters a run or a
@@ -86,11 +92,12 @@ opaque: no code assumes ticker semantics, and there is no separate symbol field.
 Stage 1 its value is the ticker symbol.
 
 **Format and layout.** We will store each snapshot as one directory of long-format
-Parquet tables plus a manifest:
+Parquet tables plus a manifest and a data-quality report:
 
 | File | Content |
 |---|---|
 | `manifest.json` | file hashes, snapshot request, `source`, `price_basis`, `snapshot_schema_version`, `calendar_timezone`, importer and library versions, creation metadata: creation time and `creation_nonce` (a random UUID4) |
+| `data_quality.json` | the data-quality report, in canonical JSON (see Data-quality report) |
 | `bars` | instrument, session (`date32`), available_at (`timestamp[ns, UTC]`), open, high, low, close, volume (in the price basis) |
 | `dividends` | instrument, ex_session (`date32`), available_at (`timestamp[ns, UTC]`), cash_per_share (in the price basis) |
 | `splits` | instrument, ex_session (`date32`), available_at (`timestamp[ns, UTC]`), ratio (new shares per old share) |
@@ -118,10 +125,29 @@ and the manifest holds `calendar_timezone`, the exchange's IANA time zone name (
 `America/New_York`).
 
 **Missing values.** A session without a bar for an instrument (halt, not yet listed,
-delisted) has no row; a single missing field is null. The snapshot never fills,
-interpolates or derives anything. The stale rule of the mark-to-market (ADR 0001) is a
+delisted) has no row; a single missing field is null. The snapshot never fills
+or interpolates, and derives no market data; the data-quality report only describes the stored bars. The stale rule of the mark-to-market (ADR 0001) is a
 runtime valuation rule in Portfolio accounting and stores nothing; the strategy sees a
 gap as a gap.
+
+**Data-quality report.** The writer computes a report on `bars`, deterministic from the
+snapshot's tables, and stores it as `data_quality.json` in the canonical form. It only
+reports: it never fills, corrects or rejects. It holds `outlier_threshold` and, under
+`instruments`, per instrument `bars` (the number of bars) and every category, zeros
+included. A category holds `count` and `example_sessions`, the first 5 sessions in
+ascending order. The categories are `gaps` (calendar sessions without a bar between the
+instrument's first and last bar); `nulls`, per column; `non_positive_price` (a price ≤ 0);
+`negative_volume`; `zero_volume`; `inconsistent_ohlc` (high below open or close, low above
+open or close, or low above high); and `outliers`. A bar counts at most once per category,
+and once per column in `nulls`. A comparison with a null operand is skipped; a bar with a
+null field is not a gap. An outlier is a bar with `abs(close / previous_close - 1) >
+outlier_threshold` (0.3), where `previous_close` is the close of the instrument's last
+earlier bar with a non-null close > 0, across gaps. Split ex_sessions are not skipped:
+under `split_adjusted` a correctly adjusted split shows no jump, so a jump there is a
+finding. `outliers` also holds `returns`, the number of returns computed, and the signed
+`min` and `max` of the outlier returns, null without outliers. All-zero volume
+(`zero_volume` equal to `bars`) usually means that the source has no volume for the
+instrument. Whether a run fails on a report is not decided.
 
 **Price basis.** The manifest's `price_basis` is `split_adjusted` now, and the snapshot schema
 allows `raw` later. Prices and dividends are split-adjusted, not dividend-adjusted;
@@ -131,7 +157,7 @@ instrument's bars, dividends and splits from one source response and records its
 time as `fetched_at`; the snapshot ends before the earliest `fetched_at`.
 
 **Identity.** The snapshot ID is the SHA-256 of the canonical `manifest.json`, which
-lists the SHA-256 of every data file's bytes. The canonical form follows the rules of
+lists the SHA-256 of the bytes of every other file. The canonical form follows the rules of
 [ADR 0004](0004-run-config-and-provenance.md), Canonical form: JSON with sorted keys, no
 whitespace, UTF-8, floats in their shortest round-trip form, ISO dates and instants, and
 no NaN or infinity. `manifest.json` is written to disk in exactly this form, so the ID is
@@ -166,7 +192,7 @@ The snapshot reader and writer and Persistence receive explicit paths, so tests 
 the run config.
 
 **Reading.** The reader loads a snapshot by ID from a snapshot store into an immutable
-in-memory snapshot: its ID, the typed manifest and one Arrow table per table (`bars`,
+in-memory snapshot: its ID, the typed manifest, the typed data-quality report and one Arrow table per table (`bars`,
 `dividends`, `splits`, `instruments`, `calendar`), in the long format of the files. It
 verifies the manifest and every file hash and rejects an unknown `snapshot_schema_version`
 (see Immutability, Schema evolution). It does not pivot or convert; building the dense data
@@ -190,7 +216,7 @@ being a separate field of the run config.
 creation is reproducible as a procedure, not in its bytes, because sources revise their
 data. Before writing, the writer checks only structure: unique (instrument, session),
 sessions present in the calendar, calendar sessions unique, `available_at` consistent with
-the calendar, column types, key columns non-null, `calendar_timezone` a valid IANA time
+the calendar, column types, key columns non-null, float columns finite (no NaN or infinity), `calendar_timezone` a valid IANA time
 zone name, every requested instrument present, the requested period covered by the
 calendar, and nothing beyond the request. An instrument is present when it has a row in
 `instruments` and at least one bar within the requested period. Nothing beyond the request
@@ -198,7 +224,7 @@ means that `bars`, `dividends`, `splits` and `instruments` hold rows only for re
 instruments, and every session and ex-session lies within the requested period; the
 calendar is exempt, because the period-covered check needs a session at or before the
 period start (e.g. when the period starts on a weekend). The writer refuses on any failed
-check.
+check. It then computes the data-quality report; a report that the canonical form cannot hold (an infinite outlier return) is refused too.
 
 **Synthetic snapshots.** Synthetic data is a source (`synthetic`, with generator
 parameters and seed in the snapshot request) and goes through the same writer. Tests
@@ -208,7 +234,7 @@ snapshot a golden run references is committed as frozen files under
 because its ID must stay stable and Parquet bytes are not guaranteed to be identical
 across library versions.
 
-**Schema evolution.** A loader rejects an unknown `snapshot_schema_version`. There is no
+**Schema evolution.** A loader rejects an unknown `snapshot_schema_version`. A search for a snapshot by its snapshot request skips snapshots of another version, reading the version before the rest of the manifest. There is no
 in-place migration; a new snapshot schema means building a new snapshot.
 
 **Stage 1 source.** The tracer bullet and all tests run on synthetic snapshots. A real
@@ -230,10 +256,10 @@ snapshot is not imported: its prices are total-return-adjusted and it stores no 
   fixtures.
 - The run config needs no calendar field and no snapshot path (#8); strategies
   declare a price basis (#9); the run result shows dividends as their own line (#10).
-- Rules out: filled or derived values in a snapshot, editing a snapshot in place,
+- Rules out: filled or derived market data in a snapshot, editing a snapshot in place,
   snapshots spanning several sources or exchanges, and using the download cache in a
   run.
-- Open points, not decided here: data-quality checks (OHLC consistency, outliers);
+- Open points, not decided here: whether a run fails on the data-quality report;
   several sources or mixing sources within one snapshot; intraday data; the `raw`
   price basis with split booking; permanent instrument IDs and survivorship bias;
   several exchanges or calendars (preferred direction, not a decision: a snapshot stays
