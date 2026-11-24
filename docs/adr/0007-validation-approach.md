@@ -21,8 +21,8 @@ value instead of sums and counts, and opens its intent before updating it.
 
 Amended: 2026-11-24 ([#67](https://github.com/alphachain-trading/windtunnel/issues/67)):
 the tolerance values are fixed; the reference lies in `reference/`; the golden snapshot's
-snapshot request is versioned; the first reference, the expectations of update reasons 1
-and 3 and the snapshot rebuild are stated.
+snapshot request is versioned; the first reference, the expectations of update reasons 1, 3
+and 4 and the snapshot rebuild are stated.
 
 ## Context
 
@@ -259,7 +259,7 @@ takes the reason, enforces the reason's expectation and prints the comparison re
 against the old reference. The expectations are: for 1, at least one of the three schema
 versions differs from the old reference; for 3, the fingerprint is unchanged, at least one
 artifact kind's version differs and the kinds whose version did not change have equal
-rows; for 4, a passing tolerance comparison; for 5, the fingerprint and the artifacts are
+rows; for 4, at least one matched provenance field differs and the tolerance comparison passes; for 5, the fingerprint and the artifacts are
 unchanged; 2 has none. When `snapshot_schema_version` differs, the script rebuilds the
 snapshot from its snapshot request and writes the new snapshot ID into `run_config.toml`.
 The PR states the reason and contains that report.
