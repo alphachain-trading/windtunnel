@@ -51,6 +51,8 @@ class FakeYahoo:
     responses: Mapping[str, pd.DataFrame]
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     error: Exception | None = None
+    # Raised by the next calls of that ticker, one per call, before its response is served.
+    failures: dict[str, list[Exception]] = field(default_factory=dict)
 
     def ticker(self, symbol: str) -> _FakeTicker:
         return _FakeTicker(self, symbol)
@@ -63,6 +65,8 @@ class _FakeTicker:
 
     def history(self, **kwargs: Any) -> pd.DataFrame:
         self.yahoo.calls.append((self.symbol, kwargs))
+        if self.yahoo.failures.get(self.symbol):
+            raise self.yahoo.failures[self.symbol].pop(0)
         if self.yahoo.error is not None:
             raise self.yahoo.error
         return self.yahoo.responses[self.symbol].copy()
@@ -73,6 +77,14 @@ def yahoo(monkeypatch: pytest.MonkeyPatch) -> FakeYahoo:
     fake = FakeYahoo({yr.TICKER: yr.response(), OTHER: yr.response(base=40.0)})
     monkeypatch.setattr(yfinance, "Ticker", fake.ticker)
     return fake
+
+
+@pytest.fixture(autouse=True)
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The waits between download attempts, recorded instead of slept."""
+    recorded: list[float] = []
+    monkeypatch.setattr(importer, "_wait", recorded.append)
+    return recorded
 
 
 @pytest.fixture
@@ -103,6 +115,10 @@ def make_request(
 
 def build(store: Path, cache: Path, request: SnapshotRequest, **kwargs: bool) -> Snapshot:
     return read_snapshot(store, build_yfinance_snapshot(store, cache, request, **kwargs))
+
+
+def cache_entries(cache: Path) -> list[Path]:
+    return sorted(cache.rglob("*.parquet"))
 
 
 def rows(snapshot: Snapshot, table: str) -> list[dict[str, Any]]:
@@ -326,12 +342,17 @@ def test_capital_gains_are_accepted_only_when_zero(
         build_yfinance_snapshot(store, cache, make_request(), refresh=True)
 
 
-def test_a_yfinance_failure_fails_the_import(store: Path, cache: Path, yahoo: FakeYahoo) -> None:
+def test_a_yfinance_failure_fails_the_import(
+    store: Path, cache: Path, yahoo: FakeYahoo, waits: list[float]
+) -> None:
     yahoo.error = RuntimeError("no data found, symbol may be delisted")
 
     with pytest.raises(SourceResponseError, match="yfinance failed for 'WTFX': no data found"):
         build_yfinance_snapshot(store, cache, make_request())
     assert list(store.iterdir()) == []
+    assert len(yahoo.calls) == 1  # not retried
+    assert waits == []
+    assert cache_entries(cache) == []
 
 
 # --- the request -------------------------------------------------------------------------
@@ -470,3 +491,151 @@ def test_callers_take_both_paths_from_the_data_root(tmp_path: Path, yahoo: FakeY
 
     assert (data_root.snapshot_store / snapshot_id).is_dir()
     assert (data_root.download_cache / "yfinance" / yr.TICKER).is_dir()
+
+
+# --- validation before caching (#128) -------------------------------------------------------
+
+
+def test_a_malformed_response_leaves_no_cache_entry_and_the_next_import_downloads_again(
+    store: Path, cache: Path, yahoo: FakeYahoo, waits: list[float]
+) -> None:
+    good = yahoo.responses[yr.TICKER]
+    yahoo.responses = {yr.TICKER: good.drop(columns=["Stock Splits"])}
+
+    with pytest.raises(SourceResponseError, match="lacks the columns"):
+        build_yfinance_snapshot(store, cache, make_request())
+    assert len(yahoo.calls) == 1  # a mapping error is not retried
+    assert waits == []
+    assert cache_entries(cache) == []
+    assert list(store.iterdir()) == []
+
+    # The positive control: the next import downloads again instead of reusing the response.
+    yahoo.responses = {yr.TICKER: good}
+    build(store, cache, make_request())
+    assert len(yahoo.calls) == 2
+    assert len(cache_entries(cache)) == 1
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("Close", np.inf),
+        ("Low", -np.inf),
+        ("Volume", np.inf),
+        ("Dividends", np.inf),
+        ("Stock Splits", np.inf),
+    ],
+)
+def test_a_non_finite_value_is_refused_by_the_mapping_and_not_cached(
+    store: Path, cache: Path, yahoo: FakeYahoo, column: str, value: float
+) -> None:
+    response = yr.response().astype({column: float})  # Volume is integer
+    response.loc[response.index[3], column] = value
+    yahoo.responses = {yr.TICKER: response}
+
+    # SourceResponseError, not the writer's SnapshotWriteError, and no cache entry: the
+    # response was refused before it was cached.
+    with pytest.raises(SourceResponseError, match=f"non-finite {column} on 2024-11-21"):
+        build_yfinance_snapshot(store, cache, make_request())
+    assert cache_entries(cache) == []
+    assert list(store.iterdir()) == []
+
+
+def test_a_duplicate_session_is_refused_by_the_mapping_and_not_cached(
+    store: Path, cache: Path, yahoo: FakeYahoo
+) -> None:
+    response = yr.response()
+    yahoo.responses = {yr.TICKER: pd.concat([response, response.iloc[[3]]])}
+
+    with pytest.raises(SourceResponseError, match="several rows for the sessions 2024-11-21"):
+        build_yfinance_snapshot(store, cache, make_request())
+    assert cache_entries(cache) == []
+    assert list(store.iterdir()) == []
+
+
+# --- retry of transient failures (#128) -----------------------------------------------------
+
+
+def attempt_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == LOGGER]
+
+
+def test_a_transient_failure_followed_by_success_yields_the_snapshot(
+    store: Path,
+    cache: Path,
+    yahoo: FakeYahoo,
+    waits: list[float],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    yahoo.failures = {yr.TICKER: [OSError("connection reset")]}
+
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        snapshot = build(store, cache, make_request())
+
+    assert len(yahoo.calls) == 2
+    assert waits == [1.0]
+    assert attempt_warnings(caplog) == [
+        "yfinance download for 'WTFX' failed on attempt 1 of 3: connection reset"
+    ]
+    assert [b["session"] for b in rows(snapshot, "bars")] == yr.sessions()
+    assert len(cache_entries(cache)) == 1
+
+
+def test_a_persistent_transient_failure_fails_after_the_last_attempt(
+    store: Path,
+    cache: Path,
+    yahoo: FakeYahoo,
+    waits: list[float],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    errors = [OSError("boom 1"), OSError("boom 2"), OSError("boom 3")]
+    yahoo.failures = {yr.TICKER: list(errors)}
+
+    with (
+        caplog.at_level(logging.WARNING, logger=LOGGER),
+        pytest.raises(SourceResponseError) as raised,
+    ):
+        build_yfinance_snapshot(store, cache, make_request())
+
+    assert str(raised.value) == "yfinance failed for 'WTFX' after 3 attempts: boom 3"
+    assert raised.value.__cause__ is errors[-1]
+    assert len(yahoo.calls) == 3
+    assert waits == [1.0, 2.0]  # no wait after the last attempt
+    assert attempt_warnings(caplog) == [
+        "yfinance download for 'WTFX' failed on attempt 1 of 3: boom 1",
+        "yfinance download for 'WTFX' failed on attempt 2 of 3: boom 2",
+        "yfinance download for 'WTFX' failed on attempt 3 of 3: boom 3",
+    ]
+    assert cache_entries(cache) == []
+    assert list(store.iterdir()) == []
+
+
+def test_a_rate_limit_fails_at_once_and_a_re_run_resumes_from_the_cache(
+    store: Path,
+    cache: Path,
+    yahoo: FakeYahoo,
+    waits: list[float],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    limit = yfinance.exceptions.YFRateLimitError()
+    yahoo.failures = {OTHER: [limit]}
+    request = make_request(instruments=(yr.TICKER, OTHER))
+
+    with (
+        caplog.at_level(logging.WARNING, logger=LOGGER),
+        pytest.raises(SourceResponseError) as raised,
+    ):
+        build_yfinance_snapshot(store, cache, request)
+
+    assert str(raised.value) == (
+        "yfinance is rate-limiting the download for 'WTFY'; re-run later: "
+        "the download cache resumes with the instruments already fetched"
+    )
+    assert raised.value.__cause__ is limit
+    assert [symbol for symbol, _ in yahoo.calls] == [yr.TICKER, OTHER]
+    assert waits == []
+    assert attempt_warnings(caplog) == []
+    assert [p.parent.name for p in cache_entries(cache)] == [yr.TICKER]
+
+    build(store, cache, request)
+    assert [symbol for symbol, _ in yahoo.calls] == [yr.TICKER, OTHER, OTHER]
