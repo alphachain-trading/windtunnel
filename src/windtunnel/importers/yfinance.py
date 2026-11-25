@@ -11,6 +11,12 @@
   `split_adjusted`. `Adj Close` (dividend-adjusted) is not used.
 - **Corporate actions.** `Dividends` (split-adjusted cash per share) and `Stock Splits`
   (new shares per old share, the snapshot's meaning of `ratio`); 0 means no event.
+- **Download.** A download that fails with an `OSError` (every transport failure of
+  curl_cffi is one) is attempted up to 3 times in total, waiting 1 s and then 2 s; each
+  failed attempt is logged as a warning (#128). A rate limit (`YFRateLimitError`), an
+  error that may mean "no data" (yfinance reports HTTP 5xx and missing data alike) and
+  any other exception are not retried, nor is a mapping error. Retries are not recorded
+  in the snapshot.
 - **Consistency.** A source row on a date that is not a session fails the import. A
   session in the requested period where no instrument has a bar is logged as one
   warning listing those sessions, not a failure.
@@ -33,6 +39,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import time
 import uuid
 from collections import Counter
 from dataclasses import dataclass
@@ -75,12 +82,19 @@ _REQUIRED_COLUMNS = frozenset({*_PRICE_COLUMNS, "Dividends", "Stock Splits"})
 _UNUSED_COLUMNS = frozenset({"Adj Close"})
 _CAPITAL_GAINS = "Capital Gains"
 _MAX_EXAMPLES = 5
+# Waits between the attempts of a download that fails with an OSError; one more attempt
+# than waits.
+_BACKOFF_SECONDS = (1.0, 2.0)
 
 _logger = logging.getLogger(__name__)
 
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _wait(seconds: float) -> None:
+    time.sleep(seconds)
 
 
 def build_yfinance_snapshot(
@@ -93,8 +107,8 @@ def build_yfinance_snapshot(
     response is downloaded again and replaces its cache entry.
 
     Raises `SnapshotRequestError` for a request this importer cannot serve,
-    `SourceResponseError` when yfinance fails or its response cannot be mapped, and the
-    writer's `SnapshotWriteError` when a structural check fails.
+    `SourceResponseError` when yfinance fails (after its retries) or its response cannot
+    be mapped, and the writer's `SnapshotWriteError` when a structural check fails.
     """
     if not isinstance(request.source_parameters, YfinanceParameters):
         raise SnapshotRequestError(f"not a yfinance snapshot request: source {request.source!r}")
@@ -262,23 +276,48 @@ def _response(
 
 
 def _download(instrument: Instrument, request: SnapshotRequest) -> pd.DataFrame:
-    # yfinance's `end` is exclusive.
-    try:
-        frame = yfinance.Ticker(instrument).history(
-            start=request.period_start.isoformat(),
-            end=(request.period_end + timedelta(days=1)).isoformat(),
-            interval="1d",
-            auto_adjust=False,
-            actions=True,
-            raise_errors=True,
-        )
-    except Exception as exc:  # any yfinance failure fails the import, with its cause
-        raise SourceResponseError(f"yfinance failed for {instrument!r}: {exc}") from exc
+    frame = _history_with_retries(instrument, request)
     if not isinstance(frame, pd.DataFrame):
         raise SourceResponseError(
             f"yfinance returned {type(frame).__name__} for {instrument!r}, not a DataFrame"
         )
     return frame
+
+
+def _history_with_retries(instrument: Instrument, request: SnapshotRequest) -> object:
+    attempts = len(_BACKOFF_SECONDS) + 1
+    for attempt in range(1, attempts + 1):
+        try:
+            # yfinance's `end` is exclusive.
+            return yfinance.Ticker(instrument).history(
+                start=request.period_start.isoformat(),
+                end=(request.period_end + timedelta(days=1)).isoformat(),
+                interval="1d",
+                auto_adjust=False,
+                actions=True,
+                raise_errors=True,
+            )
+        except OSError as exc:  # transport failure: transient (#128)
+            _logger.warning(
+                "yfinance download for %r failed on attempt %d of %d: %s",
+                instrument,
+                attempt,
+                attempts,
+                exc,
+            )
+            if attempt == attempts:
+                raise SourceResponseError(
+                    f"yfinance failed for {instrument!r} after {attempts} attempts: {exc}"
+                ) from exc
+            _wait(_BACKOFF_SECONDS[attempt - 1])
+        except yfinance.exceptions.YFRateLimitError as exc:
+            raise SourceResponseError(
+                f"yfinance is rate-limiting the download for {instrument!r}; re-run later: "
+                "the download cache resumes with the instruments already fetched"
+            ) from exc
+        except Exception as exc:  # any other yfinance failure fails the import, with its cause
+            raise SourceResponseError(f"yfinance failed for {instrument!r}: {exc}") from exc
+    raise AssertionError("unreachable: the last attempt returns or raises")  # pragma: no cover
 
 
 def _write_cache_entry(path: Path, frame: pd.DataFrame, fetched_at: datetime) -> None:
