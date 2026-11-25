@@ -470,3 +470,60 @@ def test_callers_take_both_paths_from_the_data_root(tmp_path: Path, yahoo: FakeY
 
     assert (data_root.snapshot_store / snapshot_id).is_dir()
     assert (data_root.download_cache / "yfinance" / yr.TICKER).is_dir()
+
+
+# --- validation before caching (#128) -------------------------------------------------------
+
+
+def cache_entries(cache: Path) -> list[Path]:
+    return sorted(cache.rglob("*.parquet"))
+
+
+def test_a_malformed_response_leaves_no_cache_entry_and_the_next_import_downloads_again(
+    store: Path, cache: Path, yahoo: FakeYahoo
+) -> None:
+    good = yahoo.responses[yr.TICKER]
+    yahoo.responses = {yr.TICKER: good.drop(columns=["Stock Splits"])}
+
+    with pytest.raises(SourceResponseError, match="lacks the columns"):
+        build_yfinance_snapshot(store, cache, make_request())
+    assert len(yahoo.calls) == 1
+    assert cache_entries(cache) == []
+    assert list(store.iterdir()) == []
+
+    # The positive control: the next import downloads again instead of reusing the response.
+    yahoo.responses = {yr.TICKER: good}
+    build(store, cache, make_request())
+    assert len(yahoo.calls) == 2
+    assert len(cache_entries(cache)) == 1
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [("Close", np.inf), ("Low", -np.inf), ("Dividends", np.inf), ("Stock Splits", np.inf)],
+)
+def test_a_non_finite_value_is_refused_by_the_mapping_and_not_cached(
+    store: Path, cache: Path, yahoo: FakeYahoo, column: str, value: float
+) -> None:
+    response = yr.response()
+    response.loc[response.index[3], column] = value
+    yahoo.responses = {yr.TICKER: response}
+
+    # SourceResponseError, not the writer's SnapshotWriteError, and no cache entry: the
+    # response was refused before it was cached.
+    with pytest.raises(SourceResponseError, match=f"non-finite {column} on 2024-11-21"):
+        build_yfinance_snapshot(store, cache, make_request())
+    assert cache_entries(cache) == []
+    assert list(store.iterdir()) == []
+
+
+def test_a_duplicate_session_is_refused_by_the_mapping_and_not_cached(
+    store: Path, cache: Path, yahoo: FakeYahoo
+) -> None:
+    response = yr.response()
+    yahoo.responses = {yr.TICKER: pd.concat([response, response.iloc[[3]]])}
+
+    with pytest.raises(SourceResponseError, match="several rows for the sessions 2024-11-21"):
+        build_yfinance_snapshot(store, cache, make_request())
+    assert cache_entries(cache) == []
+    assert list(store.iterdir()) == []

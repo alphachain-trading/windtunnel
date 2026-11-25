@@ -19,9 +19,11 @@
   import fails unless the last requested session closed before now (checked before
   downloading) and before the earliest `fetched_at` of all responses, cached ones
   included (checked before writing; `refresh=True` downloads again).
-- **Download cache.** Raw responses are kept in the download cache under
-  `yfinance/<instrument>/<period start>_<period end>.parquet`, with their fetch time.
-  An import reuses a cached response unless `refresh` is set. No run reads the cache.
+- **Download cache.** Raw responses that passed mapping are kept in the download cache
+  under `yfinance/<instrument>/<period start>_<period end>.parquet`, with their fetch
+  time. A response is cached only after it has been mapped, so a malformed response
+  leaves no entry (#128). An import reuses a cached response, mapping it again, unless
+  `refresh` is set. No run reads the cache.
 
 Tests and the real entry point differ only in `yfinance.Ticker`, which tests replace.
 """
@@ -29,8 +31,10 @@ Tests and the real entry point differ only in `yfinance.Ticker`, which tests rep
 from __future__ import annotations
 
 import logging
+import math
 import os
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from importlib.metadata import version
@@ -108,9 +112,10 @@ def build_yfinance_snapshot(
     splits: list[dict[str, object]] = []
     fetched: dict[Instrument, datetime] = {}
     for instrument in request.instruments:
-        frame, fetched_at = _response(download_cache, instrument, request, refresh=refresh)
+        mapped, fetched_at = _response(
+            download_cache, instrument, request, calendar, refresh=refresh
+        )
         fetched[instrument] = fetched_at
-        mapped = _map_response(instrument, frame, calendar)
         bars += mapped.bars
         dividends += mapped.dividends
         splits += mapped.splits
@@ -236,15 +241,24 @@ def _cache_path(download_cache: Path, instrument: Instrument, request: SnapshotR
 
 
 def _response(
-    download_cache: Path, instrument: Instrument, request: SnapshotRequest, *, refresh: bool
-) -> tuple[pd.DataFrame, datetime]:
+    download_cache: Path,
+    instrument: Instrument,
+    request: SnapshotRequest,
+    calendar: _Calendar,
+    *,
+    refresh: bool,
+) -> tuple[_Mapped, datetime]:
     path = _cache_path(download_cache, instrument, request)
     if path.is_file() and not refresh:
-        return _read_cache_entry(path)
+        frame, fetched_at = _read_cache_entry(path)
+        return _map_response(instrument, frame, calendar), fetched_at
     frame = _download(instrument, request)
     fetched_at = _utc_now()
+    # Mapped before it is cached: a response that fails mapping must not stay in the cache,
+    # where every later import would reuse it until `refresh` (#128).
+    mapped = _map_response(instrument, frame, calendar)
     _write_cache_entry(path, frame, fetched_at)
-    return frame, fetched_at
+    return mapped, fetched_at
 
 
 def _download(instrument: Instrument, request: SnapshotRequest) -> pd.DataFrame:
@@ -339,6 +353,13 @@ def _sessions_of(instrument: Instrument, frame: pd.DataFrame, calendar: _Calenda
             f"response for {instrument!r} is not daily: index {_examples(not_midnight)}"
         )
     labels = [ts.date() for ts in index]
+    counts = Counter(labels)
+    repeated = sorted(d for d, n in counts.items() if n > 1)
+    if repeated:
+        raise SourceResponseError(
+            f"response for {instrument!r} has several rows for the sessions "
+            f"{_examples([d.isoformat() for d in repeated])}"
+        )
     known = set(calendar.sessions)
     not_sessions = sorted({d for d in labels if d not in known})
     if not_sessions:
@@ -356,12 +377,21 @@ def _value(raw: object) -> float | None:
     return float(raw)  # type: ignore[arg-type]  # pandas scalar
 
 
+def _finite(instrument: Instrument, column: str, session: date, value: float | None) -> None:
+    if value is not None and not math.isfinite(value):
+        raise SourceResponseError(
+            f"response for {instrument!r} has a non-finite {column} on {session}"
+        )
+
+
 def _map_response(instrument: Instrument, frame: pd.DataFrame, calendar: _Calendar) -> _Mapped:
     _check_columns(instrument, frame)
     sessions = _sessions_of(instrument, frame, calendar)
     mapped = _Mapped(bars=[], dividends=[], splits=[])
     for session, (_, row) in zip(sessions, frame.iterrows(), strict=True):
         prices = {c: _value(row[c]) for c in _PRICE_COLUMNS}
+        for column, price in prices.items():
+            _finite(instrument, column, session, price)
         # A row with only an event and no price is no bar: a gap stays a gap.
         if any(v is not None for v in prices.values()):
             mapped.bars.append(
@@ -377,6 +407,7 @@ def _map_response(instrument: Instrument, frame: pd.DataFrame, calendar: _Calend
                 }
             )
         cash = _value(row["Dividends"])
+        _finite(instrument, "Dividends", session, cash)
         if cash is not None and cash != 0.0:
             if cash < 0.0:
                 raise SourceResponseError(
@@ -391,6 +422,7 @@ def _map_response(instrument: Instrument, frame: pd.DataFrame, calendar: _Calend
                 }
             )
         ratio = _value(row["Stock Splits"])
+        _finite(instrument, "Stock Splits", session, ratio)
         if ratio is not None and ratio != 0.0:
             if ratio < 0.0:
                 raise SourceResponseError(
