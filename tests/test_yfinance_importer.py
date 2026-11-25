@@ -117,6 +117,10 @@ def build(store: Path, cache: Path, request: SnapshotRequest, **kwargs: bool) ->
     return read_snapshot(store, build_yfinance_snapshot(store, cache, request, **kwargs))
 
 
+def cache_entries(cache: Path) -> list[Path]:
+    return sorted(cache.rglob("*.parquet"))
+
+
 def rows(snapshot: Snapshot, table: str) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = getattr(snapshot, table).to_pylist()
     return result
@@ -492,19 +496,16 @@ def test_callers_take_both_paths_from_the_data_root(tmp_path: Path, yahoo: FakeY
 # --- validation before caching (#128) -------------------------------------------------------
 
 
-def cache_entries(cache: Path) -> list[Path]:
-    return sorted(cache.rglob("*.parquet"))
-
-
 def test_a_malformed_response_leaves_no_cache_entry_and_the_next_import_downloads_again(
-    store: Path, cache: Path, yahoo: FakeYahoo
+    store: Path, cache: Path, yahoo: FakeYahoo, waits: list[float]
 ) -> None:
     good = yahoo.responses[yr.TICKER]
     yahoo.responses = {yr.TICKER: good.drop(columns=["Stock Splits"])}
 
     with pytest.raises(SourceResponseError, match="lacks the columns"):
         build_yfinance_snapshot(store, cache, make_request())
-    assert len(yahoo.calls) == 1
+    assert len(yahoo.calls) == 1  # a mapping error is not retried
+    assert waits == []
     assert cache_entries(cache) == []
     assert list(store.iterdir()) == []
 
@@ -517,12 +518,18 @@ def test_a_malformed_response_leaves_no_cache_entry_and_the_next_import_download
 
 @pytest.mark.parametrize(
     ("column", "value"),
-    [("Close", np.inf), ("Low", -np.inf), ("Dividends", np.inf), ("Stock Splits", np.inf)],
+    [
+        ("Close", np.inf),
+        ("Low", -np.inf),
+        ("Volume", np.inf),
+        ("Dividends", np.inf),
+        ("Stock Splits", np.inf),
+    ],
 )
 def test_a_non_finite_value_is_refused_by_the_mapping_and_not_cached(
     store: Path, cache: Path, yahoo: FakeYahoo, column: str, value: float
 ) -> None:
-    response = yr.response()
+    response = yr.response().astype({column: float})  # Volume is integer
     response.loc[response.index[3], column] = value
     yahoo.responses = {yr.TICKER: response}
 
