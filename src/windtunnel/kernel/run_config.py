@@ -313,10 +313,11 @@ def _run_config_json(config: RunConfig) -> JsonValue:
 def canonical_run_config(config: RunConfig) -> bytes:
     """The canonical form of a run config (ADR 0004, Canonical form), as UTF-8 JSON bytes.
 
-    One of the two kernel functions ADR 0008 allows: sorted keys, no whitespace, UTF-8;
-    `Decimal` as its exact canonical string (trailing zeros stripped without rounding,
-    -0 as 0); dates in ISO format; floats in their shortest round-trip form; instruments
-    sorted; each component config and each strategy's configuration nested as a unit.
+    A pure kernel function under ADR 0008's criterion (canonical form of the run config):
+    sorted keys, no whitespace, UTF-8; `Decimal` as its exact canonical string (trailing
+    zeros stripped without rounding, -0 as 0); dates in ISO format; floats in their
+    shortest round-trip form; instruments sorted; each component config and each
+    strategy's configuration nested as a unit.
     Expects component parameters already normalized by Run. The run config ID is its
     SHA-256; `run_config.json` holds exactly these bytes.
     """

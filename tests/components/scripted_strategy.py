@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
 from typing import ClassVar
 
 from windtunnel.kernel import (
@@ -17,6 +16,8 @@ from windtunnel.kernel import (
     Instrument,
     ParamValue,
     Session,
+    decimal_param,
+    int_param,
 )
 from windtunnel.strategy_interface import (
     AllocationFeedback,
@@ -177,9 +178,9 @@ class ScriptedStrategy:
 def _parse(
     params: Mapping[str, ParamValue],
 ) -> tuple[int, dict[Session, tuple[Intent, ...]]]:
-    min_history = params["min_history"]
-    if isinstance(min_history, bool) or not isinstance(min_history, int) or min_history < 0:
-        raise ValueError(f"min_history must be a non-negative int, got {min_history!r}")
+    min_history = int_param(params["min_history"], "min_history")
+    if min_history < 0:
+        raise ValueError(f"min_history must be >= 0, got {min_history!r}")
     schedule: dict[Session, tuple[Intent, ...]] = {}
     for i, raw in enumerate(_sequence(params["schedule"], "schedule")):
         entry = _mapping(raw, f"schedule[{i}]", {"session", "intents"})
@@ -312,24 +313,6 @@ _LEG_KEYS = {
 type _Expectation = tuple[tuple[RecordFeedback, ...], tuple[IntentBookEntry, ...]]
 
 
-def _int(value: ParamValue, where: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{where} must be an int, got {value!r}")
-    return value
-
-
-def _decimal(value: ParamValue, where: str) -> Decimal:
-    if not isinstance(value, str | Decimal) or isinstance(value, bool):
-        raise ValueError(f"{where} must be a Decimal written as a str, got {value!r}")
-    try:
-        result = Decimal(value)
-    except InvalidOperation:
-        raise ValueError(f"{where} is not a decimal number: {value!r}") from None
-    if not result.is_finite():
-        raise ValueError(f"{where} must be finite, got {value!r}")
-    return result
-
-
 def _choice(value: ParamValue, where: str, choices: Mapping[str, set[str]]) -> str:
     if not isinstance(value, str) or value not in choices:
         raise ValueError(f"{where} must be one of {sorted(choices)}, got {value!r}")
@@ -359,14 +342,14 @@ def _expected_outcome(raw: ParamValue, where: str) -> AllocationFeedback:
         kind = AllocationKind(_string(entry["kind"], f"{where}.kind"))
     except ValueError:
         raise ValueError(f"{where}.kind is not an allocation kind: {entry['kind']!r}") from None
-    quantity = _int(entry["quantity"], f"{where}.quantity")
+    quantity = int_param(entry["quantity"], f"{where}.quantity")
     if outcome == "filled":
         return Filled(
             instrument,
             kind,
             quantity,
-            _decimal(entry["price"], f"{where}.price"),
-            _decimal(entry["commission_share"], f"{where}.commission_share"),
+            decimal_param(entry["price"], f"{where}.price"),
+            decimal_param(entry["commission_share"], f"{where}.commission_share"),
         )
     try:
         reason = ExpiryReason(_string(entry["reason"], f"{where}.reason"))
@@ -401,12 +384,12 @@ def _expected_leg(raw: ParamValue, where: str) -> IntentBookLeg:
     return IntentBookLeg(
         instrument=Instrument(_string(entry["instrument"], f"{where}.instrument")),
         weight=_optional_number(entry["weight"], f"{where}.weight"),
-        filled_quantity=_int(entry["filled_quantity"], f"{where}.filled_quantity"),
+        filled_quantity=int_param(entry["filled_quantity"], f"{where}.filled_quantity"),
         average_entry_price=None
         if average == ""
-        else _decimal(average, f"{where}.average_entry_price"),
-        realized_pnl=_decimal(entry["realized_pnl"], f"{where}.realized_pnl"),
-        commission=_decimal(entry["commission"], f"{where}.commission"),
+        else decimal_param(average, f"{where}.average_entry_price"),
+        realized_pnl=decimal_param(entry["realized_pnl"], f"{where}.realized_pnl"),
+        commission=decimal_param(entry["commission"], f"{where}.commission"),
     )
 
 
@@ -430,7 +413,7 @@ def _expected_entry(raw: ParamValue, where: str) -> IntentBookEntry:
         open_session=_session(entry["open_session"], f"{where}.open_session"),
         strength=_optional_number(entry["strength"], f"{where}.strength"),
         legs=tuple(_expected_leg(x, f"{where}.legs[{i}]") for i, x in enumerate(legs)),
-        intent_pnl=IntentPnl(_decimal(entry["intent_pnl"], f"{where}.intent_pnl"), stale),
+        intent_pnl=IntentPnl(decimal_param(entry["intent_pnl"], f"{where}.intent_pnl"), stale),
     )
 
 

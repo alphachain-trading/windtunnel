@@ -4,10 +4,17 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from decimal import ROUND_DOWN, Decimal, InvalidOperation
+from decimal import ROUND_DOWN, Decimal
 
 from windtunnel.decision_pipeline import Target
-from windtunnel.kernel import Instrument, ParamValue, PortfolioView, price_from_float
+from windtunnel.kernel import (
+    Instrument,
+    ParamValue,
+    PortfolioView,
+    check_param_keys,
+    decimal_param,
+    price_from_float,
+)
 from windtunnel.strategy_interface import (
     BarField,
     DataView,
@@ -30,20 +37,11 @@ class EqualSize:
 
     @classmethod
     def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
-        if set(params) != {"gross_notional"}:
-            raise ValueError(f"EqualSize takes exactly 'gross_notional', got {sorted(params)}")
+        check_param_keys(params, {"gross_notional"})
         raw = params["gross_notional"]
-        if isinstance(raw, Decimal):
-            gross_notional = raw
-        elif isinstance(raw, str):
-            try:
-                gross_notional = Decimal(raw)
-            except InvalidOperation:
-                raise ValueError(f"gross_notional is not a decimal number: {raw!r}") from None
-        else:
-            raise ValueError(f"gross_notional must be a Decimal written as a str, got {raw!r}")
-        if not gross_notional.is_finite() or gross_notional <= 0:
-            raise ValueError(f"gross_notional must be positive and finite, got {raw!r}")
+        gross_notional = decimal_param(raw, "gross_notional")
+        if gross_notional <= 0:
+            raise ValueError(f"gross_notional must be positive, got {raw!r}")
         return {"gross_notional": gross_notional}
 
     def __init__(self, params: Mapping[str, ParamValue]) -> None:

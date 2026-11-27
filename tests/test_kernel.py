@@ -1,4 +1,5 @@
-"""The two kernel functions and the run config's validation (ADR 0004, ADR 0006, ADR 0008).
+"""The run config's canonical form, the float → price conversion and the run config's
+validation (ADR 0004, ADR 0006, ADR 0008).
 
 Pure formulas are tested on the function itself (ADR 0007).
 """
