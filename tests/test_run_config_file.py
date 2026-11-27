@@ -447,7 +447,7 @@ class TestNormalizationFailures:
             (
                 '"windtunnel.components.slippage:FixedBpsSlippage"',
                 '"fractions:Fraction"',
-                r"'fractions:Fraction' lacks \['normalize_params', 'fill_price'\]",
+                r"'fractions:Fraction' lacks \['fill_price', 'normalize_params'\]",
             ),
             (
                 '"windtunnel.components.slippage:FixedBpsSlippage"',
