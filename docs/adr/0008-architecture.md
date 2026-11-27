@@ -52,6 +52,11 @@ Amended: 2026-11-22 ([#90](https://github.com/alphachain-trading/windtunnel/issu
 `windtunnel.components` are public API; each exports its built-in components, and run
 configs name them as `windtunnel.components.<kind>:<Class>`, not by their modules.
 
+Amended: 2026-11-27 ([#104](https://github.com/alphachain-trading/windtunnel/issues/104)): the
+kernel's exception for pure functions is a criterion (canonical form, construction or
+validation of a kernel value type) instead of a list of two; the shared validation of
+component parameters falls under it.
+
 ## Context
 
 [#4](https://github.com/alphachain-trading/windtunnel/issues/4) decided windtunnel's
@@ -92,7 +97,7 @@ domain term.
 
 | Layer or module | Package | Placement | What crosses the seam |
 | --- | --- | --- | --- |
-| Kernel | `windtunnel.kernel` | Bottom. Plain value types shared by several layers (e.g. Instrument, Session, Fill convention, Order, Fill, the portfolio view, the run config, the run result), with no logic beyond validation. One narrow exception: pure, I/O-free functions that define a value type's canonical form or construction. Exactly two exist: the run config's canonical form (ADR 0004), and the conversion of a float to a price ([ADR 0006](0006-run-result-contract.md)), which components such as Portfolio construction need and may import only from the kernel. Named after the shared kernel of domain-driven design. | Value types. |
+| Kernel | `windtunnel.kernel` | Bottom. Plain value types shared by several layers (e.g. Instrument, Session, Fill convention, Order, Fill, the portfolio view, the run config, the run result), with no logic beyond validation. One narrow exception: pure, I/O-free functions that define a kernel value type's canonical form, construction or validation, e.g. the run config's canonical form (ADR 0004), the conversion of a float to a price ([ADR 0006](0006-run-result-contract.md)) and the validation of component parameters ([#104](https://github.com/alphachain-trading/windtunnel/issues/104)), which components need and may import only from the kernel. Named after the shared kernel of domain-driven design. | Value types. |
 | Data (snapshots) | `windtunnel.snapshot` | Read only by the Run layer and by the Engine and its backends; strategies never read it. The snapshot request, the writer and the synthetic source live here; the importers of real sources live in `windtunnel.importers`. | Snapshot by snapshot ID (ADR 0002). |
 | Importers | `windtunnel.importers`, e.g. `windtunnel.importers.yfinance` | One module per real source: fetches the source's responses through the download cache, maps them to the snapshot format and hands them to the snapshot writer. Called by scripts, demos and tests; no framework package imports it. | Snapshot request in; snapshot ID out (ADR 0002). |
 | Strategy interface | `windtunnel.strategy_interface` | Own small module: the Strategy protocol, intents, the data view protocol, the intent book and feedback. | ADR 0005. |
@@ -242,10 +247,10 @@ signatures are fixed in code by the walking skeleton
 - One rule covers every component kind, enforced by at least two kinds of contracts: the
   framework never imports `windtunnel.components`, and each component kind imports only
   its own interface and the kernel.
-- The kernel holds no logic beyond validation and the two canonical-form and
-  construction functions of the kernel row, so other shared behaviour (e.g. the reference
-  price) lives in the layer that owns it. A further kernel
-  function needs an amendment of this ADR.
+- The kernel holds no logic beyond the pure functions of the kernel row (canonical form,
+  construction or validation of a kernel value type), so other shared behaviour (e.g. the
+  reference price) lives in the layer that owns it. A kernel function outside that
+  criterion needs an amendment of this ADR.
 - Rules out: backends importing each other, the Engine importing a backend, Portfolio
   accounting or the Cost model knowing the Engine, and framework code importing
   component implementations.
