@@ -65,9 +65,10 @@ D3 on #18, mapped to the issue that delivers each test:
 | (c) Perturb the future: data after a refit session leaves its fitted state unchanged; complements the causality contract test | #164 |
 | (d) Golden run `stage2` on a committed synthetic snapshot | #166 |
 
-The causality contract test of [ADR 0007](/docs/adr/0007-validation-approach.md) applies to
-Pairs trading as to every component. No third-party data enters the repository. A run on a
-yfinance snapshot is a demo (#167), not a test.
+Pairs trading reads only through the data view, whose causality the causality contract
+test of [ADR 0007](/docs/adr/0007-validation-approach.md) covers with the Probe strategy;
+#164 adds the check specific to fitted state. No third-party data enters the repository. A
+run on a yfinance snapshot is a demo (#167), not a test.
 
 ## Out of scope
 
