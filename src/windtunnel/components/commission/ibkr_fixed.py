@@ -4,10 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from decimal import ROUND_HALF_EVEN, Decimal, Inexact, InvalidOperation, localcontext
+from decimal import ROUND_HALF_EVEN, Decimal, Inexact, localcontext
 from typing import Final
 
-from windtunnel.kernel import CASH_QUANTUM, CostKind, Fill, ParamValue
+from windtunnel.kernel import (
+    CASH_QUANTUM,
+    CostKind,
+    Fill,
+    ParamValue,
+    check_param_keys,
+    decimal_param,
+)
 
 _PARAMS: Final = (
     "per_share",
@@ -21,22 +28,13 @@ _PARAMS: Final = (
 
 
 def _decimal_params(params: Mapping[str, ParamValue]) -> dict[str, Decimal]:
-    if set(params) != set(_PARAMS):
-        raise ValueError(f"IbkrFixed takes exactly {sorted(_PARAMS)}, got {sorted(params)}")
+    check_param_keys(params, frozenset(_PARAMS))
     values: dict[str, Decimal] = {}
     for name in _PARAMS:
         raw = params[name]
-        if isinstance(raw, Decimal):
-            value = raw
-        elif isinstance(raw, str):
-            try:
-                value = Decimal(raw)
-            except InvalidOperation:
-                raise ValueError(f"{name} is not a decimal number: {raw!r}") from None
-        else:
-            raise ValueError(f"{name} must be a Decimal written as a str, got {raw!r}")
-        if not value.is_finite() or value < 0:
-            raise ValueError(f"{name} must be finite and >= 0, got {raw!r}")
+        value = decimal_param(raw, name)
+        if value < 0:
+            raise ValueError(f"{name} must be >= 0, got {raw!r}")
         values[name] = value
     return values
 

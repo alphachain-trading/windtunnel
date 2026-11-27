@@ -447,7 +447,7 @@ class TestNormalizationFailures:
             (
                 '"windtunnel.components.slippage:FixedBpsSlippage"',
                 '"fractions:Fraction"',
-                r"'fractions:Fraction' lacks \['normalize_params', 'fill_price'\]",
+                r"'fractions:Fraction' lacks \['fill_price', 'normalize_params'\]",
             ),
             (
                 '"windtunnel.components.slippage:FixedBpsSlippage"',
@@ -459,26 +459,136 @@ class TestNormalizationFailures:
                 '"tests.components.misbehaving_strategy:WithoutRefit"',
                 r"WithoutRefit' lacks \['refit'\]",
             ),
-            # Decimal parameters only as strings (decision 4 on #62)
+            # Decimal parameters only as strings (decision 4 on #62); the form of every
+            # parameter is checked by the kernel's shared validation (#104).
             (
                 'bps = "0"',
                 "bps = 2.0",
-                "invalid parameters for .*FixedBpsSlippage.*must be a Decimal written as a str",
+                r"FixedBpsSlippage.*bps must be a Decimal or a str, got 2\.0",
             ),
             (
                 'bps = "0"',
                 "bps = 2",
-                "invalid parameters for .*FixedBpsSlippage.*must be a Decimal written as a str",
+                "invalid parameters for .*FixedBpsSlippage.*bps must be a Decimal or a str, got 2$",
+            ),
+            (
+                'bps = "0"',
+                "bps = true",
+                "FixedBpsSlippage.*bps must be a Decimal or a str, got True",
+            ),
+            ('bps = "0"', 'bps = "two"', "bps is not a decimal number"),
+            ('bps = "0"', 'bps = "NaN"', "FixedBpsSlippage.*bps must be finite, got 'NaN'"),
+            (
+                'bps = "0"',
+                'bps = "Infinity"',
+                "FixedBpsSlippage.*bps must be finite, got 'Infinity'",
+            ),
+            ('bps = "0"', 'bps = "-1"', r"FixedBpsSlippage.*bps must satisfy 0 <= bps < 10000"),
+            ('bps = "0"', 'bps = "10000"', r"FixedBpsSlippage.*bps must satisfy 0 <= bps < 10000"),
+            (
+                'bps = "0"',
+                'bps = "0", extra = "1"',
+                r"FixedBpsSlippage.*parameters must be exactly \['bps'\], got \['bps', 'extra'\]",
+            ),
+            (
+                'params = { bps = "0" }',
+                "params = {}",
+                r"FixedBpsSlippage.*parameters must be exactly \['bps'\], got \[\]",
             ),
             (
                 'gross_notional = "1000"',
                 "gross_notional = 1000",
-                "invalid parameters for .*EqualSize",
+                "EqualSize.*gross_notional must be a Decimal or a str, got 1000",
             ),
-            ('bps = "0"', 'bps = "two"', "bps is not a decimal number"),
-            ('bps = "0"', 'bps = "0", extra = "1"', r"takes exactly 'bps', got \['bps', 'extra'\]"),
-            ('params = { bps = "0" }', "params = {}", r"takes exactly 'bps', got \[\]"),
+            (
+                'gross_notional = "1000"',
+                'gross_notional = "Infinity"',
+                "EqualSize.*gross_notional must be finite, got 'Infinity'",
+            ),
+            (
+                'gross_notional = "1000"',
+                'gross_notional = "NaN"',
+                "EqualSize.*gross_notional must be finite, got 'NaN'",
+            ),
+            (
+                'gross_notional = "1000"',
+                'gross_notional = "0"',
+                "EqualSize.*gross_notional must be positive, got '0'",
+            ),
+            (
+                'params = { gross_notional = "1000" }',
+                'params = { gross_notional = "1000", extra = "1" }',
+                r"EqualSize.*parameters must be exactly \['gross_notional'\]",
+            ),
+            (
+                'params = { gross_notional = "1000" }',
+                "params = {}",
+                r"EqualSize.*parameters must be exactly \['gross_notional'\], got \[\]",
+            ),
+            (
+                'per_share = "0", ',
+                "",
+                r"IbkrFixed.*parameters must be exactly \[.*'per_share'.*\], got \['cat_rate",
+            ),
+            (
+                'cat_rate_per_share = "0" }',
+                'cat_rate_per_share = "0", extra = "0" }',
+                r"IbkrFixed.*parameters must be exactly .*, got .*'extra'",
+            ),
+            (
+                'per_share = "0",',
+                "per_share = 0.005,",
+                "IbkrFixed.*per_share must be a Decimal or a str, got 0.005",
+            ),
+            (
+                'per_share = "0",',
+                'per_share = "abc",',
+                "IbkrFixed.*per_share is not a decimal number",
+            ),
+            ('per_share = "0",', 'per_share = "-0.005",', "IbkrFixed.*per_share must be >= 0"),
+            ('per_share = "0",', 'per_share = "NaN",', "IbkrFixed.*per_share must be finite"),
+            ('per_share = "0",', 'per_share = "Infinity",', "IbkrFixed.*per_share must be finite"),
+            (
+                'borrow_rate_annual = "0", day_count = "ACT/360"',
+                'borrow_rate_annual = "0"',
+                r"FlatBorrow.*parameters must be exactly \['borrow_rate_annual', 'day_count'\]",
+            ),
+            (
+                'borrow_rate_annual = "0"',
+                "borrow_rate_annual = 0.003",
+                "FlatBorrow.*borrow_rate_annual must be a Decimal or a str, got 0.003",
+            ),
+            (
+                'borrow_rate_annual = "0"',
+                'borrow_rate_annual = "-0.003"',
+                "FlatBorrow.*borrow_rate_annual must be >= 0",
+            ),
+            (
+                'borrow_rate_annual = "0"',
+                'borrow_rate_annual = "NaN"',
+                "FlatBorrow.*borrow_rate_annual must be finite",
+            ),
+            (
+                'borrow_rate_annual = "0"',
+                'borrow_rate_annual = "Infinity"',
+                "FlatBorrow.*borrow_rate_annual must be finite, got 'Infinity'",
+            ),
+            (
+                'day_count = "ACT/360" }',
+                'day_count = "ACT/360", extra = "0" }',
+                r"FlatBorrow.*parameters must be exactly .*, got .*'extra'",
+            ),
             ('day_count = "ACT/360"', 'day_count = "30/360"', "day_count must be one of"),
+            (
+                "min_history = 1",
+                "min_history = true",
+                "ScriptedStrategy.*min_history must be an int, got True",
+            ),
+            (
+                "min_history = 1",
+                "min_history = -1",
+                "ScriptedStrategy.*min_history must be >= 0, got -1",
+            ),
             (
                 "min_history = 1",
                 "min_history = 1\nexpected_refit_sessions = []",

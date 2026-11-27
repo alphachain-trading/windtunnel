@@ -8,6 +8,7 @@ from windtunnel.kernel.fill_convention import FillConvention, FillSlot, PriceFie
 from windtunnel.kernel.instrument import Instrument
 from windtunnel.kernel.mark_price import MarkPrice
 from windtunnel.kernel.order import Order
+from windtunnel.kernel.params import check_param_keys, decimal_param, int_param
 from windtunnel.kernel.portfolio_view import PortfolioView
 from windtunnel.kernel.price import CASH_QUANTUM, PRICE_QUANTUM, price_from_float
 from windtunnel.kernel.provenance import (
@@ -110,5 +111,8 @@ __all__ = [
     "SourceKind",
     "StrategyEntry",
     "canonical_run_config",
+    "check_param_keys",
+    "decimal_param",
+    "int_param",
     "price_from_float",
 ]

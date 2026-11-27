@@ -159,23 +159,6 @@ class TestIbkrFixed:
         params = IBKR_PARAMS | {"sec_fee_rate_on_sale_value": "0.000025"}
         assert lines(params, -200, "5.000020")[SEC] == Decimal("0.03")
 
-    @pytest.mark.parametrize(
-        ("params", "message"),
-        [
-            ({k: v for k, v in IBKR_PARAMS.items() if k != "per_share"}, "takes exactly"),
-            (IBKR_PARAMS | {"extra": "0"}, "takes exactly"),
-            (IBKR_PARAMS | {"per_share": 0.005}, "written as a str"),
-            (IBKR_PARAMS | {"per_share": "abc"}, "not a decimal number"),
-            (IBKR_PARAMS | {"per_share": "-0.005"}, ">= 0"),
-            (IBKR_PARAMS | {"per_share": "NaN"}, ">= 0"),
-            (IBKR_PARAMS | {"per_share": "Infinity"}, ">= 0"),
-        ],
-        ids=["missing", "extra", "float", "not-decimal", "negative", "nan", "infinite"],
-    )
-    def test_invalid_parameters_are_rejected(self, params: Any, message: str) -> None:
-        with pytest.raises(ValueError, match=message):
-            IbkrFixed(params)
-
 
 def flat_borrow(rate: str, day_count: str) -> FlatBorrow:
     return FlatBorrow({"borrow_rate_annual": rate, "day_count": day_count})
@@ -215,21 +198,6 @@ class TestFlatBorrow:
     def test_a_zero_rate_charges_nothing(self) -> None:
         assert flat_borrow("0", "ACT/360").borrow(Decimal("100000"), 3) == Decimal("0.00")
 
-    @pytest.mark.parametrize(
-        ("params", "message"),
-        [
-            ({"borrow_rate_annual": "0.003"}, "takes exactly"),
-            ({"borrow_rate_annual": 0.003, "day_count": "ACT/360"}, "written as a str"),
-            ({"borrow_rate_annual": "-0.003", "day_count": "ACT/360"}, ">= 0"),
-            ({"borrow_rate_annual": "NaN", "day_count": "ACT/360"}, ">= 0"),
-            ({"borrow_rate_annual": "0.003", "day_count": "30/360"}, "day_count"),
-        ],
-        ids=["missing", "float", "negative", "nan", "unknown-day-count"],
-    )
-    def test_invalid_parameters_are_rejected(self, params: Any, message: str) -> None:
-        with pytest.raises(ValueError, match=message):
-            FlatBorrow(params)
-
 
 class TestFixedBpsSlippage:
     @pytest.mark.parametrize(
@@ -255,21 +223,6 @@ class TestFixedBpsSlippage:
         price = FixedBpsSlippage({"bps": bps}).fill_price(quantity, Decimal(reference))
         assert price == Decimal(expected)
         assert price.as_tuple().exponent == -6
-
-    @pytest.mark.parametrize(
-        ("params", "message"),
-        [
-            ({}, "takes exactly"),
-            ({"bps": 2}, "written as a str"),
-            ({"bps": "-1"}, "0 <= bps"),
-            ({"bps": "10000"}, "0 <= bps"),
-            ({"bps": "NaN"}, "0 <= bps"),
-        ],
-        ids=["missing", "int", "negative", "whole-price", "nan"],
-    )
-    def test_invalid_parameters_are_rejected(self, params: Any, message: str) -> None:
-        with pytest.raises(ValueError, match=message):
-            FixedBpsSlippage(params)
 
 
 @pytest.mark.parametrize(

@@ -19,8 +19,10 @@ import dataclasses
 import hashlib
 import importlib
 from collections.abc import Mapping
-from typing import Final
+from typing import Final, get_protocol_members
 
+from windtunnel.cost_model import Borrow, Commission, Slippage
+from windtunnel.decision_pipeline import PortfolioConstruction, RiskManager
 from windtunnel.kernel import (
     ComponentConfig,
     ParamValue,
@@ -30,17 +32,25 @@ from windtunnel.kernel import (
     canonical_run_config,
 )
 from windtunnel.run.backend_registry import backend_class
+from windtunnel.strategy_interface import Strategy
 
 NORMALIZE: Final = "normalize_params"
 PUBLIC_PREFIX: Final = "windtunnel.components."
 
+
+def _members(interface: type) -> tuple[str, ...]:
+    # Derived from the interface's Protocol, so the check cannot drift from it (#104);
+    # sorted, so the missing members of a component are reported in a stable order.
+    return tuple(sorted(get_protocol_members(interface)))
+
+
 # The members each component kind's interface requires, checked on the class.
-STRATEGY_MEMBERS: Final = (NORMALIZE, "price_basis", "min_history", "refit", "decide")
-PORTFOLIO_CONSTRUCTION_MEMBERS: Final = (NORMALIZE, "size")
-RISK_MANAGER_MEMBERS: Final = (NORMALIZE, "review")
-COMMISSION_MEMBERS: Final = (NORMALIZE, "commission_lines")
-BORROW_MEMBERS: Final = (NORMALIZE, "borrow")
-SLIPPAGE_MEMBERS: Final = (NORMALIZE, "fill_price")
+STRATEGY_MEMBERS: Final = _members(Strategy)
+PORTFOLIO_CONSTRUCTION_MEMBERS: Final = _members(PortfolioConstruction)
+RISK_MANAGER_MEMBERS: Final = _members(RiskManager)
+COMMISSION_MEMBERS: Final = _members(Commission)
+BORROW_MEMBERS: Final = _members(Borrow)
+SLIPPAGE_MEMBERS: Final = _members(Slippage)
 
 
 def resolve_component(import_path: str, members: tuple[str, ...]) -> type:

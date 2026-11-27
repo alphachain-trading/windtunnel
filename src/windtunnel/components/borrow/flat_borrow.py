@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from fractions import Fraction
 from typing import Final
 
-from windtunnel.kernel import ParamValue
+from windtunnel.kernel import ParamValue, check_param_keys, decimal_param
 
 # Day-count base -> denominator of the year fraction (calendar days / denominator).
 DAY_COUNTS: Final[Mapping[str, int]] = {"ACT/360": 360, "ACT/365": 365}
@@ -15,17 +15,9 @@ DAY_COUNTS: Final[Mapping[str, int]] = {"ACT/360": 360, "ACT/365": 365}
 
 def _rate(params: Mapping[str, ParamValue]) -> Decimal:
     raw = params["borrow_rate_annual"]
-    if isinstance(raw, Decimal):
-        rate = raw
-    elif isinstance(raw, str):
-        try:
-            rate = Decimal(raw)
-        except InvalidOperation:
-            raise ValueError(f"borrow_rate_annual is not a decimal number: {raw!r}") from None
-    else:
-        raise ValueError(f"borrow_rate_annual must be a Decimal written as a str, got {raw!r}")
-    if not rate.is_finite() or rate < 0:
-        raise ValueError(f"borrow_rate_annual must be finite and >= 0, got {raw!r}")
+    rate = decimal_param(raw, "borrow_rate_annual")
+    if rate < 0:
+        raise ValueError(f"borrow_rate_annual must be >= 0, got {raw!r}")
     return rate
 
 
@@ -39,9 +31,7 @@ class FlatBorrow:
 
     @classmethod
     def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
-        expected = {"borrow_rate_annual", "day_count"}
-        if set(params) != expected:
-            raise ValueError(f"FlatBorrow takes exactly {sorted(expected)}, got {sorted(params)}")
+        check_param_keys(params, {"borrow_rate_annual", "day_count"})
         day_count = params["day_count"]
         if not isinstance(day_count, str) or day_count not in DAY_COUNTS:
             raise ValueError(f"day_count must be one of {sorted(DAY_COUNTS)}, got {day_count!r}")

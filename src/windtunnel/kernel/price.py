@@ -14,7 +14,8 @@ CASH_QUANTUM: Final = Decimal("0.01")
 def price_from_float(value: float) -> Decimal:
     """The exact Decimal of a float, quantized to scale 6 with ROUND_HALF_EVEN.
 
-    One of the two kernel functions ADR 0008 allows. A non-finite value is an error.
+    A pure kernel function under ADR 0008's criterion (construction of a price). A
+    non-finite value is an error.
     """
     if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
         raise ValueError(f"a price must be a finite number, got {value!r}")
