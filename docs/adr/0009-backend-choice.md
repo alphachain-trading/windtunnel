@@ -6,6 +6,9 @@ Proposed
 
 Date: 2026-11-15
 
+Amended: 2026-11-27 ([#169](https://github.com/alphachain-trading/windtunnel/issues/169)):
+the Python floor is `>=3.13` instead of `>=3.12`.
+
 ## Context
 
 The Engine is a windtunnel layer; its implementations are backends, each behind a
@@ -67,8 +70,9 @@ second backend is cost without benefit.
 candidates qualify and how each is tested are decided then. The existing checks of #15
 (the fill convention first) are starting material, not binding.
 
-**Python and pinning.** The project's Python floor stays `>=3.12`. There is no
-release-candidate pin, since no external backend is adopted.
+**Python and pinning.** The project's Python floor is `>=3.13`, following a three-year
+support window per Python release (SPEC 0). There is no release-candidate pin, since no
+external backend is adopted.
 
 **License.** NautilusTrader is LGPL-3.0; this matters only if windtunnel is ever
 distributed.
