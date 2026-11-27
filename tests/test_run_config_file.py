@@ -507,6 +507,11 @@ class TestNormalizationFailures:
             ),
             (
                 'gross_notional = "1000"',
+                'gross_notional = "NaN"',
+                "EqualSize.*gross_notional must be finite, got 'NaN'",
+            ),
+            (
+                'gross_notional = "1000"',
                 'gross_notional = "0"',
                 "EqualSize.*gross_notional must be positive, got '0'",
             ),
@@ -514,6 +519,11 @@ class TestNormalizationFailures:
                 'params = { gross_notional = "1000" }',
                 'params = { gross_notional = "1000", extra = "1" }',
                 r"EqualSize.*parameters must be exactly \['gross_notional'\]",
+            ),
+            (
+                'params = { gross_notional = "1000" }',
+                "params = {}",
+                r"EqualSize.*parameters must be exactly \['gross_notional'\], got \[\]",
             ),
             (
                 'per_share = "0", ',
@@ -557,6 +567,16 @@ class TestNormalizationFailures:
                 'borrow_rate_annual = "0"',
                 'borrow_rate_annual = "NaN"',
                 "FlatBorrow.*borrow_rate_annual must be finite",
+            ),
+            (
+                'borrow_rate_annual = "0"',
+                'borrow_rate_annual = "Infinity"',
+                "FlatBorrow.*borrow_rate_annual must be finite, got 'Infinity'",
+            ),
+            (
+                'day_count = "ACT/360" }',
+                'day_count = "ACT/360", extra = "0" }',
+                r"FlatBorrow.*parameters must be exactly .*, got .*'extra'",
             ),
             ('day_count = "ACT/360"', 'day_count = "30/360"', "day_count must be one of"),
             (
