@@ -5,7 +5,7 @@ parameter sweeps and optimisation.
 
 ## Setup
 - Install uv once; create the environment: `uv sync --python 3.14` (first time; afterwards `uv sync`) — dev tools and the package, editable; exact versions in `uv.lock`
-- Activate the venv: `source .venv/bin/activate` (Python 3.14, project minimum 3.12)
+- Activate the venv: `source .venv/bin/activate` (Python 3.14, project minimum 3.13)
 - Update dependencies: `uv lock --upgrade` in its own PR; set the ruff `rev` in `.pre-commit-config.yaml` to the locked ruff version in the same PR
 - Once: `pre-commit install` — **pre-commit with ruff is active** (ruff-check `--fix`, ruff-format)
 

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "windtunnel"
 version = "0.1.0"
 description = "Framework for repeatable testing and comparison of trading strategies, including parameter sweeps and optimisation."
-requires-python = ">=3.12"
+requires-python = ">=3.13"
 dependencies = ["numpy>=2.4", "platformdirs>=4", "pyarrow>=26.0"]
 
 [project.optional-dependencies]
@@ -30,7 +30,7 @@ where = ["src"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py313"
 extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
@@ -44,7 +44,7 @@ markers = [
 ]
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.13"
 strict = true
 
 [tool.importlinter]
