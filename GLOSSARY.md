@@ -374,6 +374,37 @@ internal crosses, orders, fills and expiries, enough to reconstruct an intent's 
 (e.g. a spread position).
 _Avoid_: trade history, journal
 
+## Strategies
+
+Terms used inside strategies. Entries of the same name under Legacy terms describe
+statarb_sim and are not binding.
+
+**Pair**:
+A spread with exactly two legs: the first with weight 1, the second with −β, where β is
+the hedge ratio.
+_Avoid_: couple, pair candidate
+
+**Spread**:
+A weighted sum Σ wᵢ·xᵢ of one value xᵢ per instrument, with weights from the strategy's
+fitted state. The strategy defines which value, e.g. the log close or a cumulative
+residual return. A long spread holds its instruments with the signs of the weights, a
+short spread with the opposite signs. It exists only inside a strategy; the framework
+sees an intent with its legs.
+_Avoid_: spread instrument, synthetic instrument
+
+**Hedge ratio**:
+The ratio β of the notional held in a hedging instrument to the notional of a reference
+instrument, so that the hedging leg's weight is −β against a reference weight of 1. Part
+of the fitted state, estimated at a refit; the estimator is the strategy's choice.
+_Avoid_: beta (unqualified), hedge weight
+
+**Z-score**:
+How far a spread's current value lies from its mean, in standard deviations: (value −
+mean) / standard deviation, with mean and standard deviation from the fitted state, e.g.
+estimated over the lookback at a refit. A z-score crossing an entry or exit threshold is
+a signal.
+_Avoid_: normalized spread, score
+
 ## Runs
 
 Terms of what a run is made of, how it is identified and what reproduces it.
