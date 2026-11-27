@@ -21,14 +21,14 @@ one aspect and is tested through Run ([ADR 0007](/docs/adr/0007-validation-appro
 | Issue | Widens |
 |---|---|
 | [#104 Shared validation of component parameters](https://github.com/alphachain-trading/windtunnel/issues/104) | shared parameter parsing; interface member lists against the Protocols |
-| [#161 Pairs trading refit and z-score entry and exit](https://github.com/alphachain-trading/windtunnel/issues/161) | the strategy: refit, z-score, entry and exit, hand-verifiable cases |
-| [#162 Pairs trading unwind on a one-sided fill](https://github.com/alphachain-trading/windtunnel/issues/162) | leg risk: the unwind policy |
+| [#161 Stage 2: pairs trading refit and z-score entry and exit](https://github.com/alphachain-trading/windtunnel/issues/161) | the strategy: refit, z-score, entry and exit, hand-verifiable cases |
+| [#162 Stage 2: pairs trading unwind on a one-sided fill](https://github.com/alphachain-trading/windtunnel/issues/162) | leg risk: the unwind policy |
 | [#96 Initial refit at the first session of the period](https://github.com/alphachain-trading/windtunnel/issues/96) | the Engine's refit call |
-| [#163 Known answer, hedge-ratio recovery](https://github.com/alphachain-trading/windtunnel/issues/163) | validation: known answer |
-| [#164 Perturb the future of a refit](https://github.com/alphachain-trading/windtunnel/issues/164) | validation: refit state against later data |
+| [#163 Stage 2: known answer, hedge-ratio recovery on a synthetic pair](https://github.com/alphachain-trading/windtunnel/issues/163) | validation: known answer |
+| [#164 Stage 2: perturb the future of a refit](https://github.com/alphachain-trading/windtunnel/issues/164) | validation: refit state against later data |
 | [#165 Run fails on data-quality findings](https://github.com/alphachain-trading/windtunnel/issues/165) | Run's checks before the first step |
-| [#166 Golden run stage2](https://github.com/alphachain-trading/windtunnel/issues/166) | a second golden run; golden scripts per name |
-| [#167 Pairs trading demo on a yfinance snapshot](https://github.com/alphachain-trading/windtunnel/issues/167) | a run on real data, as a demo |
+| [#166 Stage 2: golden run stage2](https://github.com/alphachain-trading/windtunnel/issues/166) | a second golden run; golden scripts per name |
+| [#167 Stage 2: pairs trading demo on a yfinance snapshot](https://github.com/alphachain-trading/windtunnel/issues/167) | a run on real data, as a demo |
 
 ## Order
 
@@ -49,7 +49,7 @@ authoritative. Rationale not visible there:
 D1–D7 in the [scope decisions](https://github.com/alphachain-trading/windtunnel/issues/18#issuecomment-7215809874)
 and D8–D14 in the
 [plan decisions](https://github.com/alphachain-trading/windtunnel/issues/18#issuecomment-7216287987)
-on #18: scope (D1), the StatArb trigger on #75 (D2), validation (D3), due triggers (D4),
+on #18: scope (D1), the StatArb trigger on [#75](https://github.com/alphachain-trading/windtunnel/issues/75) (D2), validation (D3), due triggers (D4),
 the map rule for Stage 2 (D5), glossary (D6), order against #19 (D7), the open position's
 fitted state (D8), unwind policy (D9), missing data (D10), direction (D11), standard
 deviation (D12), initial refit (D13) and the data-quality slice (D14).
@@ -60,7 +60,7 @@ D3 on #18, mapped to the issue that delivers each test:
 
 | Evidence | Issue |
 |---|---|
-| (a) Known answer: the refit recovers β on a synthetic pair with an OU spread; generator parameters and tolerance derivation in the issue | #163 |
+| (a) Known answer: the refit recovers β on a synthetic pair with an Ornstein-Uhlenbeck (OU) spread; generator parameters and tolerance derivation in the issue | #163 |
 | (b) Hand-verifiable cases: entry and exit sessions, leg weights | #161 (unwind cases: #162) |
 | (c) Perturb the future: data after a refit session leaves its fitted state unchanged; complements the causality contract test | #164 |
 | (d) Golden run `stage2` on a committed synthetic snapshot | #166 |
@@ -71,8 +71,9 @@ yfinance snapshot is a demo (#167), not a test.
 
 ## Out of scope
 
-Pair selection, residual model, proxies (sector, market, risk-free), cointegration or ADF
-gates, re-hedging an open position, stop-loss: StatArb is Stage 3
+Out of scope in Stage 2: pair selection, residual model, proxies (sector, market,
+risk-free), cointegration or ADF gates (D1), re-hedging an open position (D8), stop-loss
+(D11). StatArb (groups, residuals, proxies, selection) is Stage 3
 ([#19](https://github.com/alphachain-trading/windtunnel/issues/19)). Profiling
 ([#125](https://github.com/alphachain-trading/windtunnel/issues/125)) follows Stage 2 in
 the Experiments epic. The shared fill/count helper waits for a second strategy that needs
