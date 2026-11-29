@@ -21,8 +21,8 @@ def refit_sessions(schedule: RefitSchedule, calendar: Sequence[Session]) -> froz
     """The sessions of `calendar` the refit schedule picks.
 
     `calendar` is the snapshot's whole calendar, strictly ascending, not the calendar
-    limited by the run's period: a refit session is a property of the session; the
-    period only selects the refit sessions on which the refit is called (#56).
+    limited by the run's period: a refit session is a property of the session (#56).
+    The sessions on which the Engine calls the refit are `refit_calls`.
 
     - `never`: no session.
     - `every_session`: every session.
@@ -49,3 +49,19 @@ def refit_sessions(schedule: RefitSchedule, calendar: Sequence[Session]) -> froz
     return frozenset(
         session for session, following in pairwise(sessions) if period(session) != period(following)
     )
+
+
+def refit_calls(
+    schedule: RefitSchedule, calendar: Sequence[Session], period_start: Session
+) -> frozenset[Session]:
+    """The sessions on which the Engine calls the refit, of those of the run's period it
+    steps through (ADR 0001, Refit schedule; D1 on #96).
+
+    The refit sessions of `calendar` and, unless the schedule is `never`, the refit at the
+    first session of the period, `period_start`. A set, so a `period_start` that is also a
+    refit session gets one refit.
+    """
+    picked = refit_sessions(schedule, calendar)
+    if schedule is RefitSchedule.NEVER:
+        return picked
+    return picked | {period_start}

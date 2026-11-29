@@ -52,9 +52,11 @@ class Strategy(Protocol):
         ...
 
     def refit(self, ctx: RefitContext) -> None:
-        """Recompute fitted state, or keep it, on a session the refit schedule picks.
+        """Recompute fitted state, or keep it, on a session the refit schedule picks and
+        at the first session of the period.
 
-        Called before that session's `decide`, never under the schedule `never`. Required
+        Called at most once per session, before that session's `decide`, never under the
+        schedule `never` (ADR 0001, Refit schedule). Required
         of every strategy; one without fitted state implements it empty and states
         `refit_schedule = "never"` (decision A on #56).
         """

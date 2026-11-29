@@ -10,7 +10,8 @@ from windtunnel.strategy_interface.data_view import DataView
 
 @dataclass(frozen=True, slots=True)
 class RefitContext:
-    """What `refit` receives on a session the refit schedule picks.
+    """What `refit` receives on a session the refit schedule picks or at the first
+    session of the period.
 
     The same data view as that session's `decide`; no intent book and no feedback
     (ADR 0001, Refit schedule).

@@ -2,7 +2,9 @@
 
 The snapshot's calendar runs from Monday 2026-03-02 to Tuesday 2026-03-24, weekdays;
 the run's period is Monday 2026-03-09 to Friday 2026-03-13, with history from 03-02.
-`RefitCheckingStrategy` checks the refit sessions it expects. All values are invented.
+Unless the refit schedule is `never`, the Engine also calls the refit at the first session
+of the period (D1 on #96). `RefitCheckingStrategy` checks the refit sessions it expects.
+All values are invented.
 """
 
 from __future__ import annotations
@@ -63,13 +65,14 @@ def make_config(
     schedule: RefitSchedule,
     component: str = REFIT_CHECKING,
     params: dict[str, Any] | None = None,
+    period_start: Session = PERIOD_START,
 ) -> RunConfig:
     return RunConfig(
         config_schema_version=1,
         snapshot_id=snapshot_id,
         instruments=(AAA,),
         history_start=HISTORY_START,
-        period_start=PERIOD_START,
+        period_start=period_start,
         period_end=PERIOD_END,
         fill_convention=FillConvention(1, PriceField.OPEN),
         backend="native",
@@ -117,25 +120,49 @@ def no_run_result(data_root: Path) -> bool:
 
 
 @pytest.mark.parametrize(
-    ("schedule", "expected"),
+    ("schedule", "period_start", "expected"),
     [
-        # The refit sessions of the snapshot's calendar are 03-06, 03-13 and 03-20. 03-06
-        # lies before period_start and 03-20 after period_end, so neither is called;
+        # The weekly refit sessions of the snapshot's calendar are 03-06, 03-13 and 03-20.
+        # 03-06 lies before period_start and 03-20 after period_end, so neither is called;
         # period_end 03-13 is, and it is a refit session only because the snapshot's
-        # calendar continues with 03-16 (decision 1 on #56).
-        pytest.param(RefitSchedule.LAST_SESSION_OF_ISO_WEEK, (d(13),), id="period-filter"),
+        # calendar continues with 03-16 (decision 1 on #56). period_start 03-09 is the
+        # refit at the first session of the period.
         pytest.param(
-            RefitSchedule.EVERY_SESSION, (d(9), d(10), d(11), d(12), d(13)), id="every-session"
+            RefitSchedule.LAST_SESSION_OF_ISO_WEEK, d(9), (d(9), d(13)), id="period-filter"
         ),
-        pytest.param(RefitSchedule.NEVER, (), id="never"),
+        # The calendar ends inside March, so it has no monthly refit session; only the
+        # refit at the first session of the period is called.
+        pytest.param(RefitSchedule.LAST_SESSION_OF_MONTH, d(9), (d(9),), id="month"),
+        # period_start 03-06 is itself a weekly refit session: one refit there.
+        pytest.param(
+            RefitSchedule.LAST_SESSION_OF_ISO_WEEK,
+            d(6),
+            (d(6), d(13)),
+            id="first-session-is-a-refit-session",
+        ),
+        pytest.param(
+            RefitSchedule.EVERY_SESSION,
+            d(9),
+            (d(9), d(10), d(11), d(12), d(13)),
+            id="every-session",
+        ),
+        pytest.param(RefitSchedule.NEVER, d(9), (), id="never"),
     ],
 )
 def test_refit_is_called_on_exactly_the_refit_sessions_of_the_period(
-    data_root: Path, snapshot_id: str, schedule: RefitSchedule, expected: tuple[Session, ...]
+    data_root: Path,
+    snapshot_id: str,
+    schedule: RefitSchedule,
+    period_start: Session,
+    expected: tuple[Session, ...],
 ) -> None:
-    # The Scripted strategy fails the run on an unexpected or a missed refit, on a refit
-    # after its session's decide and on a data view not ending at the refit session.
-    run(make_config(snapshot_id, schedule, params=scripted(expected)), data_root=data_root)
+    # The Scripted strategy fails the run on an unexpected, a missed or a second refit on
+    # a session, on a refit after its session's decide and on a data view not ending at
+    # the refit session.
+    config = make_config(
+        snapshot_id, schedule, params=scripted(expected), period_start=period_start
+    )
+    run(config, data_root=data_root)
 
 
 @dataclass(frozen=True)
@@ -176,7 +203,8 @@ def test_a_refit_with_the_previous_sessions_data_view_fails(
     data_root: Path, snapshot_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Stands in for a session loop that refits with the wrong data view: the view is cut
-    # one session early, as the previous session's view would be.
+    # one session early, as the previous session's view would be. The first refit is the
+    # one at the first session of the period, 03-09, whose previous session is 03-06.
     original = DecisionPipeline.refit
 
     def refit_with_previous_view(self: DecisionPipeline, session: Session, view: DataView) -> None:
@@ -184,9 +212,10 @@ def test_a_refit_with_the_previous_sessions_data_view_fails(
 
     monkeypatch.setattr(DecisionPipeline, "refit", refit_with_previous_view)
     config = make_config(
-        snapshot_id, RefitSchedule.LAST_SESSION_OF_ISO_WEEK, params=scripted((d(13),))
+        snapshot_id, RefitSchedule.LAST_SESSION_OF_ISO_WEEK, params=scripted((d(9), d(13)))
     )
-    with pytest.raises(ScriptedExpectationError, match="data view ending at 2026-03-12"):
+    message = "refit on 2026-03-09 got a data view ending at 2026-03-06, expected 2026-03-09"
+    with pytest.raises(ScriptedExpectationError, match=message):
         run(config, data_root=data_root)
     assert no_run_result(data_root)
 
