@@ -37,6 +37,7 @@ MAX_CELLS: Final = 10
 # The key of each artifact kind's table. The kinds must equal those of the reference and
 # of the actual run result (D14 on #67).
 ARTIFACT_KEYS: Final[Mapping[str, tuple[str, ...]]] = {
+    "equity_curve": ("session",),
     "per_intent_pnl": ("strategy_id", "intent_id", "instrument"),
     "performance_metrics": (),
 }
@@ -310,13 +311,9 @@ def artifact_versions(run_dir: Path) -> dict[str, int]:
 
 
 def compare_artifacts(
-    reference: Path,
-    actual: Path,
-    mode: ComparisonMode,
-    result: Differences,
-    kinds: Sequence[str] = tuple(ARTIFACT_KEYS),
+    reference: Path, actual: Path, mode: ComparisonMode, result: Differences
 ) -> None:
-    """Compare the artifact kinds, and the versions and rows of `kinds`."""
+    """Compare the artifact kinds, and the versions and rows of every declared kind."""
     reference_versions, actual_versions = artifact_versions(reference), artifact_versions(actual)
     if not set(ARTIFACT_KEYS) == set(reference_versions) == set(actual_versions):
         result.add_structure(
@@ -324,6 +321,18 @@ def compare_artifacts(
             f"declared {sorted(ARTIFACT_KEYS)}, reference "
             f"{sorted(reference_versions)}, actual {sorted(actual_versions)}",
         )
+    compare_artifact_rows(reference, actual, mode, result, tuple(ARTIFACT_KEYS))
+
+
+def compare_artifact_rows(
+    reference: Path,
+    actual: Path,
+    mode: ComparisonMode,
+    result: Differences,
+    kinds: Sequence[str],
+) -> None:
+    """Compare the versions and rows of `kinds`; a kind missing on either side is skipped."""
+    reference_versions, actual_versions = artifact_versions(reference), artifact_versions(actual)
     for kind in kinds:
         if kind not in reference_versions or kind not in actual_versions:
             continue

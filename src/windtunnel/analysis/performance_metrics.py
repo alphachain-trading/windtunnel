@@ -1,6 +1,7 @@
 """Artifact kind `performance_metrics`, version 1 (ADR 0006, Artifacts, Stage 1 metric).
 
-One row: `total_net_pnl` at decimal128(38, 6), exact and not rounded (D9 on #65).
+One row: `total_net_pnl` at decimal128(38, 6), exact and not rounded (D9 on #65): the
+equity of the last session, as in `equity_curve`, minus the initial capital.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Final, cast
 
 from windtunnel.analysis.artifacts import read_current
+from windtunnel.analysis.equity_curve import equity_curve, initial_capital
 from windtunnel.analysis.errors import AnalysisError
 from windtunnel.persistence import ArtifactColumnType, StoredRunResult
 
@@ -29,24 +31,10 @@ class PerformanceMetrics:
 
 def performance_metrics(stored: StoredRunResult, run_dir: Path) -> PerformanceMetrics:
     """Compute the metrics from the stored run result read from `run_dir`."""
-    ledger_cash = stored.tables.ledger_cash
-    if not ledger_cash:
+    if not stored.tables.ledger_cash:
         raise AnalysisError(f"{run_dir}: ledger_cash is empty")
-    last = max(row.session for row in ledger_cash)
-    cash = next(row.cash for row in ledger_cash if row.session == last)
-    market_value = sum(
-        (
-            row.quantity * row.mark_price
-            for row in stored.tables.ledger_positions
-            if row.session == last
-        ),
-        start=Decimal(0),
-    )
-    capital = stored.run_config["initial_capital"]
-    amount = capital.get("amount") if isinstance(capital, dict) else None
-    if not isinstance(amount, str):
-        raise AnalysisError(f"{run_dir}: run_config.json has no initial capital amount")
-    return PerformanceMetrics(total_net_pnl=cash + market_value - Decimal(amount))
+    last = equity_curve(stored, run_dir)[-1]
+    return PerformanceMetrics(total_net_pnl=last.equity - initial_capital(stored, run_dir))
 
 
 def to_artifact_rows(metrics: PerformanceMetrics) -> tuple[dict[str, object], ...]:

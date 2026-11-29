@@ -6,7 +6,7 @@ of ADR 0007:
 
 1  a bump of the result, config or snapshot schema version
 2  an intended behaviour change in a result-affecting component or step
-3  an artifact kind's version bump
+3  a new artifact kind or an artifact kind's version bump
 4  a change of the reference platform's environment
 5  a component referenced by the golden run config is moved or renamed
 
@@ -92,13 +92,22 @@ def check_expectation(
                 f"reason {reason} needs an unchanged fingerprint: {fingerprints[1]}, "
                 f"reference {fingerprints[0]}"
             )
-        old_kinds, new_kinds = gr.artifact_versions(old), gr.artifact_versions(new)
-        if reason == 3 and old_kinds == new_kinds:
-            raise RefusedError(f"reason 3 needs an artifact version bump, all equal: {new_kinds}")
-        # Reason 3 allows changed rows only in the kinds whose version changed.
-        kinds = [k for k in gr.ARTIFACT_KEYS if reason == 5 or old_kinds.get(k) == new_kinds[k]]
         found = gr.Differences()
-        gr.compare_artifacts(old, new, gr.ComparisonMode.BIT_EXACT, found, kinds)
+        if reason == 5:
+            kinds = list(gr.ARTIFACT_KEYS)
+            gr.compare_artifacts(old, new, gr.ComparisonMode.BIT_EXACT, found)
+        else:
+            old_kinds, new_kinds = gr.artifact_versions(old), gr.artifact_versions(new)
+            removed = sorted(set(old_kinds) - set(new_kinds))
+            if removed:
+                raise RefusedError(f"reason 3 refuses a removed artifact kind: {removed}")
+            if old_kinds == new_kinds:
+                raise RefusedError(
+                    f"reason 3 needs a new artifact kind or a version bump, all equal: {new_kinds}"
+                )
+            # Reason 3 allows changed rows only in the kinds that are new or bumped.
+            kinds = [k for k in gr.ARTIFACT_KEYS if old_kinds.get(k) == new_kinds[k]]
+            gr.compare_artifact_rows(old, new, gr.ComparisonMode.BIT_EXACT, found, kinds)
         if found.found:
             raise RefusedError(
                 f"reason {reason} needs unchanged artifacts {kinds}:\n"
