@@ -70,6 +70,10 @@ API.
 Amended: 2026-11-24 ([#67](https://github.com/alphachain-trading/windtunnel/issues/67)):
 the golden-run policy is no longer open; it is decided in ADR 0007.
 
+Amended: 2026-11-29 ([#161](https://github.com/alphachain-trading/windtunnel/issues/161)):
+the check of the strategy's required instruments against the universe runs after the run
+ID, with component construction.
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -334,8 +338,9 @@ parameters, the backend and whether the backend supports the fill convention. Su
 config is invalid: it has no run config ID and yields no run ID, no run log and no run
 result. Checks that need the state of the data root (the snapshot in the store, the
 history start, the minimum history, an existing run result under `on_existing_run`
-`"fail"`) and component construction
-run after the run ID; their failures are written to the run log. Resolving the data root
+`"fail"`) and component construction, with the check of the strategy's required
+instruments against the universe, run after the run ID; their failures are written to the
+run log. Resolving the data root
 and recording provenance also precede the run ID; they are not checks of the run config.
 Recording provenance fails when a local module's file cannot be read or a component's
 module has no file. After the run and before the run result is written, Run fails if

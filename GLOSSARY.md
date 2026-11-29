@@ -41,6 +41,11 @@ strategy receives it with every decision and selects from it; the framework has 
 universe-selection model. Industry term: (investment) universe.
 _Avoid_: watchlist, instrument list
 
+**Required instruments**:
+The instruments a strategy needs in the universe, computed from its parameters, e.g. the
+two legs of a pair. Run fails before the first step if one is not in the universe.
+_Avoid_: strategy universe, dependencies
+
 **Fill**:
 One execution of an order for one instrument, with quantity, price and time. The
 atomic event that changes a Position.
@@ -134,9 +139,9 @@ The snapshot data cut off at decision time that the strategy receives. Strategie
 never hold the snapshot itself.
 
 **Minimum history**:
-The number of sessions of data a strategy needs before its first decision, computed
-from its parameters. Run fails before the first step if history start leaves fewer
-sessions before the period start. See also Lookback.
+The number of sessions a strategy's data view must hold at its first decision, from
+history start to the period start, both included; computed from its parameters. Run
+fails before the first step if history start leaves fewer. See also Lookback.
 _Avoid_: warm-up
 
 **Lookback**:

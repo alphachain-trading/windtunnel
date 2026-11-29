@@ -28,6 +28,10 @@ replayed in decision order.
 Amended: 2026-11-23 ([#58](https://github.com/alphachain-trading/windtunnel/issues/58)):
 instrument attributes are static as of `fetched_at` and contain look-ahead.
 
+Amended: 2026-11-29 ([#161](https://github.com/alphachain-trading/windtunnel/issues/161)):
+`min_history` counts the sessions up to and including the period start; the strategy
+declares its required instruments.
+
 ## Context
 
 [#9](https://github.com/alphachain-trading/windtunnel/issues/9) asks what a strategy
@@ -78,6 +82,7 @@ and no event handlers:
 class Strategy(Protocol):
     price_basis: PriceBasis  # declared; Run fails on a mismatch (ADR 0002)
     min_history: int         # sessions, computed from the parameters
+    required_instruments: frozenset[Instrument]  # computed from the parameters
 
     def refit(self, ctx: RefitContext) -> None: ...
     def decide(self, ctx: DecisionContext) -> list[Intent]: ...
@@ -105,13 +110,16 @@ serializable is deferred
 checkpoint/resume of a run, or a backend that persists strategy state).
 
 **Minimum history.** The instance reports `min_history`, a number of calendar sessions,
-computed from its parameters. Before the first step Run fails if
-`[history_start, period_start)` holds fewer sessions. Gaps inside that range are the
-strategy's to handle.
+computed from its parameters: the sessions its data view must hold at the first
+decision. Before the first step Run fails if `[history_start, period_start]`, both
+included, holds fewer sessions. Gaps inside that range are the strategy's to handle.
 
 **Universe and session.** The universe is the run config's `instruments`, fixed for the
 run, and comes through the context with the session. Selecting instruments or pairs
 from the universe is the strategy's job; the framework has no universe-selection model.
+The instance reports `required_instruments`, the instruments it needs in the universe,
+computed from its parameters, e.g. the two legs of a pair; it is empty if it needs none.
+Before the first step Run fails, naming those that are not in the universe.
 
 **Failures.** Any exception from a strategy makes the run fail. So does an invalid
 intent, which is a strategy bug and not a feedback rejection: an object that is none of
