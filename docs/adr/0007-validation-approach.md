@@ -28,6 +28,9 @@ Amended: 2026-11-29 ([#163](https://github.com/alphachain-trading/windtunnel/iss
 a known answer for a statistical estimate may run on seeded random paths, with a
 tolerance derived by a Monte Carlo over seeds.
 
+Amended: 2026-11-29 ([#176](https://github.com/alphachain-trading/windtunnel/issues/176)):
+update reason 3 also covers a new artifact kind.
+
 ## Context
 
 windtunnel has no oracle: nothing has to match statarb_sim, and no external engine is
@@ -252,8 +255,8 @@ each other.
 1. a bump of `result_schema_version`, `config_schema_version` or
    `snapshot_schema_version`;
 2. an intended behaviour change in a result-affecting component or step;
-3. an artifact kind's version bump: only the artifacts change, the fingerprint must be
-   unchanged;
+3. a new artifact kind or an artifact kind's version bump: only the artifacts change, the
+   fingerprint must be unchanged;
 4. a change of the reference platform's environment (any provenance field the comparison
    matches, e.g. Python, distributions, libc or the machine) whose run passes the tolerance
    comparison against the old reference, so that the bit-exact mode stays the normal mode;
@@ -266,8 +269,9 @@ started by a human. The script refuses a dirty tree and a run that is not reprod
 takes the reason, enforces the reason's expectation and prints the comparison report
 against the old reference. The expectations are: for 1, at least one of the three schema
 versions differs from the old reference; for 3, the fingerprint is unchanged, at least one
-artifact kind's version differs and the kinds whose version did not change have equal
-rows; for 4, at least one matched provenance field differs and the tolerance comparison
+artifact kind is new or its version differs, no kind is removed, and the kinds whose
+version did not change have equal rows;
+for 4, at least one matched provenance field differs and the tolerance comparison
 passes; for 5, the fingerprint and the artifacts are unchanged; 2 has none. When
 `snapshot_schema_version` differs, the script rebuilds the snapshot from its snapshot
 request and writes the new snapshot ID into `run_config.toml`. The PR states the reason
