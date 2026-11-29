@@ -78,6 +78,10 @@ Amended: 2026-11-29 ([#96](https://github.com/alphachain-trading/windtunnel/issu
 [ADR 0001](0001-causality-contract.md)): the period no longer only selects the refit
 sessions; ADR 0001 adds the refit at `period_start`.
 
+Amended: 2026-11-29 ([#165](https://github.com/alphachain-trading/windtunnel/issues/165),
+[ADR 0002](0002-snapshot.md)): Run also fails before the first step on data-quality findings
+that ADR 0002 makes fatal, from `history_start` to `period_end`.
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -177,8 +181,9 @@ included. The strategy decides on every session of the period; the data view sta
 from the decision on `period_end`) expires with the reason "after end of period". There
 is no forced liquidation: the final mark-to-market at close `period_end` values the open
 positions. Run fails before the first step if `[history_start, period_end]` is not
-inside the snapshot's sessions or an instrument is not in the snapshot. Missing bars
-inside the period are gaps, not errors (ADR 0002).
+inside the snapshot's sessions, an instrument is not in the snapshot, or an instrument
+has a data-quality finding in `[history_start, period_end]` that ADR 0002 makes fatal.
+Missing bars inside the period are gaps, not errors (ADR 0002).
 
 **Seeds.** A component that uses randomness has `seed` as an ordinary required
 parameter, validated by the component and part of the ID; it builds its own generator
