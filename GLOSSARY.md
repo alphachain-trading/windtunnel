@@ -544,7 +544,7 @@ What a run itself produces and what cannot be recomputed, stored in one director
 run ID: the deterministic part (identity: run config, run config ID, run ID, snapshot ID,
 provenance; and the result tables) and the run metadata. Never overwritten and never
 partial: a failed run leaves none. Everything recomputable from a run result and its
-snapshot is an artifact, not part of it.
+snapshot is derived data (artifacts and reports), not part of it.
 _Avoid_: output, results (plural, unqualified), report
 
 **Run metadata**:
@@ -589,12 +589,13 @@ identity. Used for repeat-run checks and golden runs.
 _Avoid_: checksum, result hash
 
 **Artifact**:
-Derived data: anything recomputable from a run result and its snapshot, such as per-intent
-PnL, performance metrics, reports and plots. Produced by Analysis, stored apart from the
-run result under `artifacts/<kind>/v<n>/`, versioned per kind by an integer and never
-part of the fingerprint. Stale when its version is not the kind's current one
-or when it was derived from a different fingerprint. Not the primary output of a run, as
-in some experiment trackers.
+Derived data stored as one table: anything recomputable from a run result and its
+snapshot, such as per-intent PnL, performance metrics and the equity curve. Produced by
+Analysis, stored apart from the run result under `artifacts/<kind>/v<n>/`, versioned per
+kind by an integer and never part of the fingerprint. Stale when its version is not the
+kind's current one or when it was derived from a different fingerprint. Not the primary
+output of a run, as in some experiment trackers. Reports are derived data but not
+artifacts.
 _Avoid_: output, result
 
 **Performance metrics**:
@@ -602,6 +603,18 @@ The risk and return statistics of one run (e.g. total net PnL, maximum drawdown,
 ratio), computed by Analysis from the stored run result as an artifact. The list is not
 fixed.
 _Avoid_: KPIs, statistics
+
+**Equity curve**:
+The per-session series of a run's equity, cash plus the market value of its positions at
+the session's marks, with the daily return against the previous session's equity. An
+artifact computed by Analysis from the ledger.
+_Avoid_: NAV, portfolio value, balance
+
+**Report**:
+A derived view of one stored run result for people to read, e.g. an HTML file with plots
+and a metrics table. Recomputable and not an artifact: never part of the fingerprint, and
+its bytes are not compared between runs. Not the data-quality report of a snapshot.
+_Avoid_: tear sheet, tearsheet, artifact
 
 ## Validation
 
