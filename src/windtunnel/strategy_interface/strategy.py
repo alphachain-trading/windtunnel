@@ -37,7 +37,11 @@ class Strategy(Protocol):
 
     @property
     def min_history(self) -> int:
-        """Minimum history in sessions, computed from the parameters; checked by Run."""
+        """Minimum history in sessions, computed from the parameters; checked by Run.
+
+        The sessions the data view must hold at the first decision: those of
+        `[history_start, period_start]`, both included (ADR 0005, Minimum history).
+        """
         ...
 
     def refit(self, ctx: RefitContext) -> None:

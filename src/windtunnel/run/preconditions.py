@@ -42,9 +42,10 @@ def check_preconditions(config: RunConfig, snapshot: Snapshot, strategy: Strateg
 
     # Calendar sessions, not bars: a gap in an instrument's bars is the strategy's to handle
     # (ADR 0005, Minimum history; D9 on #54).
-    history = sum(1 for s in sessions if config.history_start <= s < config.period_start)
+    # Both ends included: the data view at the first decision holds the period start.
+    history = sum(1 for s in sessions if config.history_start <= s <= config.period_start)
     if history < strategy.min_history:
         raise RunError(
-            f"[history_start, period_start) = [{config.history_start}, {config.period_start}) "
+            f"[history_start, period_start] = [{config.history_start}, {config.period_start}] "
             f"holds {history} sessions, the strategy needs min_history {strategy.min_history}"
         )

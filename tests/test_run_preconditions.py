@@ -26,7 +26,7 @@ from tests.test_walking_skeleton import (
     AAA,
     BBB,
     LONG_AND_SHORT,
-    S2,
+    S1,
     SESSIONS,
     make_config,
     visible_entries,
@@ -259,7 +259,7 @@ def test_a_price_basis_that_differs_from_the_strategys_fails(
 
 
 def min_history_config(snapshot_id: str, min_history: int) -> RunConfig:
-    config = make_config(snapshot_id, (), period_start=S2)
+    config = make_config(snapshot_id, (), period_start=S1)
     (entry,) = config.strategies
     params = {**entry.params, "min_history": min_history}
     return replace(config, strategies=(replace(entry, params=params),))
@@ -267,7 +267,7 @@ def min_history_config(snapshot_id: str, min_history: int) -> RunConfig:
 
 @pytest.fixture
 def snapshot_id_with_a_gap(data_root: Path) -> str:
-    # AAA has no bar on S0, a session of the history window [S0, S2).
+    # AAA has no bar on S0, a session of the history window [S0, S1].
     bars = constant("AAA", SESSIONS[1:], 10.0) + constant("BBB", SESSIONS, 20.0)
     return build_snapshot(data_root / "snapshots", SESSIONS, bars)
 
@@ -275,7 +275,7 @@ def snapshot_id_with_a_gap(data_root: Path) -> str:
 def test_a_history_window_with_fewer_sessions_than_min_history_fails(
     data_root: Path, snapshot_id_with_a_gap: str
 ) -> None:
-    # [S0, S2) holds two sessions.
+    # [S0, S1] holds two sessions.
     assert_fails_without_run_result(
         min_history_config(snapshot_id_with_a_gap, 3),
         data_root,
@@ -287,6 +287,7 @@ def test_a_history_window_with_fewer_sessions_than_min_history_fails(
 def test_min_history_counts_calendar_sessions_not_bars(
     data_root: Path, snapshot_id_with_a_gap: str
 ) -> None:
-    # Exactly min_history sessions in [S0, S2), though AAA has a bar on only one of them.
+    # Exactly min_history sessions in [S0, S1], though AAA has a bar on only one of them;
+    # an exclusive count of [S0, S1) would refuse it.
     run(min_history_config(snapshot_id_with_a_gap, 2), data_root=data_root)
     assert len(visible_entries(data_root / "runs")) == 1
