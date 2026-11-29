@@ -191,6 +191,34 @@ def test_a_refit_with_the_previous_sessions_data_view_fails(
     assert no_run_result(data_root)
 
 
+def test_a_second_refit_on_the_same_session_fails(
+    data_root: Path, snapshot_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Positive control of the check behind "refit runs once": stands in for a session
+    # loop that calls the refit twice on a session. Under every_session, so the message
+    # does not depend on the refit at the first session of the period.
+    original = DecisionPipeline.refit
+
+    def refit_twice(self: DecisionPipeline, session: Session, view: DataView) -> None:
+        original(self, session, view)
+        original(self, session, view)
+
+    monkeypatch.setattr(DecisionPipeline, "refit", refit_twice)
+    config = make_config(
+        snapshot_id,
+        RefitSchedule.EVERY_SESSION,
+        params=scripted((d(9), d(10), d(11), d(12), d(13))),
+    )
+    message = (
+        r"second refit on 2026-03-09: expected refit sessions "
+        r"\['2026-03-09', '2026-03-10', '2026-03-11', '2026-03-12', '2026-03-13'\], "
+        r"actual \['2026-03-09', '2026-03-09'\]$"
+    )
+    with pytest.raises(ScriptedExpectationError, match=message):
+        run(config, data_root=data_root)
+    assert no_run_result(data_root)
+
+
 @pytest.mark.parametrize(
     ("schedule", "expected", "message"),
     [
