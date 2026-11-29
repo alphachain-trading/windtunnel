@@ -24,7 +24,9 @@ the tolerance values are fixed; the reference lies in `reference/`; the golden s
 snapshot request is versioned; the first reference, the expectations of update reasons 1, 3
 and 4, the scope of reason 4 and the snapshot rebuild are stated.
 
-Amended: 2026-11-29 ([#163](https://github.com/alphachain-trading/windtunnel/issues/163)): a known answer for a statistical estimate may run on seeded random paths, with a tolerance derived by a Monte Carlo over seeds.
+Amended: 2026-11-29 ([#163](https://github.com/alphachain-trading/windtunnel/issues/163)):
+a known answer for a statistical estimate may run on seeded random paths, with a
+tolerance derived by a Monte Carlo over seeds.
 
 ## Context
 
@@ -113,7 +115,12 @@ built with open_t ≠ close_{t−1}, so the conventions give different answers.
   (`split_adjusted`, ADR 0002);
 - dividend: ±q·d on the long and the short leg at the ex-session.
 
-One further case runs the linear path with all three cost components non-zero. Seeded random paths are used only for smoke and determinism tests, never for known answers with a closed-form expected value. A known answer for a statistical estimate (e.g. a fitted hedge ratio) may run on seeded random paths with a fixed seed; its tolerance is derived by a Monte Carlo over seeds of the same generator, with the script in the issue or PR that adds the test.
+One further case runs the linear path with all three cost components non-zero. Seeded
+random paths are used only for smoke and determinism tests, never for known answers with
+a closed-form expected value. A known answer for a statistical estimate (e.g. a fitted
+hedge ratio) may run on seeded random paths with a fixed seed; its tolerance is derived
+by a Monte Carlo over seeds of the same generator, with the script in the issue or PR
+that adds the test.
 
 ### Hand-verifiable cases
 
