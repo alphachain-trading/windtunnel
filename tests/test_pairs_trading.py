@@ -400,9 +400,10 @@ def test_an_expired_leg_of_an_open_is_closed_at_the_next_decision(data_root: Pat
 # close is sent again on 03-13 and fills at the open of 03-16.
 # The own close treated as done: no close on 03-13, AAA (or both legs) stays held; a
 # re-send only on a session with valid closes: [missing bar] a close on 03-16 whose fill
-# slot lies after the period end; a re-send only on the exit condition: [null open] and
-# [both legs, null open] no close on 03-13 or 03-16. With both legs expired, every leg
-# is still filled, so only the strength None shows the unwind (D4 on #162).
+# slot lies after the period end; a re-send only on the exit condition: no close on 03-13
+# (invalid, or z -0.990) or 03-16 (z -1.414), in every variant. After a close no leg has
+# a weight in force, so the strength None is the only sign of the unwind in all three
+# variants; [both legs, null open] is kept by D4 on #162.
 
 PATH_E2_BASE: Final = (Day(day(12), "2.45", "2.9"), Day(day(16), "2.58", "3.2"))
 EXPIRED_CLOSE: Final = {
@@ -414,8 +415,8 @@ EXPIRED_CLOSE: Final = {
 
 @pytest.mark.parametrize("variant", list(EXPIRED_CLOSE))
 def test_an_expired_close_is_sent_again_at_the_next_decision(data_root: Path, variant: str) -> None:
-    fill_slot, expired_legs = EXPIRED_CLOSE[variant]
-    snapshot_id = snapshot(data_root, with_days(*PATH_E2_BASE, fill_slot))
+    changed_day, expired_legs = EXPIRED_CLOSE[variant]
+    snapshot_id = snapshot(data_root, with_days(*PATH_E2_BASE, changed_day))
     tables = tables_of(data_root, config(snapshot_id, day(2), day(5), day(16), params()))
     assert records(tables) == [
         ("pair-1", day(10), OPEN, PASSED),
