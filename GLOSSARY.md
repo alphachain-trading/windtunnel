@@ -150,14 +150,16 @@ lookback argument of the data view's bars(). Distinct from Minimum history.
 
 **Refit**:
 The step at which a strategy may recompute its fitted state (e.g. hedge ratios) from the
-data view at decision time, on a session the refit schedule picks. The strategy may keep
+data view at decision time, on a session the refit schedule picks and, unless the
+schedule is `never`, at the first session of the period. The strategy may keep
 its previous fitted state, e.g. when an adopt condition in its parameters is not met.
 Later decisions use the fitted state until a refit changes it.
 
 **Refit schedule**:
 A required rule of the run config over the snapshot's calendar that picks the sessions
-on which the strategy may refit (see Refit); the Engine calls the refit only on those
-within the run's period. E.g. the last session of each ISO week. Distinct
+on which the strategy may refit (see Refit); the Engine calls the refit on those
+within the run's period and, unless the rule is `never`, also at the first session of
+the period. E.g. the last session of each ISO week. Distinct
 from the legacy *as-of date* and *fit date*.
 
 **Snapshot**:
