@@ -279,8 +279,8 @@ snapshot is not imported: its prices are total-return-adjusted and it stores no 
 - Rules out: filled or derived market data in a snapshot, editing a snapshot in place,
   snapshots spanning several sources or exchanges, and using the download cache in a
   run.
-- Open points, not decided here: several sources or mixing sources within one snapshot; intraday data; the `raw`
-  price basis with split booking; permanent instrument IDs and survivorship bias;
+- Open points, not decided here: several sources or mixing sources within one
+  snapshot; intraday data; the `raw` price basis with split booking; permanent instrument IDs and survivorship bias;
   several exchanges or calendars (preferred direction, not a decision: a snapshot stays
   single-exchange; multi-market runs use several snapshots); several currencies (Stage 1 assumes USD); sharing
   snapshots across machines (rsync, object storage); dividend declaration dates for an
