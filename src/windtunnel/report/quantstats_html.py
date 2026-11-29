@@ -2,7 +2,7 @@
 
 The report reads the current `equity_curve` through Analysis's public reader and hands
 its daily returns to `quantstats.reports.html`, with no benchmark and a risk-free rate of
-0, both passed explicitly. A `Decimal` becomes a `float` only in `_returns`; returns are
+0, both passed explicitly. A `Decimal` becomes a `float` only in `_float_series`; returns are
 never recomputed from equity.
 """
 
@@ -11,7 +11,7 @@ from __future__ import annotations
 import uuid
 from decimal import Decimal
 from pathlib import Path
-from typing import Final, cast
+from typing import Final
 
 import pandas as pd
 import quantstats
@@ -41,13 +41,13 @@ def write_report(run_dir: Path) -> Path:
     """
     rows = read_equity_curve(run_dir)
     stored = read_run_result(run_dir)
-    _refuse_equity_at_or_below_zero(run_dir, rows, initial_capital(stored, run_dir))
+    returns = _checked_returns(run_dir, rows, initial_capital(stored, run_dir))
     reports = run_dir / REPORTS_DIR
     reports.mkdir(exist_ok=True)
     target = reports / REPORT_FILE
     temporary = reports / f".tmp-{uuid.uuid4().hex}.html"
     quantstats.reports.html(  # type: ignore[no-untyped-call]  # html has no annotations
-        _returns(rows),
+        _float_series(rows, returns),
         benchmark=None,
         rf=0.0,
         title=f"Run {stored.run_id}",
@@ -57,11 +57,13 @@ def write_report(run_dir: Path) -> Path:
     return target
 
 
-def _refuse_equity_at_or_below_zero(
+def _checked_returns(
     run_dir: Path, rows: tuple[EquityCurveRow, ...], capital: Decimal
-) -> None:
-    """Fail on the first session whose return is null or -1 or less (D3 on #177)."""
+) -> tuple[Decimal, ...]:
+    """The daily returns of `rows`; fails on the first session whose return is null or -1
+    or less (D3 on #177)."""
     refusal = f"{run_dir}: the report refuses a run whose equity falls to or below zero"
+    returns: list[Decimal] = []
     for row in rows:
         if row.daily_return is None:
             # Only the first session can hold the first refused return as a null one: a
@@ -69,13 +71,17 @@ def _refuse_equity_at_or_below_zero(
             raise ReportError(f"{refusal}: session {row.session}, initial capital {capital}")
         if row.daily_return <= -1:
             raise ReportError(f"{refusal}: session {row.session}, equity {row.equity}")
+        returns.append(row.daily_return)
+    return tuple(returns)
 
 
-def _returns(rows: tuple[EquityCurveRow, ...]) -> pd.Series[float]:
-    """The float boundary: `float(daily_return)` per session, indexed by the sessions as
-    timestamps. Called only after the refusal, so no return is null."""
+def _float_series(
+    rows: tuple[EquityCurveRow, ...], returns: tuple[Decimal, ...]
+) -> pd.Series[float]:
+    """The float boundary: `float` of each checked return, indexed by the sessions of
+    `rows` as timestamps."""
     return pd.Series(
-        [float(cast(Decimal, row.daily_return)) for row in rows],
+        [float(r) for r in returns],
         index=pd.DatetimeIndex([pd.Timestamp(row.session) for row in rows]),
         dtype="float64",
     )
