@@ -24,7 +24,8 @@ class DecisionPipeline(Protocol):
     """What the Engine calls at decision time; it receives orders and knows no intents."""
 
     def refit(self, session: Session, data_view: DataView) -> None:
-        """Call the strategy's refit on a refit session, with that session's data view."""
+        """Call the strategy's refit on a refit session of the period or at the first
+        session of the period, with that session's data view."""
         ...
 
     def decide(

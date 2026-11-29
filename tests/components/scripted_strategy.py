@@ -228,9 +228,10 @@ class RefitCheckingStrategy(ScriptedStrategy):
 
     Parameters: those of `ScriptedStrategy` plus `expected_refit_sessions`, required: an
     array of distinct dates, the sessions on which `refit` must be called (sorted by
-    normalization). A refit on another session, a refit whose data view does not end at
-    its session, or a `decide` at t with an expected refit session at or before t not
-    yet refitted raises `ScriptedExpectationError`, naming expected and actual sessions.
+    normalization). A refit on another session, a second refit on the same session, a
+    refit whose data view does not end at its session, or a `decide` at t with an
+    expected refit session at or before t not yet refitted raises
+    `ScriptedExpectationError`, naming expected and actual sessions.
     The last check also catches a refit called after its session's `decide`.
     """
 
@@ -255,7 +256,10 @@ class RefitCheckingStrategy(ScriptedStrategy):
         self._actual_refits: list[Session] = []
 
     def refit(self, ctx: RefitContext) -> None:
+        second = ctx.session in self._actual_refits
         self._actual_refits.append(ctx.session)
+        if second:
+            self._mismatch(f"second refit on {ctx.session}")
         if ctx.session not in self._expected_refits:
             self._mismatch(f"unexpected refit on {ctx.session}")
         last = ctx.data_view.sessions[-1] if ctx.data_view.sessions else None

@@ -74,6 +74,10 @@ Amended: 2026-11-29 ([#161](https://github.com/alphachain-trading/windtunnel/iss
 the check of the strategy's required instruments against the universe runs after the run
 ID, with component construction.
 
+Amended: 2026-11-29 ([#96](https://github.com/alphachain-trading/windtunnel/issues/96),
+[ADR 0001](0001-causality-contract.md)): the period no longer only selects the refit
+sessions; ADR 0001 adds the refit at `period_start`.
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -162,7 +166,8 @@ rejects any other.
 strategy parameter, because the Engine evaluates the refit schedule (ADR 0001). Stage 1 rules
 over the snapshot's calendar: `every_session`, `last_session_of_iso_week`,
 `last_session_of_month` and `never`, which a strategy without fitted state states
-explicitly. The run's period only selects the sessions on which the refit is called.
+explicitly. The run's period selects the refit sessions on which the refit is called;
+unless the rule is `never`, the Engine also calls it at `period_start` (ADR 0001).
 
 **Period.** `history_start`, `period_start` and `period_end` are sessions of the
 snapshot's calendar; Run fails on any other date, so two spellings of one period cannot

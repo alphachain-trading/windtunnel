@@ -15,7 +15,7 @@ from windtunnel.engine.dividend import ex_session_dividends
 from windtunnel.engine.engine import DecisionPipeline
 from windtunnel.engine.mark_price import mark_prices
 from windtunnel.engine.reference_price import fill_slot, reference_price
-from windtunnel.engine.refit_schedule import refit_sessions
+from windtunnel.engine.refit_schedule import refit_calls
 from windtunnel.kernel import (
     ExpiryReason,
     FillSlot,
@@ -164,12 +164,15 @@ def reference_session_loop(
         snapshot, config.instruments, config.history_start, config.period_end
     )
     sessions = market_data.sessions
-    # Over the snapshot's whole calendar, not the period's (decision 1 on #56); the period
-    # only selects the refit sessions on which the refit is called. The snapshot schema
-    # makes the column non-null (ADR 0002).
+    # The refit schedule picks over the snapshot's whole calendar, not the period's
+    # (decision 1 on #56); the loop steps only through the period, so it calls the refit
+    # on the schedule's picks in the period and at the first session of the period (D1
+    # on #96). The snapshot schema makes the column non-null (ADR 0002).
     calendar = cast("list[date]", snapshot.calendar.column("session").to_pylist())
-    refits = refit_sessions(
-        config.strategies[0].refit_schedule, tuple(Session(s) for s in calendar)
+    refits = refit_calls(
+        config.strategies[0].refit_schedule,
+        tuple(Session(s) for s in calendar),
+        config.period_start,
     )
     settlement = _Settlement(accounting, order_management, fill_price)
     queued: list[_Queued] = []
@@ -186,8 +189,9 @@ def reference_session_loop(
         # Step 2: mark-to-market at close t, with borrow and the dividends of ex-session t;
         # the ledger rows of t stay open.
         marks = settlement.mark(view)
-        # Step 3: on a refit session the refit, then the decision pipeline, both with the
-        # same data view; the pipeline values the intent book with the marks of step 2.
+        # Step 3: on a session in `refits` the refit, once, then the decision pipeline,
+        # both with the same data view; the pipeline values the intent book with the
+        # marks of step 2.
         if session in refits:
             pipeline.refit(session, view)
         orders = pipeline.decide(session, view, accounting.portfolio_view(), marks)

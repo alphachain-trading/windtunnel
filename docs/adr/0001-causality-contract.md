@@ -34,6 +34,10 @@ Amended: 2026-11-21 ([#100](https://github.com/alphachain-trading/windtunnel/iss
 [ADR 0004](0004-run-config-and-provenance.md)): Run rejects an unsupported fill convention
 before the run ID, not before the first step.
 
+Amended: 2026-11-29 ([#96](https://github.com/alphachain-trading/windtunnel/issues/96)):
+unless the refit schedule is `never`, the Engine also calls the refit at the first session
+of the period; if that session is a refit session, the refit runs once.
+
 ## Context
 
 windtunnel must compare strategies without look-ahead bias, and results must not depend
@@ -98,8 +102,9 @@ handle ([#19](https://github.com/alphachain-trading/windtunnel/issues/19)).
    its session and price field;
 2. runs the mark-to-market at close t, in which accounting books borrow and the dividends
    whose ex-session is t;
-3. on a refit session, calls the refit, then runs the decision pipeline for the daily
-   decision: the strategy with the data view, its intent book and its feedback;
+3. on a refit session, and at `period_start` unless the refit schedule is `never`,
+   calls the refit once, then runs the decision pipeline for the daily decision:
+   the strategy with the data view, its intent book and its feedback;
    Portfolio construction and the Risk manager with the data view, the portfolio view
    and the intent book ([ADR 0003](0003-decision-pipeline.md), ADR 0005);
 4. queues the returned orders.
@@ -130,8 +135,11 @@ quantities are already in the split-adjusted basis.
 
 **Refit schedule.** There is one session loop. The refit schedule is a required rule of the run config over the
 snapshot's calendar (e.g. last session of each ISO week), so holiday weeks need no special
-case; the run's period only selects the sessions on which the refit is called
-(`period_start` to `period_end`, inclusive). A refit runs at the decision time of its session, with the same data view as that
+case; the run's period selects the refit sessions on which the refit is called
+(`period_start` to `period_end`, inclusive). Unless the refit schedule is `never`, the
+Engine also calls the refit at `period_start`, so a strategy with fitted state has it from
+its first decision; if `period_start` is a refit session, the refit runs once.
+A refit runs at the decision time of its session, with the same data view as that
 session's daily decision and before it, and without a portfolio view, intent book or
 feedback. There is no
 decision time between bars.

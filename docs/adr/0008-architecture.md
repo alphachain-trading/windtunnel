@@ -57,6 +57,10 @@ kernel's exception for pure functions is a criterion (canonical form, constructi
 validation of a kernel value type) instead of a list of two; the shared validation of
 component parameters falls under it.
 
+Amended: 2026-11-29 ([#96](https://github.com/alphachain-trading/windtunnel/issues/96),
+[ADR 0001](0001-causality-contract.md)): the obligations include the refit at the first
+session of the period.
+
 ## Context
 
 [#4](https://github.com/alphachain-trading/windtunnel/issues/4) decided windtunnel's
@@ -188,13 +192,15 @@ signatures are fixed in code by the walking skeleton
 ([#53](https://github.com/alphachain-trading/windtunnel/issues/53)), within this checklist.
 
 - For each session, the step order of ADR 0001: book fills, run the mark-to-market,
-  refit on sessions the refit schedule picks, run the decision pipeline, queue orders
+  refit on sessions the refit schedule picks and at the first session of the period, run
+  the decision pipeline, queue orders
   ([ADR 0001](0001-causality-contract.md)). Whoever drives the loop.
 - Declare the supported fill conventions on the backend class, readable without
   constructing the backend; the Run layer fails before the run ID on an unsupported one
   ([ADR 0001](0001-causality-contract.md), [ADR 0004](0004-run-config-and-provenance.md)).
-- Build the data view and evaluate the refit schedule with the shared functions of
-  `windtunnel.engine`, never from backend data
+- Build the data view and evaluate the refit schedule, including the refit at the first
+  session of the period, with the shared functions of `windtunnel.engine`, never from
+  backend data
   ([ADR 0001](0001-causality-contract.md), [ADR 0005](0005-strategy-interface.md)).
 - Call the decision pipeline at decision time with the marks of step 2 and receive
   orders with order IDs; know no intents ([ADR 0003](0003-decision-pipeline.md),
