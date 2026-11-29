@@ -1,0 +1,506 @@
+"""Pairs trading through Run, on hand-built synthetic snapshots (#161; ADR 0007).
+
+The pair is (BBB, AAA): BBB is the first leg (weight 1), AAA the second, so a strategy
+that sorts the IDs trades the inverse pair. Every close is exp of a log value chosen by
+hand, written below as y = log close of BBB and x = log close of AAA; open = close, so a
+fill takes the session's own value. Refits run on the last session of each ISO week
+(Fridays); `entry_z` is 2 and `exit_z` 0.5. Each expected hedge ratio β, mean, standard
+deviation (sd, ddof 1) and z-score is derived in the comments; each wrong implementation
+named there changes the audit trail.
+
+A RuntimeWarning is an error in this module, so a log of a close <= 0 or a division by a
+zero variance fails the run; `test_a_runtime_warning_is_an_error_in_this_module` is the
+positive control.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Final
+
+import numpy as np
+import pytest
+
+from tests.cost_configs import ZERO_BORROW, ZERO_COMMISSION, ZERO_SLIPPAGE
+from tests.synthetic_snapshots import build_snapshot
+from tests.test_run_preconditions import assert_fails_without_run_result
+from tests.test_walking_skeleton import run_leaves_nothing
+from windtunnel.kernel import (
+    AuditRecordRow,
+    ComponentConfig,
+    FateKind,
+    FillConvention,
+    InitialCapital,
+    Instrument,
+    Lifecycle,
+    PriceField,
+    RefitSchedule,
+    ResultTables,
+    RunConfig,
+    RunConfigError,
+    Session,
+    StrategyEntry,
+)
+from windtunnel.persistence import read_run_result
+from windtunnel.run import RunError, run
+from windtunnel.snapshot import Bar
+
+pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
+
+PAIRS_TRADING: Final = "windtunnel.components.strategy:PairsTrading"
+STRATEGY_ID: Final = "pairs"
+AAA, BBB = Instrument("AAA"), Instrument("BBB")
+PASS_THROUGH: Final = ComponentConfig("windtunnel.components.risk_manager:PassThrough", {})
+SCRIPTED_RM: Final = "tests.components.scripted_risk_manager:ScriptedRiskManager"
+# Float expectations: the log/exp round trip and the summations leave a relative error
+# of about 1e-15, which the division by a standard deviation amplifies by about 100.
+REL: Final = 1e-9
+
+OPEN, CLOSE = Lifecycle.OPEN, Lifecycle.CLOSE
+PASSED, VETOED = FateKind.PASSED, FateKind.VETOED
+
+
+def day(d: int) -> Session:
+    return Session(date(2026, 3, d))
+
+
+# An invalid close of one leg on one session, by kind (D2 on #161).
+INVALID: Final = "invalid"
+INVALID_KINDS: Final = ("missing bar", "null close", "zero close", "negative close")
+
+type Cell = str | float  # a log close as a decimal string, INVALID, or a literal close
+
+
+@dataclass(frozen=True, slots=True)
+class Day:
+    """One session of a hand-built path: the first leg's (BBB) and the second leg's (AAA)
+    log close as decimal strings, INVALID, or a literal close as a float."""
+
+    session: Session
+    first: Cell
+    second: Cell
+
+
+def bar(instrument: Instrument, session: Session, cell: Cell, kind: str) -> Bar | None:
+    if cell == INVALID:
+        if kind == "missing bar":
+            return None
+        close = {"null close": None, "zero close": 0.0, "negative close": -1.0}[kind]
+        return Bar(instrument, session, 10.0, 10.0, 10.0, close, 1000.0)
+    price = cell if isinstance(cell, float) else math.exp(float(cell))
+    return Bar(instrument, session, price, price, price, price, 1000.0)
+
+
+def snapshot(data_root: Path, path: tuple[Day, ...], kind: str = "missing bar") -> str:
+    bars = [
+        b
+        for d in path
+        for instrument, cell in ((BBB, d.first), (AAA, d.second))
+        if (b := bar(instrument, d.session, cell, kind)) is not None
+    ]
+    return build_snapshot(data_root / "snapshots", tuple(d.session for d in path), bars)
+
+
+def params(**changes: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "pair": ["BBB", "AAA"],
+        "lookback": 4,
+        "min_observations": 3,
+        "entry_z": "2",
+        "exit_z": "0.5",
+    }
+    return base | changes
+
+
+def config(
+    snapshot_id: str,
+    history_start: Session,
+    period_start: Session,
+    period_end: Session,
+    strategy_params: dict[str, Any],
+    risk_manager: ComponentConfig = PASS_THROUGH,
+) -> RunConfig:
+    return RunConfig(
+        config_schema_version=1,
+        snapshot_id=snapshot_id,
+        instruments=(AAA, BBB),
+        history_start=history_start,
+        period_start=period_start,
+        period_end=period_end,
+        fill_convention=FillConvention(1, PriceField.OPEN),
+        backend="native",
+        initial_capital=InitialCapital(Decimal("100000.00"), "USD"),
+        strategies=(
+            StrategyEntry(
+                id=STRATEGY_ID,
+                component=PAIRS_TRADING,
+                refit_schedule=RefitSchedule.LAST_SESSION_OF_ISO_WEEK,
+                params=strategy_params,
+            ),
+        ),
+        portfolio_construction=ComponentConfig(
+            "windtunnel.components.portfolio_construction:EqualSize",
+            {"gross_notional": "10000"},
+        ),
+        risk_manager=risk_manager,
+        commission=ZERO_COMMISSION,
+        borrow=ZERO_BORROW,
+        slippage=ZERO_SLIPPAGE,
+    )
+
+
+def tables_of(data_root: Path, run_config: RunConfig) -> ResultTables:
+    return read_run_result(run(run_config, data_root=data_root).run_dir).tables
+
+
+def records(tables: ResultTables) -> list[tuple[str, Session, Lifecycle, FateKind]]:
+    return [(r.intent_id, r.session, r.lifecycle, r.fate) for r in tables.audit_records]
+
+
+def open_record(tables: ResultTables, intent_id: str) -> AuditRecordRow:
+    (row,) = [r for r in tables.audit_records if r.intent_id == intent_id and r.lifecycle == OPEN]
+    return row
+
+
+def open_weights(tables: ResultTables, intent_id: str) -> dict[Instrument, float | None]:
+    row = open_record(tables, intent_id)
+    return {
+        leg.instrument: leg.weight
+        for leg in tables.audit_legs
+        if leg.intent_id == intent_id and leg.session == row.session
+    }
+
+
+def reference(tables: ResultTables, intent_id: str) -> dict[str, Any]:
+    """The open's strategy reference, parsed; its layout is the canonical one (D6)."""
+    text = open_record(tables, intent_id).strategy_reference
+    assert text is not None
+    parsed: dict[str, Any] = json.loads(text)
+    assert text == json.dumps(parsed, sort_keys=True, separators=(",", ":"))
+    assert set(parsed) == {"hedge_ratio", "mean", "refit_session", "standard_deviation"}
+    return parsed
+
+
+def assert_fit(
+    parsed: dict[str, Any], refit_session: Session, beta: float, mean: float, sd: float
+) -> None:
+    assert parsed["refit_session"] == refit_session.isoformat()
+    assert parsed["hedge_ratio"] == pytest.approx(beta, rel=REL)
+    assert parsed["mean"] == pytest.approx(mean, rel=REL)
+    assert parsed["standard_deviation"] == pytest.approx(sd, rel=REL)
+
+
+@pytest.fixture
+def data_root(tmp_path: Path) -> Path:
+    return tmp_path / "data"
+
+
+def test_a_runtime_warning_is_an_error_in_this_module() -> None:
+    # Positive control of the "no RuntimeWarning" assertions below.
+    with pytest.raises(RuntimeWarning):
+        np.log(np.zeros(1))
+
+
+# --- Scenario A: entry, exit, refit between them (tests 1, 2, 3, 5; D6, D8 on #18) ----
+#
+# Lookback 4, min_observations 3; history 03-02, period 03-05 to 03-16.
+# Refit 03-06 over 03-03..03-06: x = [3.0, 3.2, 3.1, 3.3], y = [2.51, 2.61, 2.53, 2.65];
+#   x̄ = 3.15, Sxx = 0.05, Sxy = 0.025, so β = 0.5; s = y - 0.5x = [1.01, 1.01, 0.98, 1.00],
+#   mean 1.0, sum of squares 0.0006, sd = sqrt(0.0002) = 0.0141421 (ddof 0: 0.0122474).
+#   Other estimators: no intercept β 0.817, inverted regression 1.908, OLS on log returns
+#   0.633; none of them opens in this path.
+# z = (y - 0.5x - 1) / 0.0141421 under that fit:
+#   03-06 0; 03-09 -1.838 (ddof 0: -2.123, which would open here); 03-10 -2.404: open
+#   long, legs BBB +1, AAA -0.5 (a z-score on the previous session's closes opens on
+#   03-11; a refit on every decision gives β 0.6 on 03-09 and 0.624 on 03-10 and never
+#   opens); 03-11 -1.414 (an exit against entry_z closes here); 03-12 -0.707;
+#   03-13 -0.990; 03-16 -0.297: close.
+# Refit 03-13 over 03-10..03-13 changes the fit: β' = 0.45, mean' 1.133,
+#   sd' = sqrt(103/1500000) = 0.0082865; its z on 03-13 is +0.362, so an exit with the
+#   latest fit instead of the entry's closes on 03-13, and its z on 03-16 is +2.75, so an
+#   open in the same decision as the close would add a short open.
+
+PATH_A: Final = (
+    Day(day(2), "2.625", "3.25"),
+    Day(day(3), "2.51", "3.0"),
+    Day(day(4), "2.61", "3.2"),
+    Day(day(5), "2.53", "3.1"),
+    Day(day(6), "2.65", "3.3"),
+    Day(day(9), "2.574", "3.2"),
+    Day(day(10), "2.516", "3.1"),
+    Day(day(11), "2.58", "3.2"),
+    Day(day(12), "2.44", "2.9"),
+    Day(day(13), "2.486", "3.0"),
+    Day(day(16), "2.5958", "3.2"),
+)
+
+
+@pytest.fixture(scope="module")
+def tables_a(tmp_path_factory: pytest.TempPathFactory) -> ResultTables:
+    data_root = tmp_path_factory.mktemp("a") / "data"
+    snapshot_id = snapshot(data_root, PATH_A)
+    return tables_of(data_root, config(snapshot_id, day(2), day(5), day(16), params()))
+
+
+def test_entry_and_exit_sessions(tables_a: ResultTables) -> None:
+    assert records(tables_a) == [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-1", day(16), CLOSE, PASSED),
+    ]
+
+
+def test_the_open_weights_the_legs_1_and_minus_the_hedge_ratio(tables_a: ResultTables) -> None:
+    weights = open_weights(tables_a, "pair-1")
+    assert weights == {BBB: 1.0, AAA: pytest.approx(-0.5, rel=REL)}
+
+
+def test_the_strategy_reference_records_the_fit_of_the_entry(tables_a: ResultTables) -> None:
+    assert_fit(reference(tables_a, "pair-1"), day(6), 0.5, 1.0, math.sqrt(0.0002))
+
+
+# --- D4 on #161: a vetoed open leaves no active intent (D10 on #161) --------------------
+#
+# Path A with y = 2.57 on 03-11: z = (2.57 - 1.6 - 1) / 0.0141421 = -2.121, beyond
+# -entry_z on 03-10 and 03-11. The rest of path A is unchanged, so pair-1 closes on 03-16.
+
+PATH_A_TWICE: Final = tuple(
+    Day(d.session, "2.57", d.second) if d.session == day(11) else d for d in PATH_A
+)
+
+
+def test_without_a_veto_an_active_intent_blocks_a_second_open(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, PATH_A_TWICE)
+    tables = tables_of(data_root, config(snapshot_id, day(2), day(5), day(16), params()))
+    assert records(tables) == [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-1", day(16), CLOSE, PASSED),
+    ]
+
+
+def test_after_a_vetoed_open_the_next_decision_opens_a_new_intent(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, PATH_A_TWICE)
+    veto = ComponentConfig(
+        SCRIPTED_RM,
+        {
+            "schedule": (
+                {
+                    "session": day(10),
+                    "strategy_id": STRATEGY_ID,
+                    "intent_id": "pair-1",
+                    "fate": "vetoed",
+                    "reason": "test veto",
+                },
+            )
+        },
+    )
+    tables = tables_of(
+        data_root, config(snapshot_id, day(2), day(5), day(16), params(), risk_manager=veto)
+    )
+    assert records(tables) == [
+        ("pair-1", day(10), OPEN, VETOED),
+        ("pair-2", day(11), OPEN, PASSED),
+        ("pair-2", day(16), CLOSE, PASSED),
+    ]
+    assert open_weights(tables, "pair-2") == {BBB: 1.0, AAA: pytest.approx(-0.5, rel=REL)}
+    assert_fit(reference(tables, "pair-2"), day(6), 0.5, 1.0, math.sqrt(0.0002))
+
+
+# --- Scenario B: missing data (D2 on #161), per kind of invalid close -------------------
+#
+# Lookback 5, min_observations 4 (with 3, a fit below it has 2 points and no residual,
+# so a missing min_observations check could not show); history 03-02, period 03-05 to
+# 03-20. y = 1.2 + 0.4x + e on the valid sessions.
+# Refit 03-06 over 03-02..03-06, BBB invalid on 03-04 (AAA 2.9 there): 4 valid sessions,
+#   x = [3.0, 3.2, 3.1, 3.3], e = [0.01, 0.01, -0.02, 0]: β = 0.4, mean 1.2,
+#   sd = sqrt(0.0002). NaN propagating, `>` instead of `≥` or a full window leave no fit;
+#   a mean per column (AAA over 5 sessions) gives β 0.333.
+# 03-09, AAA invalid: no intent; a forward-filled AAA (3.3) gives z -2.83 and an open.
+# Refit 03-13 over 03-09..03-13, invalid 03-09 (AAA) and 03-11 (BBB): 3 valid < 4, so the
+#   fit of 03-06 stays; without the min_observations check β 0.425, sd 0.00433; a fit
+#   dropped on a failed refit leaves none.
+# 03-16: z = -0.035 / 0.0141421 = -2.475: open long, legs BBB +1, AAA -0.4, with the fit
+#   of 03-06. 03-17: z -1.414. 03-18, BBB invalid: no intent; a forward-filled BBB gives
+#   z +1.41 and a close. 03-19: z -0.283: close. 03-20: the refit opens nothing.
+
+PATH_B: Final = (
+    Day(day(2), "2.41", "3.0"),
+    Day(day(3), "2.49", "3.2"),
+    Day(day(4), INVALID, "2.9"),
+    Day(day(5), "2.42", "3.1"),
+    Day(day(6), "2.52", "3.3"),
+    Day(day(9), "2.48", INVALID),
+    Day(day(10), "2.47", "3.2"),
+    Day(day(11), INVALID, "3.0"),
+    Day(day(12), "2.435", "3.1"),
+    Day(day(13), "2.52", "3.3"),
+    Day(day(16), "2.445", "3.2"),
+    Day(day(17), "2.42", "3.1"),
+    Day(day(18), INVALID, "3.0"),
+    Day(day(19), "2.476", "3.2"),
+    Day(day(20), "2.44", "3.1"),
+)
+
+
+@pytest.mark.parametrize("kind", INVALID_KINDS)
+def test_invalid_closes_are_deleted_pairwise_and_block_a_decision(
+    data_root: Path, kind: str
+) -> None:
+    # A close <= 0 counts as missing, without a RuntimeWarning (module filter).
+    snapshot_id = snapshot(data_root, PATH_B, kind)
+    tables = tables_of(
+        data_root,
+        config(snapshot_id, day(2), day(5), day(20), params(lookback=5, min_observations=4)),
+    )
+    assert records(tables) == [
+        ("pair-1", day(16), OPEN, PASSED),
+        ("pair-1", day(19), CLOSE, PASSED),
+    ]
+    assert open_weights(tables, "pair-1") == {BBB: 1.0, AAA: pytest.approx(-0.4, rel=REL)}
+    assert_fit(reference(tables, "pair-1"), day(6), 0.4, 1.2, math.sqrt(0.0002))
+
+
+# --- Scenario C: history shorter than the lookback; the min_history boundary (D3) -------
+#
+# Lookback 4, min_observations 3, period 03-06 to 03-10. With history start 03-04 the
+# data view at the refit of 03-06 holds 3 sessions: x = [3.0, 3.1, 3.3],
+# y = 0.9 + 0.6x + e with e = [0.01, -0.015, 0.005]: β = 0.6, mean 0.9,
+# sd = sqrt(0.00035 / 2) = 0.0132288. A fit that requires a full window opens nothing;
+# 03-02 and 03-03, before history start, would give β 0.63 if read.
+# 03-09: z = -0.03 / 0.0132288 = -2.268: open long, legs BBB +1, AAA -0.6.
+
+PATH_C: Final = (
+    Day(day(2), "2.99", "3.4"),
+    Day(day(3), "2.85", "3.2"),
+    Day(day(4), "2.71", "3.0"),
+    Day(day(5), "2.745", "3.1"),
+    Day(day(6), "2.885", "3.3"),
+    Day(day(9), "2.79", "3.2"),
+    Day(day(10), "2.75", "3.1"),
+)
+
+
+def test_a_refit_on_fewer_sessions_than_the_lookback(data_root: Path) -> None:
+    # [03-04, 03-06] holds exactly min_observations = 3 sessions; an exclusive count or
+    # min_history = lookback would refuse the run.
+    snapshot_id = snapshot(data_root, PATH_C)
+    tables = tables_of(data_root, config(snapshot_id, day(4), day(6), day(10), params()))
+    assert records(tables) == [("pair-1", day(9), OPEN, PASSED)]
+    assert open_weights(tables, "pair-1") == {BBB: 1.0, AAA: pytest.approx(-0.6, rel=REL)}
+    assert_fit(reference(tables, "pair-1"), day(6), 0.6, 0.9, math.sqrt(0.000175))
+
+
+def test_a_history_of_min_observations_minus_one_sessions_fails(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, PATH_C)
+    assert_fails_without_run_result(
+        config(snapshot_id, day(5), day(6), day(10), params()),
+        data_root,
+        RunError,
+        re.escape(
+            "[history_start, period_start] = [2026-03-05, 2026-03-06] holds 2 sessions, "
+            "the strategy needs min_history 3"
+        ),
+    )
+
+
+# --- Scenario D: an invalid fit gives no fitted state (D8 on #161) ----------------------
+#
+# Lookback 5, min_observations 3; history 03-02, period 03-05 to 03-16. The refit of
+# 03-06 over 03-02..03-06 is degenerate:
+# - "second leg constant": AAA closes 37.13 throughout; the mean of the five equal logs
+#   differs from them, so Σdx² is about 9.9e-31, not 0 (D8);
+# - "first leg constant": BBB closes 37.13 throughout, so the spread's sd is about 5e-16;
+# - "identical legs": BBB and AAA close alike, not constant: β = 1, spread exactly 0.
+# 03-09: valid closes off the degenerate line, no fitted state, no intent.
+# Refit 03-13 over 03-09..03-13: x = [3.0, 3.1, 3.2, 3.3, 3.4], y = 1 + 0.5x + e with
+#   e = [0.01, -0.02, 0, 0.02, -0.01]: β = 0.5, mean 1.0, sd = sqrt(0.001 / 4) = 0.0158114.
+# 03-16: z = -0.04 / 0.0158114 = -2.530: open long, legs BBB +1, AAA -0.5.
+
+CONSTANT: Final = 37.13
+# The varying log closes of 03-02..03-06, by session.
+FIRST_WEEK: Final = tuple(
+    zip(
+        (day(2), day(3), day(4), day(5), day(6)),
+        ("2.51", "2.61", "2.53", "2.65", "2.58"),
+        strict=True,
+    )
+)
+SECOND_WEEK: Final = (
+    Day(day(9), "2.51", "3.0"),
+    Day(day(10), "2.53", "3.1"),
+    Day(day(11), "2.6", "3.2"),
+    Day(day(12), "2.67", "3.3"),
+    Day(day(13), "2.69", "3.4"),
+    Day(day(16), "2.56", "3.2"),
+)
+DEGENERATE: Final = {
+    "second leg constant": tuple(Day(s, y, CONSTANT) for s, y in FIRST_WEEK),
+    "first leg constant": tuple(Day(s, CONSTANT, y) for s, y in FIRST_WEEK),
+    "identical legs": tuple(Day(s, y, y) for s, y in FIRST_WEEK),
+}
+
+
+@pytest.mark.parametrize("variant", sorted(DEGENERATE))
+def test_a_degenerate_window_gives_no_fitted_state(data_root: Path, variant: str) -> None:
+    snapshot_id = snapshot(data_root, DEGENERATE[variant] + SECOND_WEEK)
+    tables = tables_of(data_root, config(snapshot_id, day(2), day(5), day(16), params(lookback=5)))
+    assert records(tables) == [("pair-1", day(16), OPEN, PASSED)]
+    assert open_weights(tables, "pair-1") == {BBB: 1.0, AAA: pytest.approx(-0.5, rel=REL)}
+    assert_fit(reference(tables, "pair-1"), day(13), 0.5, 1.0, math.sqrt(0.001 / 4))
+
+
+# --- Parameters (test 6) and required instruments (D1 on #161) --------------------------
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"exit_z": "2"}, "exit_z must satisfy 0 <= exit_z < entry_z (2), got '2'"),
+        ({"exit_z": "-0.1"}, "exit_z must satisfy 0 <= exit_z < entry_z (2), got '-0.1'"),
+        ({"entry_z": "0"}, "entry_z must be > 0, got '0'"),
+        ({"lookback": 2, "min_observations": 2}, "lookback must be >= 3, got 2"),
+        (
+            {"min_observations": 2},
+            "min_observations must satisfy 3 <= min_observations <= lookback (4), got 2",
+        ),
+        (
+            {"min_observations": 5},
+            "min_observations must satisfy 3 <= min_observations <= lookback (4), got 5",
+        ),
+        ({"pair": ["AAA"]}, "pair must be an array of two instrument IDs, got ('AAA',)"),
+        (
+            {"pair": ["AAA", "BBB", "CCC"]},
+            "pair must be an array of two instrument IDs, got ('AAA', 'BBB', 'CCC')",
+        ),
+        ({"pair": "AAA"}, "pair must be an array of two instrument IDs, got 'AAA'"),
+        (
+            {"pair": ["AAA", "AAA"]},
+            "pair must hold two distinct instrument IDs, got ('AAA', 'AAA')",
+        ),
+    ],
+)
+def test_invalid_parameters_fail_before_the_run_id(
+    data_root: Path, changes: dict[str, Any], message: str
+) -> None:
+    snapshot_id = snapshot(data_root, PATH_C)
+    with pytest.raises(
+        RunConfigError,
+        match=f"^{re.escape(f'invalid parameters for {PAIRS_TRADING!r}: {message}')}$",
+    ):
+        run(config(snapshot_id, day(4), day(6), day(10), params(**changes)), data_root=data_root)
+    assert run_leaves_nothing(data_root)
+
+
+def test_a_pair_instrument_outside_the_universe_fails_the_run(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, PATH_C)
+    assert_fails_without_run_result(
+        config(snapshot_id, day(4), day(6), day(10), params(pair=["BBB", "CCC"])),
+        data_root,
+        RunError,
+        re.escape("the strategy requires instruments not in the universe: CCC"),
+    )
