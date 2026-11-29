@@ -100,7 +100,9 @@ def _log_closes(
     """The log closes of the last `lookback` sessions (rows) of the pair (columns), NaN
     where a session is invalid, and the validity mask: a session is valid if both legs
     have a close > 0 (D2 on #161). The log is taken only where valid, so a missing close
-    or one ≤ 0 raises no RuntimeWarning; NaN compares as False."""
+    or one ≤ 0 raises no RuntimeWarning; NaN compares as False. Run refuses closes ≤ 0
+    before the first step (ADR 0002); the mask stays, because it also masks missing
+    closes."""
     closes = view.bars(BarField.CLOSE, pair, lookback)
     valid = (closes > 0).all(axis=1)
     logs = np.full(closes.shape, np.nan)

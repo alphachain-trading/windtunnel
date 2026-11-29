@@ -26,14 +26,18 @@ from tests.test_walking_skeleton import (
     AAA,
     BBB,
     LONG_AND_SHORT,
+    S0,
     S1,
+    S2,
+    S3,
+    S4,
     SESSIONS,
     make_config,
     visible_entries,
 )
 from windtunnel.kernel import Instrument, RunConfig, Session, StrategyEntry
 from windtunnel.run import RunError, run
-from windtunnel.snapshot import SnapshotError
+from windtunnel.snapshot import Bar, SnapshotError
 from windtunnel.snapshot.manifest import canonical_bytes
 from windtunnel.snapshot.schema import SNAPSHOT_SCHEMA_VERSION
 
@@ -291,3 +295,161 @@ def test_min_history_counts_calendar_sessions_not_bars(
     # an exclusive count of [S0, S1) would refuse it.
     run(min_history_config(snapshot_id_with_a_gap, 2), data_root=data_root)
     assert len(visible_entries(data_root / "runs")) == 1
+
+
+# --- Data-quality findings (#165; ADR 0002, Validation before the first step) ----------
+#
+# The run's instruments are AAA and BBB, the range [history_start, period_end] is
+# [S0, S4] unless a case changes it. Each case replaces one bar of a constant path (10.0,
+# volume 1000). The bars with zero prices and with a zero or negative close are also
+# outliers (returns -1 and -1.1); that is not fatal, and no warning is written when the run
+# fails (D6 on #165).
+
+
+def snapshot_with(data_root: Path, *replaced: Bar, missing: Session | None = None) -> str:
+    """AAA, BBB and CCC constant over SESSIONS, with `replaced` bars swapped in and AAA's
+    bar on `missing` dropped."""
+    by_key = {(b.instrument, b.session): b for b in replaced}
+    bars = [
+        by_key.get((b.instrument, b.session), b)
+        for name in ("AAA", "BBB", "CCC")
+        for b in constant(name, SESSIONS, 10.0)
+        if not (b.instrument == AAA and b.session == missing)
+    ]
+    return build_snapshot(data_root / "snapshots", SESSIONS, bars)
+
+
+def aaa(session: Session, o: float | None, h: float, low: float, c: float, v: float) -> Bar:
+    return Bar(AAA, session, o, h, low, c, v)
+
+
+def findings(*described: str) -> str:
+    return (
+        re.escape(
+            "data-quality findings in [history_start, period_end] = [2026-03-02, 2026-03-06]: "
+            + "; ".join(described)
+        )
+        + "$"
+    )
+
+
+@pytest.mark.parametrize(
+    ("bad", "message"),
+    [
+        pytest.param(
+            aaa(S4, 0.0, 0.0, 0.0, 0.0, 1000.0),
+            findings("AAA non_positive_price 1, first session 2026-03-06"),
+            id="zero prices",
+        ),
+        pytest.param(
+            aaa(S4, 10.0, 10.0, 10.0, 10.0, -1.0),
+            findings("AAA negative_volume 1, first session 2026-03-06"),
+            id="negative volume",
+        ),
+        pytest.param(
+            aaa(S4, 10.0, 9.5, 9.0, 10.0, 1000.0),
+            findings("AAA inconsistent_ohlc 1, first session 2026-03-06"),
+            id="inconsistent ohlc",
+        ),
+        # Scenario B's invalid closes (D4 on #165): a close below the low as well.
+        pytest.param(
+            aaa(S4, 10.0, 10.0, 10.0, 0.0, 1000.0),
+            findings(
+                "AAA non_positive_price 1, first session 2026-03-06",
+                "AAA inconsistent_ohlc 1, first session 2026-03-06",
+            ),
+            id="zero close",
+        ),
+        pytest.param(
+            aaa(S4, 10.0, 10.0, 10.0, -1.0, 1000.0),
+            findings(
+                "AAA non_positive_price 1, first session 2026-03-06",
+                "AAA inconsistent_ohlc 1, first session 2026-03-06",
+            ),
+            id="negative close",
+        ),
+    ],
+)
+def test_a_fatal_data_quality_finding_at_period_end_fails_before_the_first_step(
+    data_root: Path, bad: Bar, message: str
+) -> None:
+    assert_fails_without_run_result(
+        make_config(snapshot_with(data_root, bad), LONG_AND_SHORT), data_root, RunError, message
+    )
+
+
+def test_a_fatal_finding_between_history_start_and_period_start_fails(data_root: Path) -> None:
+    # On history_start S0, before the period start S1: a refit reads it.
+    bad = aaa(S0, 0.0, 0.0, 0.0, 0.0, 1000.0)
+    assert_fails_without_run_result(
+        make_config(snapshot_with(data_root, bad), LONG_AND_SHORT),
+        data_root,
+        RunError,
+        findings("AAA non_positive_price 1, first session 2026-03-02"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("bad", "changes"),
+    [
+        pytest.param(
+            Bar(Instrument("CCC"), S2, 0.0, 0.0, 0.0, 0.0, 1000.0), {}, id="other instrument"
+        ),
+        pytest.param(
+            aaa(S0, 0.0, 0.0, 0.0, 0.0, 1000.0), {"history_start": S1}, id="before history start"
+        ),
+        pytest.param(
+            aaa(S4, 0.0, 0.0, 0.0, 0.0, 1000.0), {"period_end": S3}, id="after period end"
+        ),
+    ],
+)
+def test_a_finding_outside_the_runs_instruments_or_range_does_not_fail(
+    data_root: Path, bad: Bar, changes: dict[str, Session]
+) -> None:
+    # The positive control: the same bar inside the range fails (the tests above).
+    run(make_config(snapshot_with(data_root, bad), LONG_AND_SHORT, **changes), data_root=data_root)
+    assert len(visible_entries(data_root / "runs")) == 1
+
+
+@pytest.mark.parametrize(
+    ("bad", "missing", "described"),
+    [
+        pytest.param(None, S2, "AAA gaps 1, first session 2026-03-04", id="gaps"),
+        pytest.param(
+            aaa(S2, None, 10.0, 10.0, 10.0, 1000.0),
+            None,
+            "AAA nulls.open 1, first session 2026-03-04",
+            id="nulls",
+        ),
+        pytest.param(
+            aaa(S2, 10.0, 10.0, 10.0, 10.0, 0.0),
+            None,
+            "AAA zero_volume 1, first session 2026-03-04",
+            id="zero volume",
+        ),
+        # Returns +1 on S3 and -0.5 on S4.
+        pytest.param(
+            aaa(S3, 20.0, 20.0, 20.0, 20.0, 1000.0),
+            None,
+            "AAA outliers 2, first session 2026-03-05",
+            id="outliers",
+        ),
+    ],
+)
+def test_a_non_fatal_finding_is_logged_as_a_warning_and_the_run_succeeds(
+    data_root: Path, bad: Bar | None, missing: Session | None, described: str
+) -> None:
+    replaced = () if bad is None else (bad,)
+    snapshot_id = snapshot_with(data_root, *replaced, missing=missing)
+    run(make_config(snapshot_id, LONG_AND_SHORT), data_root=data_root)
+    assert len(visible_entries(data_root / "runs")) == 1
+    (log,) = (data_root / "logs").iterdir()
+    warnings = re.findall(
+        r"^\w{64} .* WARNING windtunnel\.run\.preconditions: (.*)$",
+        log.read_text(encoding="utf-8"),
+        re.MULTILINE,
+    )
+    assert warnings == [
+        "data-quality finding in [history_start, period_end] = [2026-03-02, 2026-03-06], "
+        f"not fatal: {described}"
+    ]
