@@ -60,7 +60,7 @@ import contract (D16) and the remaining open questions (D17).
 | Schema pin of `equity_curve` v1 | #176 |
 | Golden run `stage1` covers `equity_curve` (update reason 3) | #176 |
 | The report is written under `reports/` without network, from the artifact's `Decimal` values converted once, with benchmark and risk-free rate passed explicitly, and leaves the run result and artifacts unchanged | #177 |
-| The report refuses null returns | #177 |
+| The report refuses a run whose equity falls to or below zero | #177 |
 | The run A–Z demo runs twice with the report (`reproduced`) | #167 |
 
 ## Out of scope
