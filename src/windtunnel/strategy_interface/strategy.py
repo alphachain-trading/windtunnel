@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Protocol
 
-from windtunnel.kernel import ParamValue
+from windtunnel.kernel import Instrument, ParamValue
 from windtunnel.strategy_interface.decision_context import DecisionContext
 from windtunnel.strategy_interface.intent import Intent
 from windtunnel.strategy_interface.price_basis import PriceBasis
@@ -41,6 +41,13 @@ class Strategy(Protocol):
 
         The sessions the data view must hold at the first decision: those of
         `[history_start, period_start]`, both included (ADR 0005, Minimum history).
+        """
+        ...
+
+    @property
+    def required_instruments(self) -> frozenset[Instrument]:
+        """The instruments the strategy needs in the universe, computed from the
+        parameters; empty if it needs none. Checked by Run (ADR 0005, Universe and session).
         """
         ...
 

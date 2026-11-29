@@ -40,6 +40,11 @@ class _NoIntents:
     def min_history(self) -> int:
         return 1
 
+    @property
+    def required_instruments(self) -> frozenset[Instrument]:
+        """None; `NonFiniteStrategy` needs AAA."""
+        return frozenset()
+
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
         return ()
 
@@ -82,6 +87,11 @@ class NonFiniteStrategy(_NoIntents):
         self._value = float(value)
         self._in_update = lifecycle == "update"
         self._decisions = 0
+
+    @property
+    def required_instruments(self) -> frozenset[Instrument]:
+        """AAA, the instrument of its one leg."""
+        return frozenset({Instrument("AAA")})
 
     def refit(self, ctx: RefitContext) -> None:
         """No fitted state."""

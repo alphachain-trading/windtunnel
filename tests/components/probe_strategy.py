@@ -164,6 +164,11 @@ class ProbeStrategy:
     def min_history(self) -> int:
         return 1
 
+    @property
+    def required_instruments(self) -> frozenset[Instrument]:
+        """The instruments of its legs, from the parameter `instruments`."""
+        return frozenset(self._instruments)
+
     def refit(self, ctx: RefitContext) -> None:
         raise NotImplementedError("ProbeStrategy has no refit; use refit schedule never")
 

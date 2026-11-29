@@ -1,10 +1,11 @@
 """Run's preconditions on the snapshot (ADR 0002, Validation before the first step).
 
-They run after the components are built, because `min_history` belongs to the strategy
-instance, and before the backend starts, so they hold for every backend. A failed
-precondition raises `RunError` naming the check and the values. Snapshot integrity and
-the snapshot schema version are verified by the reader (ADR 0002, Immutability), and the
-ordering `history_start <= period_start <= period_end` by `RunConfig`.
+They run after the components are built, because `min_history` and
+`required_instruments` belong to the strategy instance, and before the backend starts, so
+they hold for every backend. A failed precondition raises `RunError` naming the check
+and the values. Snapshot integrity and the snapshot schema version are verified by the
+reader (ADR 0002, Immutability), and the ordering
+`history_start <= period_start <= period_end` by `RunConfig`.
 
 The calendar is the snapshot's sessions, so the dates being sessions of it also puts
 `[history_start, period_end]` inside the snapshot (D7 on #54).
@@ -33,6 +34,12 @@ def check_preconditions(config: RunConfig, snapshot: Snapshot, strategy: Strateg
     missing = [i for i in config.instruments if i not in known]
     if missing:
         raise RunError(f"instruments not in the snapshot: {', '.join(missing)}")
+
+    outside = sorted(strategy.required_instruments - set(config.instruments))
+    if outside:
+        raise RunError(
+            f"the strategy requires instruments not in the universe: {', '.join(outside)}"
+        )
 
     if str(strategy.price_basis) != snapshot.manifest.price_basis:
         raise RunError(

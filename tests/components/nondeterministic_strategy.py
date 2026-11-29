@@ -46,6 +46,11 @@ class NondeterministicStrategy:
     def min_history(self) -> int:
         return 1
 
+    @property
+    def required_instruments(self) -> frozenset[Instrument]:
+        """AAA, the instrument of its one leg."""
+        return frozenset({Instrument("AAA")})
+
     def refit(self, ctx: RefitContext) -> None:
         """No fitted state."""
 
