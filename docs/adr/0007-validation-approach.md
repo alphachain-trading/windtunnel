@@ -116,11 +116,11 @@ built with open_t ≠ close_{t−1}, so the conventions give different answers.
 - dividend: ±q·d on the long and the short leg at the ex-session.
 
 One further case runs the linear path with all three cost components non-zero. Seeded
-random paths are used only for smoke and determinism tests, never for known answers with
-a closed-form expected value. A known answer for a statistical estimate (e.g. a fitted
-hedge ratio) may run on seeded random paths with a fixed seed; its tolerance is derived
-by a Monte Carlo over seeds of the same generator, with the script in the issue or PR
-that adds the test.
+random paths are used for smoke and determinism tests and for known answers of
+statistical estimates, never for known answers with a closed-form expected value. A
+known answer of a statistical estimate (e.g. a fitted hedge ratio) runs on a fixed seed;
+its tolerance is derived by a Monte Carlo over seeds of the same generator, with the
+script in the issue or PR that adds the test.
 
 ### Hand-verifiable cases
 
