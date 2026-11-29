@@ -96,6 +96,11 @@ class LongShortStrategy:
     def min_history(self) -> int:
         return 1
 
+    @property
+    def required_instruments(self) -> frozenset[Instrument]:
+        """AAA and BBB, the instruments of its two intents; Run checks them against the universe."""
+        return frozenset({AAA, BBB})
+
     def refit(self, ctx: RefitContext) -> None:
         """No fitted state, so nothing to refit; the run config states `never`."""
 

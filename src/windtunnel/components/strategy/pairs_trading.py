@@ -1,0 +1,265 @@
+"""PairsTrading, Stage 2's strategy (#161; epic #160).
+
+One pair fixed in the run config (glossary: Pair). A refit estimates the hedge ratio β by
+OLS with intercept of the first leg's log close on the second's, in level space, and the
+mean and sample standard deviation of the spread s = log close₁ - β · log close₂ over
+the valid sessions of the last `lookback` calendar sessions (D1 on #18; D2, D8 on #161).
+A decision trades on the spread's z-score (D11 on #18): long spread (+1, -β) at
+z ≤ -entry_z, short spread (-1, +β) at z ≥ entry_z, at most one active intent;
+an active intent keeps the fitted state of its entry and closes at z ≥ -exit_z (long) or
+z ≤ exit_z (short) (D8 on #18).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Final
+
+import numpy as np
+from numpy.typing import NDArray
+
+from windtunnel.kernel import (
+    Instrument,
+    ParamValue,
+    Session,
+    check_param_keys,
+    decimal_param,
+    int_param,
+)
+from windtunnel.strategy_interface import (
+    BarField,
+    CloseIntent,
+    DataView,
+    DecisionContext,
+    Intent,
+    IntentStatus,
+    Leg,
+    OpenIntent,
+    PriceBasis,
+    RefitContext,
+)
+
+_KEYS: Final = frozenset({"pair", "lookback", "min_observations", "entry_z", "exit_z"})
+# The smallest window with a nonzero residual after a fit with intercept and slope.
+_MIN_WINDOW: Final = 3
+
+
+@dataclass(frozen=True, slots=True)
+class FittedState:
+    """A valid refit: its session, the hedge ratio and the spread's mean and sample
+    standard deviation (D6 on #161)."""
+
+    refit_session: Session
+    hedge_ratio: float
+    mean: float
+    standard_deviation: float
+
+    def strategy_reference(self) -> str:
+        """The canonical form recorded with an `open` (D6 on #161): a JSON object with
+        sorted keys, no whitespace, floats in their shortest round-trip form."""
+        return json.dumps(
+            {
+                "hedge_ratio": self.hedge_ratio,
+                "mean": self.mean,
+                "refit_session": self.refit_session.isoformat(),
+                "standard_deviation": self.standard_deviation,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+
+    def z_score(self, log_closes: NDArray[np.float64]) -> float:
+        """The z-score of the spread of one session's log closes (first, second)."""
+        spread = log_closes[0] - self.hedge_ratio * log_closes[1]
+        return float((spread - self.mean) / self.standard_deviation)
+
+
+@dataclass(frozen=True, slots=True)
+class _OpenedSpread:
+    """An intent the strategy opened: long or short spread, and the fitted state of its
+    entry (D8 on #18)."""
+
+    long: bool
+    fitted: FittedState
+
+
+def _log_closes(
+    view: DataView, pair: tuple[Instrument, Instrument], lookback: int
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """The log closes of the last `lookback` sessions (rows) of the pair (columns), NaN
+    where a session is invalid, and the validity mask: a session is valid if both legs
+    have a close > 0 (D2 on #161). The log is taken only where valid, so a missing close
+    or one ≤ 0 raises no RuntimeWarning; NaN compares as False."""
+    closes = view.bars(BarField.CLOSE, pair, lookback)
+    valid = (closes > 0).all(axis=1)
+    logs = np.full(closes.shape, np.nan)
+    np.log(closes, out=logs, where=valid[:, None])
+    return logs, valid
+
+
+def fit(
+    session: Session,
+    log_closes: NDArray[np.float64],
+    valid: NDArray[np.bool_],
+    min_observations: int,
+) -> FittedState | None:
+    """The fitted state of a window, or None if the fit is invalid (D2, D8 on #161).
+
+    Pure: OLS, mean and standard deviation use only the valid sessions (pairwise
+    deletion). Invalid with fewer than `min_observations` of them, if a leg's valid log
+    closes are all equal (detected on the inputs, since the mean of equal floats need
+    not equal them) or if the spread's standard deviation is 0.
+    """
+    rows = log_closes[valid]
+    if len(rows) < min_observations:
+        return None
+    first, second = rows[:, 0], rows[:, 1]
+    if np.ptp(first) == 0:
+        return None
+    if np.ptp(second) == 0:
+        return None
+    dx = second - second.mean()
+    hedge_ratio = float(dx @ (first - first.mean()) / (dx @ dx))
+    spread = first - hedge_ratio * second
+    standard_deviation = float(spread.std(ddof=1))
+    if standard_deviation == 0:
+        return None
+    return FittedState(session, hedge_ratio, float(spread.mean()), standard_deviation)
+
+
+class PairsTrading:
+    """Implements `Strategy`: pairs trading on the z-score of a refitted spread.
+
+    Parameters, all required (ADR 0004, no defaults):
+
+    - `pair`: an array of two distinct instrument IDs; the first is the reference leg
+      with weight 1. IDs are opaque (ADR 0002).
+    - `lookback`: int ≥ 3, the refit window in calendar sessions.
+    - `min_observations`: int with 3 ≤ `min_observations` ≤ `lookback`, the valid
+      sessions a refit needs.
+    - `entry_z` > 0 and `exit_z` with 0 ≤ `exit_z` < `entry_z`, `Decimal` (a str in TOML).
+
+    The refit schedule is the strategy entry's. `min_history` is `min_observations`, the
+    required instruments are the pair, the price basis `split_adjusted`. Whether an intent
+    is active comes from the intent book (D4 on #161); intent IDs are `pair-1`, `pair-2`,
+    … in the order of the opens.
+    """
+
+    @classmethod
+    def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
+        check_param_keys(params, _KEYS)
+        pair = params["pair"]
+        if not (
+            isinstance(pair, tuple) and len(pair) == 2 and all(isinstance(i, str) for i in pair)
+        ):
+            raise ValueError(f"pair must be an array of two instrument IDs, got {pair!r}")
+        if pair[0] == pair[1]:
+            raise ValueError(f"pair must hold two distinct instrument IDs, got {pair!r}")
+        lookback = int_param(params["lookback"], "lookback")
+        if lookback < _MIN_WINDOW:
+            raise ValueError(f"lookback must be >= {_MIN_WINDOW}, got {lookback!r}")
+        min_observations = int_param(params["min_observations"], "min_observations")
+        if not _MIN_WINDOW <= min_observations <= lookback:
+            raise ValueError(
+                f"min_observations must satisfy {_MIN_WINDOW} <= min_observations <= "
+                f"lookback ({lookback}), got {min_observations!r}"
+            )
+        entry_z = decimal_param(params["entry_z"], "entry_z")
+        if not entry_z > 0:
+            raise ValueError(f"entry_z must be > 0, got {params['entry_z']!r}")
+        exit_z = decimal_param(params["exit_z"], "exit_z")
+        if not 0 <= exit_z < entry_z:
+            raise ValueError(
+                f"exit_z must satisfy 0 <= exit_z < entry_z ({entry_z}), got {params['exit_z']!r}"
+            )
+        return {
+            "pair": pair,
+            "lookback": lookback,
+            "min_observations": min_observations,
+            "entry_z": entry_z,
+            "exit_z": exit_z,
+        }
+
+    def __init__(self, params: Mapping[str, ParamValue]) -> None:
+        normalized = self.normalize_params(params)
+        pair, lookback = normalized["pair"], normalized["lookback"]
+        min_observations = normalized["min_observations"]
+        entry_z, exit_z = normalized["entry_z"], normalized["exit_z"]
+        # normalize_params yields these types.
+        assert isinstance(pair, tuple) and isinstance(lookback, int)
+        assert isinstance(min_observations, int)
+        assert isinstance(entry_z, Decimal) and isinstance(exit_z, Decimal)
+        self._pair = (Instrument(str(pair[0])), Instrument(str(pair[1])))
+        self._lookback = lookback
+        self._min_observations = min_observations
+        self._entry_z = entry_z
+        self._exit_z = exit_z
+        self._fitted: FittedState | None = None
+        self._opened: dict[str, _OpenedSpread] = {}
+
+    @property
+    def price_basis(self) -> PriceBasis:
+        return PriceBasis.SPLIT_ADJUSTED
+
+    @property
+    def min_history(self) -> int:
+        return self._min_observations
+
+    @property
+    def required_instruments(self) -> frozenset[Instrument]:
+        return frozenset(self._pair)
+
+    def refit(self, ctx: RefitContext) -> None:
+        """Replace the fitted state by a valid fit of the window; otherwise keep it."""
+        logs, valid = _log_closes(ctx.data_view, self._pair, self._lookback)
+        fitted = fit(ctx.session, logs, valid, self._min_observations)
+        if fitted is not None:
+            self._fitted = fitted
+
+    def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
+        active = [e.intent_id for e in ctx.intent_book.values() if e.status is IntentStatus.ACTIVE]
+        if active:
+            # At most one: no open while an intent is active (D4 on #161).
+            (intent_id,) = active
+            return self._exit(ctx, intent_id)
+        return self._entry(ctx)
+
+    def _today(self, ctx: DecisionContext) -> NDArray[np.float64] | None:
+        """The decision session's log closes, or None if the session is invalid (D2)."""
+        logs, valid = _log_closes(ctx.data_view, self._pair, 1)
+        return logs[-1] if valid[-1] else None
+
+    def _exit(self, ctx: DecisionContext, intent_id: str) -> Sequence[Intent]:
+        opened = self._opened[intent_id]
+        today = self._today(ctx)
+        if today is None:
+            return ()
+        z = opened.fitted.z_score(today)
+        # Decimal on the left: Python compares it with a float exactly (D5 on #161).
+        exits = -self._exit_z <= z if opened.long else self._exit_z >= z
+        return (CloseIntent(intent_id),) if exits else ()
+
+    def _entry(self, ctx: DecisionContext) -> Sequence[Intent]:
+        fitted = self._fitted
+        if fitted is None:
+            return ()
+        today = self._today(ctx)
+        if today is None:
+            return ()
+        z = fitted.z_score(today)
+        if -self._entry_z >= z:
+            long = True
+        elif self._entry_z <= z:
+            long = False
+        else:
+            return ()
+        intent_id = f"pair-{len(self._opened) + 1}"
+        self._opened[intent_id] = _OpenedSpread(long, fitted)
+        sign = 1.0 if long else -1.0
+        first, second = self._pair
+        legs = (Leg(first, sign), Leg(second, -sign * fitted.hedge_ratio))
+        return (OpenIntent(intent_id, legs, 1.0, fitted.strategy_reference()),)

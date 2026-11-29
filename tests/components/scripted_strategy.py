@@ -162,6 +162,11 @@ class ScriptedStrategy:
     def min_history(self) -> int:
         return self._min_history
 
+    @property
+    def required_instruments(self) -> frozenset[Instrument]:
+        """None: the schedule may name any instrument, so tests can drive the pipeline's checks."""
+        return frozenset()
+
     def refit(self, ctx: RefitContext) -> None:
         """Nothing to refit."""
 
