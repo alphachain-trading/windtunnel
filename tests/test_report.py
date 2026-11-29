@@ -60,6 +60,7 @@ pytestmark = [
 
 AAA, BBB = Instrument("AAA"), Instrument("BBB")
 EXTRA_MESSAGE = "windtunnel.report needs the extra: pip install 'windtunnel[report]'"
+REPORTS = "reports"
 REFUSAL = "the report refuses a run whose equity falls to or below zero"
 
 
@@ -165,8 +166,15 @@ def shared(tmp_path_factory: pytest.TempPathFactory) -> SharedRun:
 
 
 def copy_of(shared: SharedRun, tmp_path: Path) -> Path:
-    """A copy of the shared run directory, under the same run ID."""
-    return Path(shutil.copytree(shared.run_dir, tmp_path / shared.run_dir.name))
+    """A copy of the shared run directory under the same run ID, without the `reports/`
+    that R4 writes into it, so no test depends on the order of the others."""
+    return Path(
+        shutil.copytree(
+            shared.run_dir,
+            tmp_path / shared.run_dir.name,
+            ignore=shutil.ignore_patterns(REPORTS),
+        )
+    )
 
 
 # --- R1: the report is written in its place ----------------------------------------------
