@@ -47,6 +47,10 @@ Amended: 2026-11-22 ([#65](https://github.com/alphachain-trading/windtunnel/issu
 "Primary and derived data" calls derived data recomputable, not regenerable; no behaviour
 change.
 
+Amended: 2026-11-29 ([#176](https://github.com/alphachain-trading/windtunnel/issues/176)):
+artifact tables may hold `date32` sessions and a ratio at scale 12; the format of
+`equity_curve` v1.
+
 ## Context
 
 [#10](https://github.com/alphachain-trading/windtunnel/issues/10) asks what a run result
@@ -321,7 +325,8 @@ that kind's computation changes. Each version directory holds `data.parquet`, on
 and `manifest.json` with exactly `kind`, `version` (`n`) and `fingerprint` (that of the
 run result it was derived from), in the canonical JSON of the run result's manifest. The
 table uses the run result's column types (Column types): decimal128 with precision 38,
-strings and `int64`. Persistence writes a version to a temporary directory
+strings, `int64` and `date32` for sessions; a ratio is decimal128(38, 12).
+Persistence writes a version to a temporary directory
 `artifacts/<kind>/.tmp-v<n>-*/`, the manifest last, and renames it to `v<n>/`; a version
 directory is never overwritten. Readers ignore `.tmp-*` entries; leftovers of a crash are
 not cleaned up.
@@ -365,6 +370,16 @@ drawdown, Calmar, Sharpe, …) as that kind; this decision fixes only its placem
 the list. `performance_metrics` v1 is a one-row table with `total_net_pnl` as
 decimal128(38, 6): the market value is a product of whole shares and marks at scale 6, so
 the total is exact at that scale and is not rounded.
+
+**Equity curve.** `equity_curve` v1 has one row per session of `ledger_cash`, keyed by
+`session` (`date32`): `equity` = `cash` + Σ(`quantity` × `mark_price`) of that session's
+`ledger_positions` rows, stale marks included, as decimal128(38, 6), exact like total net
+PnL; and `daily_return` = `equity` / previous `equity` − 1 as decimal128(38, 12), where
+the previous equity of the first session is the initial capital. The quotient is computed
+exactly as a fraction and rounded once to scale 12 with `ROUND_HALF_EVEN`; no `decimal`
+context takes part. Run does not stop when equity falls to or below zero (there is no
+margin model); `daily_return` is null where the previous equity is ≤ 0, and every
+consumer of the returns handles null explicitly.
 
 **Library inputs.** The inputs that common analysis libraries expect are derivable from
 the result tables without a result schema change: daily returns from equity (`cash` + Σ
