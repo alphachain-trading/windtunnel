@@ -55,7 +55,8 @@ the import-linter contracts of
 **Stage 1 scope of the native backend** (from #4): daily bars; the fill conventions of
 [ADR 0001](0001-causality-contract.md), all three declared, since
 [ADR 0007](0007-validation-approach.md) tests under each; one session loop with refits on
-the sessions the refit schedule picks and at the first session of the period; market orders only; no order book. It uses the
+the sessions the refit schedule picks and at the first session of the period; market
+orders only; no order book. It uses the
 reference session loop of `windtunnel.engine`.
 
 **Re-evaluation trigger.** An external backend is reconsidered only on real pain with

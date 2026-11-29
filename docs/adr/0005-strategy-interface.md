@@ -100,10 +100,10 @@ The sketch shows the contract, not final names or types.
 - `refit(ctx)` runs on the sessions the refit schedule picks within the period and at
   the first session of the period, at most once per session, before that session's
   `decide` (ADR 0001); never when the schedule is `never`. Its context holds the data
-  view, the universe and the session. It has no intent book and no feedback (ADR 0001). A refit
-  never produces intents. Whether the fitted state changes is the strategy's decision: a
-  refit may keep the previous fitted state, e.g. when an adopt condition in its
-  parameters is not met.
+  view, the universe and the session. It has no intent book and no feedback (ADR 0001).
+  A refit never produces intents. Whether the fitted state changes is the strategy's
+  decision: a refit may keep the previous fitted state, e.g. when an adopt condition in
+  its parameters is not met.
 - `decide(ctx)` runs on every session of the period. Its context holds the data view,
   the universe, the session, the intent book, the feedback since the last decision and
   the trace channel. It returns a list of intents, each a record of one of three types,
@@ -363,7 +363,8 @@ not assume full execution: the intent book shows filled quantities against the t
 
 The NautilusTrader adapter wraps the pipeline (ADR 0003). It maps `on_bar(t)` to
 `refit` (on refit sessions and at the first session of the period) and `decide`, and
-buffers `on_order_filled` and expiry events until step 1, where they reach Order management, which builds the next decision's
+buffers `on_order_filled` and expiry events until step 1, where they reach Order
+management, which builds the next decision's
 feedback and the intent book outside the backend (ADR 0001, ADR 0008). Nothing in the interface needs batch access to future bars.
 
 ## Consequences
