@@ -384,6 +384,8 @@ BUILT_INS = (
     ("borrow", "flat_borrow", "FlatBorrow"),
     ("slippage", "fixed_bps", "FixedBpsSlippage"),
 )
+# Every built-in, including the strategies, which have no component slot in a run config.
+EXPORTED = (*BUILT_INS, ("strategy", "pairs_trading", "PairsTrading"))
 
 
 @pytest.mark.parametrize(("kind", "module", "name"), BUILT_INS)
@@ -405,20 +407,22 @@ def test_a_strategy_named_by_an_internal_path_fails_before_the_run_id(
     data_root: Path, snapshot_id: str
 ) -> None:
     base = make_config(snapshot_id, LONG_AND_SHORT)
-    entry = replace(base.strategies[0], component="windtunnel.components.strategy.statarb:StatArb")
+    entry = replace(
+        base.strategies[0], component="windtunnel.components.strategy.pairs_trading:PairsTrading"
+    )
     config = replace(base, strategies=(entry,))
     with pytest.raises(
         RunConfigError,
         match=re.escape(
-            "component 'windtunnel.components.strategy.statarb:StatArb' is an internal path; "
-            "use the public path 'windtunnel.components.strategy:StatArb'"
+            "component 'windtunnel.components.strategy.pairs_trading:PairsTrading' is an "
+            "internal path; use the public path 'windtunnel.components.strategy:PairsTrading'"
         ),
     ):
         run(config, data_root=data_root, log_file=True)
     assert run_leaves_nothing(data_root)
 
 
-@pytest.mark.parametrize(("kind", "module", "name"), BUILT_INS)
+@pytest.mark.parametrize(("kind", "module", "name"), EXPORTED)
 def test_a_built_in_component_is_exported_from_its_kind_package(
     kind: str, module: str, name: str
 ) -> None:
