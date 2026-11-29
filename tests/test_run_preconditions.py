@@ -323,6 +323,16 @@ def aaa(session: Session, o: float | None, h: float, low: float, c: float, v: fl
     return Bar(AAA, session, o, h, low, c, v)
 
 
+def precondition_warnings(data_root: Path) -> list[str]:
+    """The messages of the WARNING lines of `windtunnel.run.preconditions` in the run log."""
+    (log,) = (data_root / "logs").iterdir()
+    return re.findall(
+        r"^\w{64} .* WARNING windtunnel\.run\.preconditions: (.*)$",
+        log.read_text(encoding="utf-8"),
+        re.MULTILINE,
+    )
+
+
 def findings(*described: str) -> str:
     return (
         re.escape(
@@ -351,7 +361,8 @@ def findings(*described: str) -> str:
             findings("AAA inconsistent_ohlc 1, first session 2026-03-06"),
             id="inconsistent ohlc",
         ),
-        # Scenario B's invalid closes (D4 on #165): a close below the low as well.
+        # The invalid closes of scenario B in tests/test_pairs_trading.py (D4 on #165): a
+        # close below the low as well.
         pytest.param(
             aaa(S4, 10.0, 10.0, 10.0, 0.0, 1000.0),
             findings(
@@ -376,6 +387,9 @@ def test_a_fatal_data_quality_finding_at_period_end_fails_before_the_first_step(
     assert_fails_without_run_result(
         make_config(snapshot_with(data_root, bad), LONG_AND_SHORT), data_root, RunError, message
     )
+    # The zero-price and the zero or negative close bars are also outliers; the positive
+    # control is the non-fatal test below.
+    assert precondition_warnings(data_root) == []
 
 
 def test_a_fatal_finding_between_history_start_and_period_start_fails(data_root: Path) -> None:
@@ -443,13 +457,7 @@ def test_a_non_fatal_finding_is_logged_as_a_warning_and_the_run_succeeds(
     snapshot_id = snapshot_with(data_root, *replaced, missing=missing)
     run(make_config(snapshot_id, LONG_AND_SHORT), data_root=data_root)
     assert len(visible_entries(data_root / "runs")) == 1
-    (log,) = (data_root / "logs").iterdir()
-    warnings = re.findall(
-        r"^\w{64} .* WARNING windtunnel\.run\.preconditions: (.*)$",
-        log.read_text(encoding="utf-8"),
-        re.MULTILINE,
-    )
-    assert warnings == [
+    assert precondition_warnings(data_root) == [
         "data-quality finding in [history_start, period_end] = [2026-03-02, 2026-03-06], "
         f"not fatal: {described}"
     ]
