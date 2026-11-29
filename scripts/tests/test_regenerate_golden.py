@@ -120,6 +120,10 @@ def manifest(repo: Path) -> dict[str, Any]:
     return value
 
 
+def artifact_kinds(repo: Path) -> list[str]:
+    return sorted(p.name for p in (repo / REFERENCE / "artifacts").iterdir())
+
+
 def snapshot_ids(repo: Path) -> list[str]:
     return sorted(p.name for p in (repo / SNAPSHOTS).iterdir())
 
@@ -276,7 +280,7 @@ def test_exactly_one_action_and_a_known_reason(repo: Path, args: tuple[str, ...]
     ("reason", "edits", "message"),
     [
         ("1", (BOOKING,), "reason 1 needs a schema version bump"),
-        ("3", (), "reason 3 needs an artifact version bump"),
+        ("3", (), "reason 3 needs a new artifact kind or a version bump"),
         ("3", (METRICS_BUMP, BOOKING), "reason 3 needs an unchanged fingerprint"),
         ("3", (METRICS_BUMP, AVERAGE_PRICE), "needs unchanged artifacts ['per_intent_pnl']"),
         ("4", (), "reason 4 needs at least one differing matched provenance field"),
@@ -298,6 +302,30 @@ def test_a_broken_expectation_is_refused(
     edit(repo, *edits)
     commit(repo)
     assert_refused(repo, ("--reason", reason), message)
+
+
+def test_reason_3_refuses_a_removed_artifact_kind(repo: Path) -> None:
+    # A kind the reference has and the run no longer writes; the bump alone would pass.
+    shutil.copytree(
+        repo / REFERENCE / "artifacts/per_intent_pnl", repo / REFERENCE / "artifacts/retired_kind"
+    )
+    edit(repo, METRICS_BUMP)
+    commit(repo)
+    assert_refused(
+        repo, ("--reason", "3"), "reason 3 refuses a removed artifact kind: ['retired_kind']"
+    )
+
+
+def test_reason_3_accepts_a_new_artifact_kind(repo: Path) -> None:
+    # The reference as if created before `performance_metrics` existed.
+    old = manifest(repo)
+    shutil.rmtree(repo / REFERENCE / "artifacts/performance_metrics")
+    commit(repo)
+    assert artifact_kinds(repo) == ["per_intent_pnl"]
+    result = regenerate(repo, "--reason", "3")
+    assert result.returncode == 0, result.stderr
+    assert artifact_kinds(repo) == ["per_intent_pnl", "performance_metrics"]
+    assert manifest(repo)["fingerprint"] == old["fingerprint"]
 
 
 def moved_strategy(repo: Path) -> None:
