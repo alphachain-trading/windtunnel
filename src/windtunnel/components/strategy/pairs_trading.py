@@ -8,6 +8,12 @@ A decision trades on the spread's z-score (D11 on #18): long spread (+1, -β) at
 z ≤ -entry_z, short spread (-1, +β) at z ≥ entry_z, at most one active intent;
 an active intent keeps the fitted state of its entry and closes at z ≥ -exit_z (long) or
 z ≤ exit_z (short) (D8 on #18).
+
+Unwind policy (#162; D9 on #18; D1, D2 on #162): an active intent is being unwound if a
+leg of its `open` did not fill or a `close` of it left a leg nonzero; the strategy then
+sends a `close` at every decision until the intent book shows the intent closed, without
+a valid close and whatever the z-score, since a `close` needs no price. It never retries
+an `open`, and opens nothing while an intent is active.
 """
 
 from __future__ import annotations
@@ -35,6 +41,7 @@ from windtunnel.strategy_interface import (
     DataView,
     DecisionContext,
     Intent,
+    IntentBookEntry,
     IntentStatus,
     Leg,
     OpenIntent,
@@ -101,6 +108,19 @@ def _log_closes(
     return logs, valid
 
 
+def _unwinding(entry: IntentBookEntry) -> bool:
+    """Whether an active intent is being unwound, from the intent book alone (D2 on #162).
+
+    A strength of None means a `close` was sent and the intent is still active (none is in
+    force after a `close`, ADR 0005, Intent book). A leg with a weight in force and filled
+    quantity 0 means an allocation of the `open` expired: a leg with a nonzero weight
+    never targets zero shares, such an intent is unsizable or vetoed (ADR 0003).
+    """
+    return entry.strength is None or any(
+        leg.weight is not None and leg.filled_quantity == 0 for leg in entry.legs
+    )
+
+
 def fit(
     session: Session,
     log_closes: NDArray[np.float64],
@@ -146,7 +166,10 @@ class PairsTrading:
     The refit schedule is the strategy entry's. `min_history` is `min_observations`, the
     required instruments are the pair, the price basis `split_adjusted`. Whether an intent
     is active comes from the intent book (D4 on #161); intent IDs are `pair-1`, `pair-2`,
-    … in the order of the opens.
+    … in the order of the opens. An active intent that is being unwound gets a `close` at
+    every decision until it is closed, regardless of the closes and the z-score (D1 on
+    #162); a decision session without a valid close of both legs otherwise gives no entry
+    and no z-score exit.
     """
 
     @classmethod
@@ -221,15 +244,18 @@ class PairsTrading:
             self._fitted = fitted
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
-        active = [e.intent_id for e in ctx.intent_book.values() if e.status is IntentStatus.ACTIVE]
+        active = [e for e in ctx.intent_book.values() if e.status is IntentStatus.ACTIVE]
         if active:
             # At most one: no open while an intent is active (D4 on #161).
-            (intent_id,) = active
-            return self._exit(ctx, intent_id)
+            (entry,) = active
+            if _unwinding(entry):
+                return (CloseIntent(entry.intent_id),)
+            return self._exit(ctx, entry.intent_id)
         return self._entry(ctx)
 
     def _today(self, ctx: DecisionContext) -> NDArray[np.float64] | None:
-        """The decision session's log closes, or None if the session is invalid (D2)."""
+        """The decision session's log closes, or None if the session is invalid (D2 on
+        #161)."""
         logs, valid = _log_closes(ctx.data_view, self._pair, 1)
         return logs[-1] if valid[-1] else None
 

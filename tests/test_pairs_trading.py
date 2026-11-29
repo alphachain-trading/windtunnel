@@ -32,8 +32,10 @@ from tests.synthetic_snapshots import build_snapshot
 from tests.test_run_preconditions import assert_fails_without_run_result
 from tests.test_walking_skeleton import run_leaves_nothing
 from windtunnel.kernel import (
+    AllocationOutcome,
     AuditRecordRow,
     ComponentConfig,
+    ExpiryReason,
     FateKind,
     FillConvention,
     InitialCapital,
@@ -74,13 +76,23 @@ def day(d: int) -> Session:
 INVALID: Final = "invalid"
 INVALID_KINDS: Final = ("missing bar", "null close", "zero close", "negative close")
 
-type Cell = str | float  # a log close as a decimal string, INVALID, or a literal close
+
+@dataclass(frozen=True, slots=True)
+class NullOpen:
+    """A bar with a null open and the log close `log_close`: an order expires at a (1, open)
+    fill slot there while the session's close stays valid (D4 on #162)."""
+
+    log_close: str
+
+
+# A log close as a decimal string, INVALID, a literal close, or a bar with a null open.
+type Cell = str | float | NullOpen
 
 
 @dataclass(frozen=True, slots=True)
 class Day:
     """One session of a hand-built path: the first leg's (BBB) and the second leg's (AAA)
-    log close as decimal strings, INVALID, or a literal close as a float."""
+    log close as decimal strings, INVALID, a literal close as a float, or a NullOpen."""
 
     session: Session
     first: Cell
@@ -93,6 +105,9 @@ def bar(instrument: Instrument, session: Session, cell: Cell, kind: str) -> Bar 
             return None
         close = {"null close": None, "zero close": 0.0, "negative close": -1.0}[kind]
         return Bar(instrument, session, 10.0, 10.0, 10.0, close, 1000.0)
+    if isinstance(cell, NullOpen):
+        price = math.exp(float(cell.log_close))
+        return Bar(instrument, session, None, price, price, price, 1000.0)
     price = cell if isinstance(cell, float) else math.exp(float(cell))
     return Bar(instrument, session, price, price, price, price, 1000.0)
 
@@ -175,6 +190,30 @@ def open_weights(tables: ResultTables, intent_id: str) -> dict[Instrument, float
         for leg in tables.audit_legs
         if leg.intent_id == intent_id and leg.session == row.session
     }
+
+
+type AllocationFact = tuple[Session, Instrument, AllocationOutcome, Session | None]
+
+
+def allocations(tables: ResultTables, intent_id: str) -> list[AllocationFact]:
+    """The intent's allocations as (decision session, instrument, outcome, fill session),
+    sorted; every expiry here is for a missing price."""
+    rows = [a for a in tables.allocations if a.intent_id == intent_id]
+    assert all(
+        a.expiry_reason is ExpiryReason.MISSING_PRICE
+        for a in rows
+        if a.outcome is AllocationOutcome.EXPIRED
+    )
+    return sorted((a.session, a.instrument, a.outcome, a.fill_session) for a in rows)
+
+
+def filled(tables: ResultTables, intent_id: str) -> dict[Instrument, int]:
+    """The intent's filled quantity per leg, summed over its filled allocations."""
+    quantities: dict[Instrument, int] = {}
+    for a in tables.allocations:
+        if a.intent_id == intent_id and a.outcome is AllocationOutcome.FILLED:
+            quantities[a.instrument] = quantities.get(a.instrument, 0) + a.quantity
+    return quantities
 
 
 def reference(tables: ResultTables, intent_id: str) -> dict[str, Any]:
@@ -309,6 +348,139 @@ def test_after_a_vetoed_open_the_next_decision_opens_a_new_intent(data_root: Pat
     ]
     assert open_weights(tables, "pair-2") == {BBB: 1.0, AAA: pytest.approx(-0.5, rel=REL)}
     assert_fit(reference(tables, "pair-2"), day(6), 0.5, 1.0, math.sqrt(0.0002))
+
+
+# --- Scenario E: unwind on a one-sided fill (#162; D9 on #18; D1-D4 on #162) ------------
+#
+# Path A and its fit of 03-06 (β 0.5, mean 1, sd sqrt(0.0002)); pair-1 opens long on
+# 03-10 and fills at the open of 03-11 under fill convention (1, open). An intent is
+# closed when its last record is a close and every leg's filled allocations sum to 0.
+# A missing bar at a fill slot is also the bar of the next decision session, so the
+# unwind close there goes out without a valid close (D1 on #162); a null open lets the
+# order expire while the session's close stays valid (D4 on #162).
+
+FILLED, EXPIRED = AllocationOutcome.FILLED, AllocationOutcome.EXPIRED
+
+
+def with_days(*days: Day) -> tuple[Day, ...]:
+    """Path A with the given sessions replaced."""
+    by_session = {d.session: d for d in days}
+    return tuple(by_session.get(d.session, d) for d in PATH_A)
+
+
+# Test 1: AAA's bar is missing on 03-11, the fill slot of the open. BBB fills, AAA
+# expires; 03-11 has no valid close, yet the unwind close goes out there (D1 on #162) and
+# fills BBB at the open of 03-12. 03-12: z -0.707, pair-1 closed, nothing opens.
+# Expiry ignored: no close (03-12 is no exit), BBB stays held; the open retried under a
+# new intent ID: an open pair-2 on 03-11; an update instead of a close: an UPDATE on
+# 03-11; an unwind close only on a session with valid closes: a close on 03-12 whose
+# fill slot lies after the period end.
+
+
+def test_an_expired_leg_of_an_open_is_closed_at_the_next_decision(data_root: Path) -> None:
+    path = with_days(Day(day(11), "2.58", INVALID))
+    snapshot_id = snapshot(data_root, path)
+    tables = tables_of(data_root, config(snapshot_id, day(2), day(5), day(12), params()))
+    assert records(tables) == [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-1", day(11), CLOSE, PASSED),
+    ]
+    assert allocations(tables, "pair-1") == [
+        (day(10), AAA, EXPIRED, day(11)),
+        (day(10), BBB, FILLED, day(11)),
+        (day(11), BBB, FILLED, day(12)),
+    ]
+    assert filled(tables, "pair-1") == {BBB: 0}
+
+
+# Test 2: 03-12 y 2.45, z 0.000 under the entry fit: close on 03-12, fill slot 03-13.
+# 03-13: z -0.990 under the entry fit (no exit); 03-16 is (2.58, 3.2), z -1.414 under the
+# entry fit, and +0.756 (missing bar) or +0.938 (null open) under the refit of 03-13, so
+# nothing opens on 03-16. The close of 03-12 expires on one or both legs at 03-13; the
+# close is sent again on 03-13 and fills at the open of 03-16.
+# The own close treated as done: no close on 03-13, AAA (or both legs) stays held; a
+# re-send only on a session with valid closes: [missing bar] a close on 03-16 whose fill
+# slot lies after the period end; a re-send only on the exit condition: no close on 03-13
+# (invalid, or z -0.990) or 03-16 (z -1.414), in every variant. After a close no leg has
+# a weight in force, so the strength None is the only sign of the unwind in all three
+# variants; [both legs, null open] is kept by D4 on #162.
+
+PATH_E2_BASE: Final = (Day(day(12), "2.45", "2.9"), Day(day(16), "2.58", "3.2"))
+EXPIRED_CLOSE: Final = {
+    "missing bar": (Day(day(13), "2.486", INVALID), (AAA,)),
+    "null open": (Day(day(13), "2.486", NullOpen("3.0")), (AAA,)),
+    "both legs, null open": (Day(day(13), NullOpen("2.486"), NullOpen("3.0")), (AAA, BBB)),
+}
+
+
+@pytest.mark.parametrize("variant", list(EXPIRED_CLOSE))
+def test_an_expired_close_is_sent_again_at_the_next_decision(data_root: Path, variant: str) -> None:
+    changed_day, expired_legs = EXPIRED_CLOSE[variant]
+    snapshot_id = snapshot(data_root, with_days(*PATH_E2_BASE, changed_day))
+    tables = tables_of(data_root, config(snapshot_id, day(2), day(5), day(16), params()))
+    assert records(tables) == [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-1", day(12), CLOSE, PASSED),
+        ("pair-1", day(13), CLOSE, PASSED),
+    ]
+    assert allocations(tables, "pair-1") == [
+        (day(10), AAA, FILLED, day(11)),
+        (day(10), BBB, FILLED, day(11)),
+        *(
+            (day(12), leg, EXPIRED if leg in expired_legs else FILLED, day(13))
+            for leg in (AAA, BBB)
+        ),
+        *((day(13), leg, FILLED, day(16)) for leg in expired_legs),
+    ]
+    assert filled(tables, "pair-1") == {AAA: 0, BBB: 0}
+
+
+# Test 3: 03-11 y 2.57, AAA with a null open: z -2.121, beyond -entry_z, on 03-11, the
+# session of the unwind close; 03-12 y 2.42: z -2.121 again. Positive control: once
+# pair-1 is closed, the same z opens pair-2 on 03-12 (its fill slot lies after the
+# period end). An open beside the unwinding close, or a one-sided intent counted as no
+# active intent, opens pair-2 on 03-11.
+
+
+def test_no_open_while_an_intent_is_unwound(data_root: Path) -> None:
+    path = with_days(Day(day(11), "2.57", NullOpen("3.2")), Day(day(12), "2.42", "2.9"))
+    snapshot_id = snapshot(data_root, path)
+    tables = tables_of(data_root, config(snapshot_id, day(2), day(5), day(12), params()))
+    assert records(tables) == [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-1", day(11), CLOSE, PASSED),
+        ("pair-2", day(12), OPEN, PASSED),
+    ]
+    assert allocations(tables, "pair-1") == [
+        (day(10), AAA, EXPIRED, day(11)),
+        (day(10), BBB, FILLED, day(11)),
+        (day(11), BBB, FILLED, day(12)),
+    ]
+    assert filled(tables, "pair-1") == {BBB: 0}
+    assert open_weights(tables, "pair-2") == {BBB: 1.0, AAA: pytest.approx(-0.5, rel=REL)}
+    assert_fit(reference(tables, "pair-2"), day(6), 0.5, 1.0, math.sqrt(0.0002))
+
+
+# Test 4 (D3 on #162): both bars are missing on 03-11, so both allocations of the open
+# expire and pair-1 is final (expired), holding nothing; 03-12 y 2.42: z -2.121 opens
+# pair-2. The unwind check applied to a final intent sends a close of an intent that is
+# not active, which fails the run.
+
+
+def test_after_an_open_whose_allocations_all_expired_a_later_decision_opens_a_new_intent(
+    data_root: Path,
+) -> None:
+    path = with_days(Day(day(11), INVALID, INVALID), Day(day(12), "2.42", "2.9"))
+    snapshot_id = snapshot(data_root, path)
+    tables = tables_of(data_root, config(snapshot_id, day(2), day(5), day(12), params()))
+    assert records(tables) == [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-2", day(12), OPEN, PASSED),
+    ]
+    assert allocations(tables, "pair-1") == [
+        (day(10), AAA, EXPIRED, day(11)),
+        (day(10), BBB, EXPIRED, day(11)),
+    ]
 
 
 # --- Scenario B: missing data (D2 on #161), per kind of invalid close -------------------

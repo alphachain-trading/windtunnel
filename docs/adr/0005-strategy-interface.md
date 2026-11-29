@@ -32,6 +32,9 @@ Amended: 2026-11-29 ([#161](https://github.com/alphachain-trading/windtunnel/iss
 `min_history` counts the sessions up to and including the period start; the strategy
 declares its required instruments.
 
+Amended: 2026-11-29 ([#162](https://github.com/alphachain-trading/windtunnel/issues/162)):
+unwind policies are strategy code; every built-in multi-leg strategy has one.
+
 ## Context
 
 [#9](https://github.com/alphachain-trading/windtunnel/issues/9) asks what a strategy
@@ -237,8 +240,11 @@ fill slot (e.g. a halt or delisting) or a fill slot after the period end.
 force-closes; it makes the state visible (`expired(reason)` in the feedback, filled ≠
 target in the intent book). A strategy with multi-leg intents needs an explicit policy,
 e.g. retry the missing legs by `update` for up to k sessions, then `close`. Such
-policies belong to [#19](https://github.com/alphachain-trading/windtunnel/issues/19); the
-StatArb reference strategy must have one. The portfolio-level safety net belongs to
+policies are strategy code (see Boundary to StatArb building blocks); every built-in
+strategy with multi-leg intents has one: Pairs trading
+([#162](https://github.com/alphachain-trading/windtunnel/issues/162)), the StatArb
+reference strategy ([#19](https://github.com/alphachain-trading/windtunnel/issues/19)).
+The portfolio-level safety net belongs to
 [#38](https://github.com/alphachain-trading/windtunnel/issues/38).
 
 ### Intent book
