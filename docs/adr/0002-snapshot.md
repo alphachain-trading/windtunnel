@@ -54,6 +54,12 @@ paragraph "Data-quality report") and refuses non-finite floats; the snapshot der
 market data; a search by snapshot request skips snapshots of another
 `snapshot_schema_version`; data-quality checks are no longer an open point.
 
+Amended: 2026-11-29 ([#165](https://github.com/alphachain-trading/windtunnel/issues/165)):
+Run fails before the first step when the run's instruments have a finding in
+`non_positive_price`, `negative_volume` or `inconsistent_ohlc` from `history_start` to
+`period_end`; other findings there are logged as warnings. Whether a run fails on the
+data-quality report is no longer an open point.
+
 ## Context
 
 Every run is bound to a frozen market-data snapshot, and no live data enters a run or a
@@ -147,7 +153,8 @@ under `split_adjusted` a correctly adjusted split shows no jump, so a jump there
 finding. `outliers` also holds `returns`, the number of returns computed, and the signed
 `min` and `max` of the outlier returns, null without outliers. All-zero volume
 (`zero_volume` equal to `bars`) usually means that the source has no volume for the
-instrument. Whether a run fails on a report is not decided.
+instrument. The report never rejects a snapshot; Run refuses a run on some of its
+categories (see Validation before the first step).
 
 **Price basis.** The manifest's `price_basis` is `split_adjusted` now, and the snapshot schema
 allows `raw` later. Prices and dividends are split-adjusted, not dividend-adjusted;
@@ -206,7 +213,17 @@ it is outside every run result, mutable and never read by a run.
 
 **Validation before the first step.** Run fails fast if the run config's
 instruments or period are not contained in the snapshot, or if the snapshot's price
-basis differs from the one the strategy declares.
+basis differs from the one the strategy declares. It also fails if the run's instruments
+have a finding in `non_positive_price`, `negative_volume` or `inconsistent_ohlc` from
+`history_start` to `period_end`, both included: values no market can produce. The range
+starts at `history_start` because a refit reads data before the period. The error names
+each instrument and category with its count and first session. The stored report counts
+over each instrument's whole span and keeps only the first sessions, so Run recomputes the
+report on the bars of the run's instruments in that range with the writer's function.
+The other categories do not fail the run: gaps and nulls are handled by fixed Engine rules
+or by the strategy (ADR 0005), zero volume and large moves are real market events. Each of
+them with a count above zero in that range is logged as a warning in the run log, with
+the instrument, the count and the first session.
 
 **Trading calendar.** A run's trading calendar is the snapshot's calendar, limited by
 the run's period. It is fully determined by the snapshot ID, so it is explicit without
@@ -262,9 +279,9 @@ snapshot is not imported: its prices are total-return-adjusted and it stores no 
 - Rules out: filled or derived market data in a snapshot, editing a snapshot in place,
   snapshots spanning several sources or exchanges, and using the download cache in a
   run.
-- Open points, not decided here: whether a run fails on the data-quality report;
-  several sources or mixing sources within one snapshot; intraday data; the `raw`
-  price basis with split booking; permanent instrument IDs and survivorship bias;
+- Open points, not decided here: several sources or mixing sources within one
+  snapshot; intraday data; the `raw` price basis with split booking; permanent
+  instrument IDs and survivorship bias;
   several exchanges or calendars (preferred direction, not a decision: a snapshot stays
   single-exchange; multi-market runs use several snapshots); several currencies (Stage 1 assumes USD); sharing
   snapshots across machines (rsync, object storage); dividend declaration dates for an

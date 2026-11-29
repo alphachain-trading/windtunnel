@@ -74,7 +74,7 @@ def day(d: int) -> Session:
 
 # An invalid close of one leg on one session, by kind (D2 on #161).
 INVALID: Final = "invalid"
-INVALID_KINDS: Final = ("missing bar", "null close", "zero close", "negative close")
+INVALID_KINDS: Final = ("missing bar", "null close")
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,8 +103,7 @@ def bar(instrument: Instrument, session: Session, cell: Cell, kind: str) -> Bar 
     if cell == INVALID:
         if kind == "missing bar":
             return None
-        close = {"null close": None, "zero close": 0.0, "negative close": -1.0}[kind]
-        return Bar(instrument, session, 10.0, 10.0, 10.0, close, 1000.0)
+        return Bar(instrument, session, 10.0, 10.0, 10.0, None, 1000.0)
     if isinstance(cell, NullOpen):
         price = math.exp(float(cell.log_close))
         return Bar(instrument, session, None, price, price, price, 1000.0)
@@ -523,7 +522,7 @@ PATH_B: Final = (
 def test_invalid_closes_are_deleted_pairwise_and_block_a_decision(
     data_root: Path, kind: str
 ) -> None:
-    # A close <= 0 counts as missing, without a RuntimeWarning (module filter).
+    # A missing or null close counts as missing, without a RuntimeWarning (module filter).
     snapshot_id = snapshot(data_root, PATH_B, kind)
     tables = tables_of(
         data_root,

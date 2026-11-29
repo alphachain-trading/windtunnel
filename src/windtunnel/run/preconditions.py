@@ -9,17 +9,38 @@ reader (ADR 0002, Immutability), and the ordering
 
 The calendar is the snapshot's sessions, so the dates being sessions of it also puts
 `[history_start, period_end]` inside the snapshot (D7 on #54).
+
+The data-quality check covers the run's instruments from `history_start` to `period_end`,
+not only the period, because a refit reads data before the period starts (D14 on #18).
+The stored report counts over each instrument's whole span, so the report is recomputed on
+those bars (D2 on #165). A finding in a fatal category fails the run; any other finding is
+logged as a warning (D1, D3 on #165).
 """
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Mapping
+from dataclasses import fields
 from datetime import date
-from typing import cast
+from typing import Final, cast
 
-from windtunnel.kernel import RunConfig
+import pyarrow.compute as pc
+
+from windtunnel.kernel import Instrument, RunConfig
 from windtunnel.run.errors import RunError
-from windtunnel.snapshot import Snapshot
+from windtunnel.snapshot import (
+    Category,
+    InstrumentDataQuality,
+    Snapshot,
+    data_quality_report,
+)
 from windtunnel.strategy_interface import Strategy
+
+_logger = logging.getLogger(__name__)
+
+# Values no market can produce (D1 on #165), in the field order of InstrumentDataQuality.
+FATAL_CATEGORIES: Final = ("non_positive_price", "negative_volume", "inconsistent_ohlc")
 
 
 def check_preconditions(config: RunConfig, snapshot: Snapshot, strategy: Strategy) -> None:
@@ -56,3 +77,46 @@ def check_preconditions(config: RunConfig, snapshot: Snapshot, strategy: Strateg
             f"[history_start, period_start] = [{config.history_start}, {config.period_start}] "
             f"holds {history} sessions, the strategy needs min_history {strategy.min_history}"
         )
+
+    _check_data_quality(config, snapshot)
+
+
+def _check_data_quality(config: RunConfig, snapshot: Snapshot) -> None:
+    window = f"[history_start, period_end] = [{config.history_start}, {config.period_end}]"
+    findings = [
+        (instrument, name, category)
+        for instrument, quality in sorted(_report(config, snapshot).items())
+        for name, category in _categories(quality)
+        if category.count > 0
+    ]
+    fatal = [f for f in findings if f[1] in FATAL_CATEGORIES]
+    if fatal:
+        raise RunError(
+            f"data-quality findings in {window}: " + "; ".join(_describe(*f) for f in fatal)
+        )
+    for finding in findings:
+        _logger.warning("data-quality finding in %s, not fatal: %s", window, _describe(*finding))
+
+
+def _report(config: RunConfig, snapshot: Snapshot) -> Mapping[Instrument, InstrumentDataQuality]:
+    """The data-quality report on the run's instruments, both ends of the range included."""
+    session = pc.field("session")
+    in_range = (session >= config.history_start) & (session <= config.period_end)
+    bars = snapshot.bars.filter(pc.field("instrument").isin(list(config.instruments)) & in_range)
+    return data_quality_report(bars, snapshot.calendar.filter(in_range)).instruments
+
+
+def _categories(quality: InstrumentDataQuality) -> list[tuple[str, Category]]:
+    """Every category in field order; `nulls` per column, as `nulls.<column>`."""
+    categories: list[tuple[str, Category]] = []
+    for field in fields(quality):
+        value = getattr(quality, field.name)
+        if field.name == "nulls":
+            categories += [(f"nulls.{column}", c) for column, c in value.items()]
+        elif isinstance(value, Category):
+            categories.append((field.name, value))
+    return categories
+
+
+def _describe(instrument: Instrument, name: str, category: Category) -> str:
+    return f"{instrument} {name} {category.count}, first session {category.example_sessions[0]}"

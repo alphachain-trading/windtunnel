@@ -11,6 +11,7 @@ from windtunnel.snapshot.data_quality import (
     DataQualityReport,
     InstrumentDataQuality,
     OutlierCategory,
+    data_quality_report,
 )
 from windtunnel.snapshot.errors import (
     SnapshotError,
@@ -57,6 +58,7 @@ __all__ = [
     "SyntheticParameters",
     "YfinanceParameters",
     "build_snapshot",
+    "data_quality_report",
     "find_snapshot",
     "read_snapshot",
     "write_snapshot",
