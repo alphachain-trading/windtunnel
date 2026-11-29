@@ -263,7 +263,11 @@ def test_a_run_that_is_not_reproducible_is_refused(repo: Path) -> None:
 def test_an_undeclared_artifact_kind_is_refused(repo: Path) -> None:
     edit(repo, ("scripts/golden_run.py", '    "performance_metrics": (),\n', ""))
     commit(repo)
-    assert_refused(repo, ("--reason", "2"), "artifact kinds differ: declared ['per_intent_pnl']")
+    assert_refused(
+        repo,
+        ("--reason", "2"),
+        "artifact kinds differ: declared ['equity_curve', 'per_intent_pnl']",
+    )
 
 
 @pytest.mark.parametrize("args", [(), ("--initial", "--reason", "2"), ("--reason", "6")])
@@ -282,7 +286,11 @@ def test_exactly_one_action_and_a_known_reason(repo: Path, args: tuple[str, ...]
         ("1", (BOOKING,), "reason 1 needs a schema version bump"),
         ("3", (), "reason 3 needs a new artifact kind or a version bump"),
         ("3", (METRICS_BUMP, BOOKING), "reason 3 needs an unchanged fingerprint"),
-        ("3", (METRICS_BUMP, AVERAGE_PRICE), "needs unchanged artifacts ['per_intent_pnl']"),
+        (
+            "3",
+            (METRICS_BUMP, AVERAGE_PRICE),
+            "needs unchanged artifacts ['equity_curve', 'per_intent_pnl']",
+        ),
         ("4", (), "reason 4 needs at least one differing matched provenance field"),
         (
             "4",
@@ -318,13 +326,13 @@ def test_reason_3_refuses_a_removed_artifact_kind(repo: Path) -> None:
 
 def test_reason_3_accepts_a_new_artifact_kind(repo: Path) -> None:
     # The reference as if created before `performance_metrics` existed.
-    old = manifest(repo)
+    old, kinds = manifest(repo), artifact_kinds(repo)
     shutil.rmtree(repo / REFERENCE / "artifacts/performance_metrics")
     commit(repo)
-    assert artifact_kinds(repo) == ["per_intent_pnl"]
+    assert "performance_metrics" not in artifact_kinds(repo)
     result = regenerate(repo, "--reason", "3")
     assert result.returncode == 0, result.stderr
-    assert artifact_kinds(repo) == ["per_intent_pnl", "performance_metrics"]
+    assert artifact_kinds(repo) == kinds
     assert manifest(repo)["fingerprint"] == old["fingerprint"]
 
 

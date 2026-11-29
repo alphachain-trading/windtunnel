@@ -37,6 +37,7 @@ MAX_CELLS: Final = 10
 # The key of each artifact kind's table. The kinds must equal those of the reference and
 # of the actual run result (D14 on #67).
 ARTIFACT_KEYS: Final[Mapping[str, tuple[str, ...]]] = {
+    "equity_curve": ("session",),
     "per_intent_pnl": ("strategy_id", "intent_id", "instrument"),
     "performance_metrics": (),
 }

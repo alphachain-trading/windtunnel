@@ -45,9 +45,11 @@ from windtunnel.analysis import (
     AnalysisError,
     PerIntentPnlRow,
     analyse_run,
+    read_equity_curve,
     read_per_intent_pnl,
     read_performance_metrics,
 )
+from windtunnel.analysis import equity_curve as equity_curve_module
 from windtunnel.analysis import per_intent_pnl as per_intent_pnl_module
 from windtunnel.analysis import performance_metrics as performance_metrics_module
 from windtunnel.kernel import (
@@ -73,6 +75,7 @@ from windtunnel.run import OnExistingRun, run
 AAA, BBB = Instrument("AAA"), Instrument("BBB")
 PER_INTENT = Path("artifacts/per_intent_pnl")
 METRICS = Path("artifacts/performance_metrics")
+EQUITY_CURVE = Path("artifacts/equity_curve")
 
 
 @pytest.fixture
@@ -452,3 +455,22 @@ def test_the_performance_metrics_schema_is_pinned_to_its_version(tmp_path: Path)
     ), pin_message("performance_metrics", "PERFORMANCE_METRICS_VERSION", "ADR 0006, Artifacts")
     # The input stays non-trivial: 913.50 + 5 * 9.876543 - 4 * 20.123456 - 1000.00 != 0.
     assert read_performance_metrics(run_dir).total_net_pnl != 0
+
+
+def test_the_equity_curve_schema_is_pinned_to_its_version(tmp_path: Path) -> None:
+    run_dir = pin_run_dir(tmp_path)
+    module = equity_curve_module
+
+    assert (
+        module.EQUITY_CURVE_VERSION,
+        artifact_schema_digest(module.EQUITY_CURVE_KIND, module.COLUMNS),
+        artifact_content_digest(run_dir / EQUITY_CURVE / "v1"),
+    ) == (
+        1,
+        "c57e4e62324e056d05afaeafbb73306d93dcd4dcc5eb9522ff831038f8ac9e0c",
+        "d4c7e45bff66c29b01797e892666856dccd41454ea83171a05bf71cf4c5a729b",
+    ), pin_message("equity_curve", "EQUITY_CURVE_VERSION", "ADR 0006, Artifacts")
+    # The input stays non-trivial: two sessions, a non-zero return,
+    # 913.50 + 5 * 9.876543 - 4 * 20.123456 = 882.388891 against 1000.00.
+    rows = read_equity_curve(run_dir)
+    assert [r.daily_return for r in rows] == [Decimal("0E-12"), Decimal("-0.117611109000")]

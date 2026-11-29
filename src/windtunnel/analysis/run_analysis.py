@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from windtunnel.analysis import equity_curve as ec
 from windtunnel.analysis import per_intent_pnl as pip
 from windtunnel.analysis import performance_metrics as pm
 from windtunnel.analysis.artifacts import store_artifact
@@ -29,5 +30,11 @@ def analyse_run(run_dir: Path) -> pm.PerformanceMetrics:
         ArtifactManifest(pip.PER_INTENT_PNL_KIND, pip.PER_INTENT_PNL_VERSION, stored.fingerprint),
         pip.COLUMNS,
         pip.to_artifact_rows(pip.per_intent_pnl(stored.tables.allocations)),
+    )
+    store_artifact(
+        run_dir,
+        ArtifactManifest(ec.EQUITY_CURVE_KIND, ec.EQUITY_CURVE_VERSION, stored.fingerprint),
+        ec.COLUMNS,
+        ec.to_artifact_rows(ec.equity_curve(stored, run_dir)),
     )
     return metrics
