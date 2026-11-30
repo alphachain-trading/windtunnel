@@ -28,9 +28,15 @@ from windtunnel.run import load_run_config, run
 
 GOLDEN_RUNS: Final = Path("tests/fixtures/golden")
 
-# D1 on #67; only float columns, decimal columns compare exactly.
+# The tolerance (D1 on #67) of float columns and of the numbers inside a JSON strategy
+# reference; all other columns compare exactly.
 REL_TOL: Final = 1e-12
 ABS_TOL: Final = 1e-12
+
+# The string columns holding a strategy's reference: in the tolerance mode, values that parse
+# as JSON on both sides compare structurally, with the tolerance for their numbers (D2 on
+# #166).
+JSON_COLUMNS: Final = frozenset({("audit_records", "strategy_reference")})
 
 MAX_CELLS: Final = 10
 
@@ -225,12 +231,51 @@ class Differences:
         return bool(self.structure or self.cells)
 
 
-def _close(reference: Any, actual: Any, kind: pa.DataType, mode: ComparisonMode) -> bool:
+def _close(
+    reference: Any, actual: Any, kind: pa.DataType, mode: ComparisonMode, is_json: bool
+) -> bool:
     if reference is None or actual is None:
         return reference is actual
     if mode is ComparisonMode.TOLERANCE and pa.types.is_float64(kind):
         return math.isclose(reference, actual, rel_tol=REL_TOL, abs_tol=ABS_TOL)
+    if mode is ComparisonMode.TOLERANCE and is_json and reference != actual:
+        pairs = _json_number_pairs(reference, actual)
+        return pairs is not None and all(
+            math.isclose(r, a, rel_tol=REL_TOL, abs_tol=ABS_TOL) for r, a in pairs
+        )
     return bool(reference == actual)
+
+
+def _json_number_pairs(reference: str, actual: str) -> list[tuple[float, float]] | None:
+    """The numbers at the same place in two JSON texts; None unless both parse and their
+    keys, structure and non-numbers are equal."""
+    try:
+        return _number_pairs(json.loads(reference), json.loads(actual))
+    except json.JSONDecodeError:
+        return None
+
+
+def _number_pairs(reference: Any, actual: Any) -> list[tuple[float, float]] | None:
+    def is_number(value: Any) -> bool:
+        return isinstance(value, int | float) and not isinstance(value, bool)
+
+    if is_number(reference) and is_number(actual):
+        return [(reference, actual)]
+    if isinstance(reference, dict) and isinstance(actual, dict):
+        if list(reference) != list(actual):
+            return None
+        reference, actual = list(reference.values()), list(actual.values())
+    if isinstance(reference, list) and isinstance(actual, list):
+        if len(reference) != len(actual):
+            return None
+        pairs: list[tuple[float, float]] = []
+        for parts in zip(reference, actual, strict=True):
+            found = _number_pairs(*parts)
+            if found is None:
+                return None
+            pairs += found
+        return pairs
+    return [] if type(reference) is type(actual) and reference == actual else None
 
 
 def _is_number(kind: pa.DataType) -> bool:
@@ -282,12 +327,18 @@ def compare_table(
     for k in (k for k in reference_rows if k in actual_rows):
         for column, kind in shared.items():
             expected, value = reference_rows[k][column], actual_rows[k][column]
-            if expected is not None and value is not None and _is_number(kind):
-                deviation = abs(value - expected)
+            is_json = (name, column) in JSON_COLUMNS
+            if expected is not None and value is not None:
+                pairs: Sequence[tuple[Any, Any]] = []
+                if _is_number(kind):
+                    pairs = [(expected, value)]
+                elif is_json:
+                    pairs = _json_number_pairs(expected, value) or []
+                deviation = max((abs(a - r) for r, a in pairs), default=0)
                 where = f"{name}.{column}"
                 if deviation and deviation > result.deviations.get(where, 0):
                     result.deviations[where] = deviation
-            if not _close(expected, value, kind, mode):
+            if not _close(expected, value, kind, mode, is_json):
                 result.add_cell(name, f"{column} {_shown(k)}: actual {value}, expected {expected}")
 
 
@@ -422,8 +473,8 @@ def compare(name: str, reference: Path, actual: Path, mode: ComparisonMode) -> C
     mode.
 
     Bit-exact: the fingerprints must be equal; the digests name the differing tables.
-    Tolerance: table-wise, float columns within the tolerance. The artifacts are compared
-    in both.
+    Tolerance: table-wise, float columns and the numbers inside a JSON strategy reference
+    within the tolerance. The artifacts are compared in both.
     """
     manifests = read_json(reference / "manifest.json"), read_json(actual / "manifest.json")
     result = Differences()
