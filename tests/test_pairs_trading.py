@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -734,6 +734,270 @@ def test_a_dividend_in_a_gap_is_credited_at_the_next_valid_close(data_root: Path
     assert_fit(reference(tables, "pair-1"), day(6), 0.6, 0.9, math.sqrt(0.000175))
 
 
+# --- Time stop with cooldown (#193; D2-D9 on #189) -------------------------------------
+#
+# Fit of 03-06 as in path A: beta 0.5, mean 1, sd sqrt(0.0002), so z = (y - 0.5x - 1) /
+# 0.0141421 while no later valid refit replaces it. The holding length at a decision is
+# the number of calendar sessions from the open's decision session to it (D8 on #189); a
+# time stop with `sessions` N fires at the first decision where it is >= N.
+
+
+def time_stop(sessions: Any, cooldown: Any, **changes: Any) -> dict[str, Any]:
+    """An exit spec of kind `time_stop` (#193)."""
+    return {"kind": "time_stop", "sessions": sessions, "cooldown": cooldown} | changes
+
+
+def with_time_stop(sessions: int, cooldown: str) -> dict[str, Any]:
+    return params(exits=[time_stop(sessions, cooldown)])
+
+
+# Test 1: path A with AAA's bar missing on 03-12, N = 3. Holding length 1 on 03-11, 2 on
+# 03-12 (no valid close), 3 on 03-13: close on 03-13 = 03-10 + 3, z there -0.990 under
+# the entry fit, so no z-score exit. Counting from the fill session (03-11 under
+# (1, open)), > instead of >=, or counting only sessions with valid closes (03-11, 03-13,
+# 03-16) close on 03-16, where the z-score exit (-0.297) fires too.
+# The refit of 03-13 has the valid sessions 03-10, 03-11, 03-13: x = [3.1, 3.2, 3.0],
+#   y = [2.516, 2.58, 2.486]; Sxx = 0.02, Sxy = 0.0094, beta 0.47; s = [1.059, 1.076,
+#   1.076], mean 1.070333, sd sqrt(867) / 3000 = 0.0098150.
+# 03-16 (2.5958, 3.2): s = 1.0918, z = +2.187: open short pair-2.
+# Fills: under (1, open) the open fills on 03-11 and the close on 03-16; under (0, close)
+# on 03-10 and 03-13. Both are 3 sessions apart, as D8 on #189 intends.
+
+PATH_STOP: Final = with_days(Day(day(12), "2.44", INVALID))
+STOP_FILLS: Final = {
+    FillConvention(1, PriceField.OPEN): (day(11), day(16)),
+    FillConvention(0, PriceField.CLOSE): (day(10), day(13)),
+}
+
+
+@pytest.mark.parametrize(
+    "convention", list(STOP_FILLS), ids=lambda c: f"{c.bar_offset}-{c.price_field}"
+)
+def test_the_time_stop_fires_at_the_configured_holding_length(
+    data_root: Path, convention: FillConvention
+) -> None:
+    snapshot_id = snapshot(data_root, PATH_STOP)
+    run_config = config(snapshot_id, day(2), day(5), day(16), with_time_stop(3, "none"))
+    tables = tables_of(data_root, replace(run_config, fill_convention=convention))
+    assert records(tables) == [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-1", day(13), CLOSE, PASSED),
+        ("pair-2", day(16), OPEN, PASSED),
+    ]
+    open_fill, close_fill = STOP_FILLS[convention]
+    assert allocations(tables, "pair-1") == [
+        (day(10), AAA, FILLED, open_fill),
+        (day(10), BBB, FILLED, open_fill),
+        (day(13), AAA, FILLED, close_fill),
+        (day(13), BBB, FILLED, close_fill),
+    ]
+    assert_fit(reference(tables, "pair-2"), day(13), 0.47, 3.211 / 3, math.sqrt(867) / 3000)
+
+
+# Test 2: the same path, N = 2: holding length 2 on 03-12, which has no valid close; the
+# close goes out there and fills at the open of 03-13. A time stop gated on the closes
+# fires on 03-13 instead. 03-13: z +0.577 under the refit of 03-13, nothing opens.
+
+
+def test_the_time_stop_fires_on_a_session_without_a_valid_close(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, PATH_STOP)
+    tables = tables_of(
+        data_root, config(snapshot_id, day(2), day(5), day(16), with_time_stop(2, "none"))
+    )
+    assert records(tables) == [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-1", day(12), CLOSE, PASSED),
+        ("pair-2", day(16), OPEN, PASSED),
+    ]
+    assert allocations(tables, "pair-1") == [
+        (day(10), AAA, FILLED, day(11)),
+        (day(10), BBB, FILLED, day(11)),
+        (day(12), AAA, FILLED, day(13)),
+        (day(12), BBB, FILLED, day(13)),
+    ]
+
+
+# Test 3: cooldown, N = 1, period 03-05 to 03-23. LOW = (2.47, 3.0) has z -2.121 under the
+# fit of 03-06. 03-17..03-20 repeat 03-03..03-06, so the refit of 03-20 is the fit of
+# 03-06 again (refit session 03-20); under it 03-20 has z 0 and 03-23 (LOW) -2.121. With
+# lookback 4 the z of a refit session's own close is at most 1.5 in absolute value, so
+# no open can happen on the refit session itself (D1 on #193).
+# Variant "invalid refit": LOW on 03-10..03-13 and 03-16. pair-1 opens on 03-10 and is
+#   stopped on 03-11 (c). The refit of 03-13 sees both legs constant, so it is invalid and
+#   the fit of 03-06 stays. With `none` the z of -2.121 reopens on 03-12, and pair-3 on
+#   03-16, which the z-score exit closes on 03-17 (z +0.707). With `until_refit` the
+#   first open is on 03-23. Cooldown ignored: an open on 03-12; lifted by the invalid
+#   refit: an open on 03-16.
+# Variant "stop on a refit session": 03-10..03-13 = (2.58, 3.2), (2.53, 3.1), (2.42, 2.9),
+#   (2.49, 3.0), z -1.414, -1.414, -2.121, -0.707 under the fit of 03-06: pair-1 opens on
+#   03-12 and is stopped on 03-13 (c), a refit session. Refit 03-13: x = [3.2, 3.1, 2.9,
+#   3.0], y = [2.58, 2.53, 2.42, 2.49]; Sxx = 0.05, Sxy = 0.026, beta 0.52; s = [0.916,
+#   0.918, 0.912, 0.93], mean 0.919, sd sqrt(0.00006) = 0.0077460. Under it 03-16 (2.45,
+#   3.0) has z -3.744, 03-17 +4.002, 03-18 +3.486 and 03-19 -0.129. With `none`: pair-2
+#   opens on 03-16 and closes on the z-score exit on 03-17, pair-3 opens short on 03-18
+#   and closes on 03-19. With `until_refit` the first open is on 03-23. Lifted by the
+#   refit of c itself: an open on 03-16.
+# Each `none` case is the positive control of its `until_refit` case.
+
+LOW: Final = ("2.47", "3.0")
+FIT_WEEK: Final = tuple((d.first, d.second) for d in PATH_A[1:5])
+
+
+def cooldown_path(
+    second_week: tuple[tuple[str, str], ...], monday: tuple[str, str]
+) -> tuple[Day, ...]:
+    """Path A up to 03-09, then `second_week` on 03-10..03-13, `monday` on 03-16, the
+    window of 03-03..03-06 on 03-17..03-20 and LOW on 03-23."""
+    tail = (*second_week, monday, *FIT_WEEK, LOW)
+    sessions = (
+        day(10),
+        day(11),
+        day(12),
+        day(13),
+        day(16),
+        day(17),
+        day(18),
+        day(19),
+        day(20),
+        day(23),
+    )
+    return PATH_A[:6] + tuple(Day(s, y, x) for s, (y, x) in zip(sessions, tail, strict=True))
+
+
+COOLDOWN_PATHS: Final = {
+    "invalid refit": cooldown_path((LOW,) * 4, LOW),
+    "stop on a refit session": cooldown_path(
+        (("2.58", "3.2"), ("2.53", "3.1"), ("2.42", "2.9"), ("2.49", "3.0")), ("2.45", "3.0")
+    ),
+}
+COOLDOWN_RECORDS: Final = {
+    ("invalid refit", "none"): [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-1", day(11), CLOSE, PASSED),
+        ("pair-2", day(12), OPEN, PASSED),
+        ("pair-2", day(13), CLOSE, PASSED),
+        ("pair-3", day(16), OPEN, PASSED),
+        ("pair-3", day(17), CLOSE, PASSED),
+        ("pair-4", day(23), OPEN, PASSED),
+    ],
+    ("invalid refit", "until_refit"): [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-1", day(11), CLOSE, PASSED),
+        ("pair-2", day(23), OPEN, PASSED),
+    ],
+    ("stop on a refit session", "none"): [
+        ("pair-1", day(12), OPEN, PASSED),
+        ("pair-1", day(13), CLOSE, PASSED),
+        ("pair-2", day(16), OPEN, PASSED),
+        ("pair-2", day(17), CLOSE, PASSED),
+        ("pair-3", day(18), OPEN, PASSED),
+        ("pair-3", day(19), CLOSE, PASSED),
+        ("pair-4", day(23), OPEN, PASSED),
+    ],
+    ("stop on a refit session", "until_refit"): [
+        ("pair-1", day(12), OPEN, PASSED),
+        ("pair-1", day(13), CLOSE, PASSED),
+        ("pair-2", day(23), OPEN, PASSED),
+    ],
+}
+
+
+@pytest.mark.parametrize(("variant", "cooldown"), list(COOLDOWN_RECORDS))
+def test_a_cooldown_until_refit_waits_for_a_valid_refit_after_the_stop(
+    data_root: Path, variant: str, cooldown: str
+) -> None:
+    snapshot_id = snapshot(data_root, COOLDOWN_PATHS[variant])
+    tables = tables_of(
+        data_root, config(snapshot_id, day(2), day(5), day(23), with_time_stop(1, cooldown))
+    )
+    assert records(tables) == COOLDOWN_RECORDS[(variant, cooldown)]
+
+
+# Test 4: the path of scenario E, test 3: AAA's open of pair-1 expires on 03-11, so pair-1
+# is being unwound when its holding length reaches N = 1; only the unwind's close goes
+# out, without a cooldown, and the z of -2.121 opens pair-2 on 03-12. Exits evaluated on
+# an unwinding intent set the cooldown from 03-11 (no pair-2 before the refit of 03-13)
+# or send a second record for pair-1 (the run fails).
+
+
+def test_an_unwinding_intent_is_not_stopped(data_root: Path) -> None:
+    path = with_days(Day(day(11), "2.57", NullOpen("3.2")), Day(day(12), "2.42", "2.9"))
+    snapshot_id = snapshot(data_root, path)
+    tables = tables_of(
+        data_root, config(snapshot_id, day(2), day(5), day(12), with_time_stop(1, "until_refit"))
+    )
+    assert records(tables) == [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-1", day(11), CLOSE, PASSED),
+        ("pair-2", day(12), OPEN, PASSED),
+    ]
+
+
+# Test 5: path A up to 03-06, then LOW on 03-09 and 03-10, (2.47, AAA with a null open at
+# log 3.0) on 03-11 and LOW on 03-12; N = 1, period end 03-12. pair-1 opens on 03-09
+# (z -2.121) and is stopped on 03-10 (z -2.121, no z-score exit). Its close expires on AAA
+# at the open of 03-11 and is sent again on 03-11 by the unwind; it fills on 03-12. On
+# 03-12 the z of -2.121 under the fit of 03-06 opens pair-2 with `none` (the positive
+# control) and nothing with `until_refit`. A cooldown lost when the close is re-sent
+# opens pair-2 with `until_refit` too.
+
+PATH_RESENT: Final = (
+    *PATH_A[:5],
+    Day(day(9), *LOW),
+    Day(day(10), *LOW),
+    Day(day(11), "2.47", NullOpen("3.0")),
+    Day(day(12), *LOW),
+)
+RESENT_RECORDS: Final = [
+    ("pair-1", day(9), OPEN, PASSED),
+    ("pair-1", day(10), CLOSE, PASSED),
+    ("pair-1", day(11), CLOSE, PASSED),
+]
+
+
+@pytest.mark.parametrize(
+    ("cooldown", "reopened"),
+    [("none", [("pair-2", day(12), OPEN, PASSED)]), ("until_refit", [])],
+)
+def test_the_cooldown_holds_after_an_expired_time_stop_close_is_sent_again(
+    data_root: Path, cooldown: str, reopened: list[Any]
+) -> None:
+    snapshot_id = snapshot(data_root, PATH_RESENT)
+    tables = tables_of(
+        data_root, config(snapshot_id, day(2), day(5), day(12), with_time_stop(1, cooldown))
+    )
+    assert records(tables) == RESENT_RECORDS + reopened
+    assert allocations(tables, "pair-1") == [
+        (day(9), AAA, FILLED, day(10)),
+        (day(9), BBB, FILLED, day(10)),
+        (day(10), AAA, EXPIRED, day(11)),
+        (day(10), BBB, FILLED, day(11)),
+        (day(11), AAA, FILLED, day(12)),
+    ]
+
+
+# Test 6: path A plus 03-17 = (2.55, 3.2), N = 4 with `until_refit`. On 03-16 the z-score
+# exit (z -0.297) and the time stop (holding length 4) both fire: one close, without a
+# cooldown. 03-17: z under the refit of 03-13 (beta 0.45, mean 1.133, sd 0.0082865) is
+# (2.55 - 1.44 - 1.133) / 0.0082865 = -2.776: open long pair-2. Two records for pair-1
+# fail the run; a cooldown after the z-score exit, or the time stop evaluated first,
+# leave no open on 03-17.
+
+
+def test_a_z_score_exit_and_a_time_stop_on_one_session_close_once_without_cooldown(
+    data_root: Path,
+) -> None:
+    snapshot_id = snapshot(data_root, (*PATH_A, Day(day(17), "2.55", "3.2")))
+    tables = tables_of(
+        data_root, config(snapshot_id, day(2), day(5), day(17), with_time_stop(4, "until_refit"))
+    )
+    assert records(tables) == [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-1", day(16), CLOSE, PASSED),
+        ("pair-2", day(17), OPEN, PASSED),
+    ]
+
+
 # --- Parameters (test 6) and required instruments (D1 on #161) --------------------------
 
 
@@ -774,11 +1038,6 @@ def test_invalid_parameters_fail_before_the_run_id(
     ):
         run(config(snapshot_id, day(4), day(6), day(10), params(**changes)), data_root=data_root)
     assert run_leaves_nothing(data_root)
-
-
-def time_stop(sessions: Any, cooldown: Any, **changes: Any) -> dict[str, Any]:
-    """An exit spec of kind `time_stop` (#193)."""
-    return {"kind": "time_stop", "sessions": sessions, "cooldown": cooldown} | changes
 
 
 # Test 7 of #193: each refusal of an exit spec, before the run ID.
