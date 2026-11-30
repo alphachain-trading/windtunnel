@@ -1,6 +1,6 @@
 """Smoke test of the demos (#84): every script in `demos/` runs, twice in a row.
 
-Each demo runs as a script in its own process, as from the command line, with a
+Each demo not in `IN_PROCESS` runs as a script in its own process, as from the command line, with a
 temporary data root through `WINDTUNNEL_DATA` and a working directory outside the repo.
 Running it as a script puts its directory on `sys.path`, which makes the demo's own
 module importable for Run. A new demo is covered without test changes.
@@ -23,15 +23,22 @@ preparation step stay covered without test changes.
 The preparation step returns the `instruments` table (with `fetched_at`) of its scratch
 snapshot. After both runs the demo's snapshot must have an equal table: the demo read
 the prepared cache entries instead of downloading, which would give new fetch times.
+
+A demo in `IN_PROCESS` has its own test, which runs it as `__main__` in this process
+(`runpy`), twice. It writes a report: neither the filters for the report libraries'
+warnings nor the network guard reaches a subprocess, and a refresh there would download
+from Yahoo (D2 on #167). Here `yfinance.Ticker` stays replaced during both runs.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import logging
 import os
+import runpy
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import date
 from pathlib import Path
 from types import ModuleType
@@ -41,7 +48,9 @@ import pytest
 import yfinance  # type: ignore[import-untyped]  # no stubs or py.typed
 
 from tests import yfinance_responses as yr
+from tests.report_guards import REPORT_WARNING_FILTERS, refuse_network
 from windtunnel.importers import build_yfinance_snapshot
+from windtunnel.persistence import read_run_result
 from windtunnel.run import resolve_data_root
 from windtunnel.snapshot import read_snapshot
 
@@ -90,12 +99,18 @@ PREPARATIONS: dict[str, Callable[[Path, Path, pytest.MonkeyPatch], pa.Table]] = 
 # Demos that build a snapshot and execute no run.
 SNAPSHOT_ONLY = frozenset({"yfinance_snapshot"})
 
+# Demos with their own in-process test below.
+REPORT_DEMO = "pairs_trading_report"
+IN_PROCESS = frozenset({REPORT_DEMO})
+
 
 def test_demos_are_found() -> None:
     assert DEMOS
 
 
-@pytest.mark.parametrize("demo", DEMOS, ids=lambda path: path.stem)
+@pytest.mark.parametrize(
+    "demo", [d for d in DEMOS if d.stem not in IN_PROCESS], ids=lambda path: path.stem
+)
 def test_a_demo_runs_twice_in_a_row(
     demo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -137,3 +152,66 @@ def test_a_demo_runs_twice_in_a_row(
     if prepared is not None:
         (snapshot_id,) = second
         assert read_snapshot(snapshot_store, snapshot_id).instruments == prepared
+
+
+@pytest.fixture
+def restore_windtunnel_logger() -> Iterator[None]:
+    """A demo run in this process installs a console handler on the captured stderr and
+    sets the logger's level; both are undone."""
+    logger = logging.getLogger("windtunnel")
+    handlers, level = list(logger.handlers), logger.level
+    yield
+    logger.handlers[:] = handlers
+    logger.setLevel(level)
+
+
+def _printed(output: str, label: str) -> str:
+    """The value of the demo's one output line `<label>: <value>`."""
+    (value,) = [
+        line.removeprefix(f"{label}: ")
+        for line in output.splitlines()
+        if line.startswith(f"{label}: ")
+    ]
+    return value
+
+
+def _with_report_filters[F: Callable[..., None]](test: F) -> F:
+    for mark in REPORT_WARNING_FILTERS:
+        test = mark(test)
+    return test
+
+
+@_with_report_filters
+@pytest.mark.usefixtures("restore_windtunnel_logger")
+def test_the_pairs_demo_writes_its_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    demo = REPO_ROOT / "demos" / f"{REPORT_DEMO}.py"
+    refuse_network(monkeypatch)
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    prepared = _prepare_yfinance_snapshot(demo, data_root, monkeypatch)
+    monkeypatch.setenv("WINDTUNNEL_DATA", str(data_root))
+    monkeypatch.chdir(tmp_path)
+    snapshot_store = data_root / "snapshots"
+    listings: list[list[str]] = []
+
+    for outcome in ("new", "reproduced"):
+        runpy.run_path(str(demo), run_name="__main__")
+        output = capsys.readouterr().out
+        listings.append(sorted(p.name for p in snapshot_store.iterdir()))
+        assert _printed(output, "run outcome") == outcome
+        run_dir = Path(_printed(output, "run directory"))
+        report = Path(_printed(output, "report"))
+        assert report.parent == run_dir / "reports"
+        assert report.is_file()
+
+    first, second = listings
+    assert second == first
+    (snapshot_id,) = second
+    assert read_snapshot(snapshot_store, snapshot_id).instruments == prepared
+    runs = data_root / "runs"
+    assert [p for p in runs.iterdir() if not p.name.startswith(".")] == [run_dir]
+    assert not (runs / ".mismatch").exists()
+    # The report is built from trades, not from a run that stayed flat.
+    assert read_run_result(run_dir).tables.fills
