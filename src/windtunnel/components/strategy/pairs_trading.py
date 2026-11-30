@@ -101,11 +101,13 @@ def _log_index(
     view: DataView, pair: tuple[Instrument, Instrument], lookback: int
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
     """The log total-return indices of the last `lookback` sessions (rows) of the pair
-    (columns), NaN where a session is invalid, and the validity mask: a session is valid
-    if both legs have a close > 0 (D2 on #161), where the index is positive and elsewhere
-    NaN, which compares as False. The log is taken only where valid, so a missing close
-    raises no RuntimeWarning. Run refuses closes ≤ 0 before the first step (ADR 0002);
-    the mask stays, because it also masks missing closes."""
+    (columns), NaN where a session is invalid, and the validity mask.
+
+    A session is valid if both legs have a close > 0 (D2 on #161). The index is NaN where
+    a leg has none, which compares as False, and with dividends >= 0 positive where it has
+    one. The log is taken only where valid, so a missing close raises no RuntimeWarning.
+    Run refuses closes <= 0 before the first step (ADR 0002); the mask stays, because it
+    also masks missing closes."""
     index = total_return_index(view, pair)[-lookback:]
     valid = (index > 0).all(axis=1)
     logs = np.full(index.shape, np.nan)
