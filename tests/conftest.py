@@ -10,8 +10,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import matplotlib
 import platformdirs
 import pytest
+
+# Workaround until #186 is fixed, then remove: on a desktop `write_report` draws with TkAgg,
+# whose objects are later freed on other threads, with errors and a hang of the test suite.
+matplotlib.use("Agg")
 
 LIVE_OPTION = "--yfinance-live"
 

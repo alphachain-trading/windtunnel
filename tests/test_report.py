@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import hashlib
 import shutil
-import socket
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -25,6 +24,7 @@ import pytest
 import quantstats
 
 from tests.cost_configs import commission
+from tests.report_guards import REPORT_WARNING_FILTERS, refuse_network
 from tests.synthetic_snapshots import build_snapshot
 from tests.test_intent_book_feedback import S1, S2, S6, SESSIONS, bar
 from tests.test_walking_skeleton import make_config, open_intent
@@ -43,20 +43,7 @@ from windtunnel.persistence import read_run_result
 from windtunnel.report import ReportError, write_report
 from windtunnel.run import run
 
-# Third-party warnings raised while QuantStats builds the report (D9 on #174); filtered
-# here only, never globally.
-pytestmark = [
-    # seaborn 0.13.2 passes `vert`, deprecated in matplotlib 3.11.
-    pytest.mark.filterwarnings(
-        "ignore:vert. bool was deprecated:matplotlib.MatplotlibDeprecationWarning"
-    ),
-    # QuantStats 0.0.86 calls DataFrame.rename(inplace=...), deprecated in pandas 3.
-    pytest.mark.filterwarnings("ignore:The inplace keyword:pandas.errors.Pandas4Warning"),
-    # seaborn 0.13.2 calls Colormap.set_bad, pending deprecation in matplotlib 3.11.
-    pytest.mark.filterwarnings("ignore:The set_bad function:PendingDeprecationWarning"),
-    # QuantStats 0.0.86 sets tick labels without fixed ticks.
-    pytest.mark.filterwarnings("ignore:set_ticklabels.. should only be used:UserWarning"),
-]
+pytestmark = list(REPORT_WARNING_FILTERS)
 
 AAA, BBB = Instrument("AAA"), Instrument("BBB")
 EXTRA_MESSAGE = "windtunnel.report needs the extra: pip install 'windtunnel[report]'"
@@ -68,12 +55,8 @@ REFUSAL = "the report refuses a run whose equity falls to or below zero"
 def no_network() -> Iterator[None]:
     """Any connection or name lookup fails for the whole module."""
 
-    def refuse(*_args: object, **_kwargs: object) -> None:
-        raise OSError("network access in a report test")
-
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(socket.socket, "connect", refuse)
-        patch.setattr(socket, "getaddrinfo", refuse)
+        refuse_network(patch)
         yield
 
 
