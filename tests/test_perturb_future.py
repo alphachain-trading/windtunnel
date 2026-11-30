@@ -5,12 +5,19 @@ value after the cut point, the refit session 03-06, perturbed. The refit's fitte
 must be the same in both runs: each `open` until the next refit (03-13) carries it. This
 complements the causality contract test (ADR 0007), which stays in force.
 
+The refit of 03-06 fits β 0.5, mean 1 and standard deviation sqrt(0.0002) over 03-03..03-06,
+that of 03-13 fits β 0.6618, mean 0.4786 and standard deviation 0.01266 over 03-10..03-13.
+Baseline: a long open on 03-10 and, after 03-13, on 03-16. Perturbed: short opens on 03-09
+and 03-11. The opens fall on different sessions, since a decision's z-score reads the
+perturbed closes, so the runs are compared by what each open carries, not by session.
+
 The pair is (BBB, AAA); open = close = exp of the log value; AAA, the second leg, pays a
 dividend after the cut point.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -18,11 +25,26 @@ from typing import Final
 import pytest
 
 from tests.perturb_future import PerturbedRun, run_on_perturbed_future
-from tests.test_pairs_trading import AAA, Day, config, day, params, snapshot, tables_of
-from windtunnel.kernel import ResultTables, Session
+from tests.test_pairs_trading import (
+    AAA,
+    BBB,
+    REL,
+    Day,
+    assert_fit,
+    config,
+    day,
+    open_record,
+    open_weights,
+    params,
+    reference,
+    snapshot,
+    tables_of,
+)
+from windtunnel.kernel import Lifecycle, ResultTables, Session
 from windtunnel.snapshot import Dividend, read_snapshot
 
 CUT: Final = day(6)
+NEXT_REFIT: Final = day(13)
 
 PATH: Final = (
     Day(day(2), "2.625", "3.25"),
@@ -83,3 +105,60 @@ def test_the_perturbed_snapshot_differs_exactly_after_the_cut(runs: Runs) -> Non
     (before,) = read_snapshot(runs.store, runs.snapshot_id).dividends.to_pylist()
     (after,) = read_snapshot(runs.store, runs.perturbed.snapshot_id).dividends.to_pylist()
     assert after["cash_per_share"] != before["cash_per_share"]
+
+
+def opens_between(tables: ResultTables, first: Session, end: Session | None) -> list[str]:
+    """The intent IDs opened by a decision in [first, end), `end` None meaning no end."""
+    return [
+        r.intent_id
+        for r in tables.audit_records
+        if r.lifecycle == Lifecycle.OPEN and first <= r.session and (end is None or r.session < end)
+    ]
+
+
+def assert_carries(
+    tables: ResultTables, intent_id: str, refit: Session, beta: float, mean: float, sd: float
+) -> None:
+    """The open weights the second leg -β (long) or +β (short) and references the fit."""
+    weights = open_weights(tables, intent_id)
+    first = weights[BBB]
+    assert first in (1.0, -1.0)
+    assert weights[AAA] == pytest.approx(-first * beta, rel=REL)
+    assert_fit(reference(tables, intent_id), refit, beta, mean, sd)
+
+
+def test_every_open_up_to_the_next_refit_carries_the_state_of_the_refit_at_the_cut(
+    runs: Runs,
+) -> None:
+    references: set[str | None] = set()
+    for tables in (runs.baseline, runs.perturbed.tables):
+        intents = opens_between(tables, CUT, NEXT_REFIT)
+        assert intents
+        for intent_id in intents:
+            assert_carries(tables, intent_id, CUT, 0.5, 1.0, math.sqrt(0.0002))
+            references.add(open_record(tables, intent_id).strategy_reference)
+    # Exactly the same in both runs, not only within the tolerance above.
+    assert len(references) == 1
+
+
+def test_the_next_refit_changes_the_hedge_ratio(runs: Runs) -> None:
+    # Positive control of the comparison above: across two refits of the baseline run the
+    # hedge ratios differ, so it does not pass because β never changes.
+    earlier = opens_between(runs.baseline, CUT, NEXT_REFIT)
+    later = opens_between(runs.baseline, NEXT_REFIT, None)
+    assert earlier
+    assert later
+    betas = [
+        {reference(runs.baseline, intent_id)["hedge_ratio"] for intent_id in intents}
+        for intents in (earlier, later)
+    ]
+    assert betas[0].isdisjoint(betas[1])
+    for intent_id in later:
+        assert_carries(
+            runs.baseline,
+            intent_id,
+            NEXT_REFIT,
+            0.6618181818181826,
+            0.47860928031582206,
+            0.012658689673201665,
+        )
