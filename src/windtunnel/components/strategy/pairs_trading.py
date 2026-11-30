@@ -29,6 +29,7 @@ from typing import Final
 import numpy as np
 from numpy.typing import NDArray
 
+from windtunnel.components.strategy.exits import exit_specs
 from windtunnel.components.strategy.total_return import total_return_index
 from windtunnel.kernel import (
     Instrument,
@@ -51,7 +52,7 @@ from windtunnel.strategy_interface import (
     RefitContext,
 )
 
-_KEYS: Final = frozenset({"pair", "lookback", "min_observations", "entry_z", "exit_z"})
+_KEYS: Final = frozenset({"pair", "lookback", "min_observations", "entry_z", "exit_z", "exits"})
 # The smallest window with a nonzero residual after a fit with intercept and slope.
 _MIN_WINDOW: Final = 3
 
@@ -169,6 +170,7 @@ class PairsTrading:
     - `min_observations`: int with 3 ≤ `min_observations` ≤ `lookback`, the valid
       sessions a refit needs.
     - `entry_z` > 0 and `exit_z` with 0 ≤ `exit_z` < `entry_z`, `Decimal` (a str in TOML).
+    - `exits`: an array of exit specs as in the module `exits`; `[]` is an explicit value.
 
     The refit schedule is the strategy entry's. `min_history` is `min_observations`, the
     required instruments are the pair, the price basis `split_adjusted`. Whether an intent
@@ -206,12 +208,14 @@ class PairsTrading:
             raise ValueError(
                 f"exit_z must satisfy 0 <= exit_z < entry_z ({entry_z}), got {params['exit_z']!r}"
             )
+        exit_specs(params["exits"])
         return {
             "pair": pair,
             "lookback": lookback,
             "min_observations": min_observations,
             "entry_z": entry_z,
             "exit_z": exit_z,
+            "exits": params["exits"],
         }
 
     def __init__(self, params: Mapping[str, ParamValue]) -> None:
@@ -228,6 +232,7 @@ class PairsTrading:
         self._min_observations = min_observations
         self._entry_z = entry_z
         self._exit_z = exit_z
+        self._exits = exit_specs(normalized["exits"])
         self._fitted: FittedState | None = None
         self._opened: dict[str, _OpenedSpread] = {}
 

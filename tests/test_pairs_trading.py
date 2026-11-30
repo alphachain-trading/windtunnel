@@ -135,6 +135,7 @@ def params(**changes: Any) -> dict[str, Any]:
         "min_observations": 3,
         "entry_z": "2",
         "exit_z": "0.5",
+        "exits": [],
     }
     return base | changes
 
@@ -772,6 +773,73 @@ def test_invalid_parameters_fail_before_the_run_id(
         match=f"^{re.escape(f'invalid parameters for {PAIRS_TRADING!r}: {message}')}$",
     ):
         run(config(snapshot_id, day(4), day(6), day(10), params(**changes)), data_root=data_root)
+    assert run_leaves_nothing(data_root)
+
+
+def time_stop(sessions: Any, cooldown: Any, **changes: Any) -> dict[str, Any]:
+    """An exit spec of kind `time_stop` (#193)."""
+    return {"kind": "time_stop", "sessions": sessions, "cooldown": cooldown} | changes
+
+
+# Test 7 of #193: each refusal of an exit spec, before the run ID.
+TIME_STOP_KEYS: Final = "parameters must be exactly ['cooldown', 'kind', 'sessions']"
+WITHOUT_KIND: Final = {"sessions": 5, "cooldown": "none"}
+
+
+@pytest.mark.parametrize(
+    ("exits", "message"),
+    [
+        ("time_stop", "exits must be an array of exit specs, got 'time_stop'"),
+        ([3], "exits[0]: an exit spec must be a table, got 3"),
+        (
+            [time_stop(5, "none", kind="stop_loss")],
+            "exits[0]: kind must be one of ['time_stop'], got 'stop_loss'",
+        ),
+        ([WITHOUT_KIND], "exits[0]: kind must be one of ['time_stop'], got None"),
+        (
+            [{"kind": "time_stop", "sessions": 5}],
+            f"exits[0]: {TIME_STOP_KEYS}, got ['kind', 'sessions']",
+        ),
+        (
+            [time_stop(5, "none", days=5)],
+            f"exits[0]: {TIME_STOP_KEYS}, got ['cooldown', 'days', 'kind', 'sessions']",
+        ),
+        ([time_stop("5", "none")], "exits[0]: sessions must be an int, got '5'"),
+        ([time_stop(0, "none")], "exits[0]: sessions must be >= 1, got 0"),
+        (
+            [time_stop(5, "never")],
+            "exits[0]: cooldown must be one of ['none', 'until_refit'], got 'never'",
+        ),
+        (
+            [time_stop(5, "none"), time_stop(10, "until_refit")],
+            "exits[1]: a second spec of kind 'time_stop'",
+        ),
+    ],
+)
+def test_invalid_exits_fail_before_the_run_id(data_root: Path, exits: Any, message: str) -> None:
+    snapshot_id = snapshot(data_root, PATH_C)
+    with pytest.raises(
+        RunConfigError,
+        match=f"^{re.escape(f'invalid parameters for {PAIRS_TRADING!r}: {message}')}$",
+    ):
+        run(config(snapshot_id, day(4), day(6), day(10), params(exits=exits)), data_root=data_root)
+    assert run_leaves_nothing(data_root)
+
+
+def test_a_missing_exits_parameter_fails_before_the_run_id(data_root: Path) -> None:
+    # `exits` is required: an empty array is an explicit value, not a default (D3 on #189).
+    snapshot_id = snapshot(data_root, PATH_C)
+    without_exits = {k: v for k, v in params().items() if k != "exits"}
+    message = (
+        "parameters must be exactly ['entry_z', 'exit_z', 'exits', 'lookback', "
+        "'min_observations', 'pair'], got ['entry_z', 'exit_z', 'lookback', "
+        "'min_observations', 'pair']"
+    )
+    with pytest.raises(
+        RunConfigError,
+        match=f"^{re.escape(f'invalid parameters for {PAIRS_TRADING!r}: {message}')}$",
+    ):
+        run(config(snapshot_id, day(4), day(6), day(10), without_exits), data_root=data_root)
     assert run_leaves_nothing(data_root)
 
 
