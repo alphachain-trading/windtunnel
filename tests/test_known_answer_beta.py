@@ -73,6 +73,7 @@ def open_weights(tmp_path_factory: pytest.TempPathFactory) -> list[Weights]:
                     "min_observations": 250,
                     "entry_z": "1.0",
                     "exit_z": "0.0",
+                    "exits": (),
                 },
             ),
         ),

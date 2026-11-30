@@ -99,6 +99,8 @@ def run_config(snapshot_id: str) -> RunConfig:
                     "min_observations": 60,
                     "entry_z": Decimal("2.0"),
                     "exit_z": Decimal("0.5"),
+                    # No exit besides the z-score exit; TOML writes `exits = []`.
+                    "exits": (),
                 },
             ),
         ),

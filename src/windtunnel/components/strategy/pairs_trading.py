@@ -16,6 +16,14 @@ leg of its `open` did not fill or a `close` of it left a leg nonzero; the strate
 sends a `close` at every decision until the intent book shows the intent closed, without
 a valid close and whatever the z-score, since a `close` needs no price. It never retries
 an `open`, and opens nothing while an intent is active.
+
+Exits (#193; D3 to D9 on #189): at a decision with an active intent, an intent being
+unwound gets only the unwind's `close`; otherwise the z-score exit, which needs a valid
+close and has no cooldown; otherwise the exit specs in array order (module `exits`), the
+first that fires closing the intent, also on a session without a valid close. After a
+time stop with cooldown `until_refit` decided on session c, a new `open` needs a fitted
+state whose refit session is after c; a refit that keeps the previous state does not lift
+it, and a `close` sent again by the unwind keeps it.
 """
 
 from __future__ import annotations
@@ -29,6 +37,7 @@ from typing import Final
 import numpy as np
 from numpy.typing import NDArray
 
+from windtunnel.components.strategy.exits import Cooldown, exit_specs, first_exit
 from windtunnel.components.strategy.total_return import total_return_index
 from windtunnel.kernel import (
     Instrument,
@@ -51,7 +60,7 @@ from windtunnel.strategy_interface import (
     RefitContext,
 )
 
-_KEYS: Final = frozenset({"pair", "lookback", "min_observations", "entry_z", "exit_z"})
+_KEYS: Final = frozenset({"pair", "lookback", "min_observations", "entry_z", "exit_z", "exits"})
 # The smallest window with a nonzero residual after a fit with intercept and slope.
 _MIN_WINDOW: Final = 3
 
@@ -169,6 +178,7 @@ class PairsTrading:
     - `min_observations`: int with 3 ≤ `min_observations` ≤ `lookback`, the valid
       sessions a refit needs.
     - `entry_z` > 0 and `exit_z` with 0 ≤ `exit_z` < `entry_z`, `Decimal` (a str in TOML).
+    - `exits`: an array of exit specs as in the module `exits`; `[]` is an explicit value.
 
     The refit schedule is the strategy entry's. `min_history` is `min_observations`, the
     required instruments are the pair, the price basis `split_adjusted`. Whether an intent
@@ -176,7 +186,7 @@ class PairsTrading:
     … in the order of the opens. An active intent that is being unwound gets a `close` at
     every decision until it is closed, regardless of the closes and the z-score (D1 on
     #162); a decision session without a valid close of both legs otherwise gives no entry
-    and no z-score exit.
+    and no z-score exit, but an exit spec may fire.
     """
 
     @classmethod
@@ -206,12 +216,14 @@ class PairsTrading:
             raise ValueError(
                 f"exit_z must satisfy 0 <= exit_z < entry_z ({entry_z}), got {params['exit_z']!r}"
             )
+        exit_specs(params["exits"])
         return {
             "pair": pair,
             "lookback": lookback,
             "min_observations": min_observations,
             "entry_z": entry_z,
             "exit_z": exit_z,
+            "exits": params["exits"],
         }
 
     def __init__(self, params: Mapping[str, ParamValue]) -> None:
@@ -228,8 +240,12 @@ class PairsTrading:
         self._min_observations = min_observations
         self._entry_z = entry_z
         self._exit_z = exit_z
+        self._exits = exit_specs(normalized["exits"])
         self._fitted: FittedState | None = None
         self._opened: dict[str, _OpenedSpread] = {}
+        # The decision session of the last time stop with cooldown `until_refit`; one
+        # field suffices with at most one active intent (D6 on #189).
+        self._cooldown_session: Session | None = None
 
     @property
     def price_basis(self) -> PriceBasis:
@@ -257,7 +273,7 @@ class PairsTrading:
             (entry,) = active
             if _unwinding(entry):
                 return (CloseIntent(entry.intent_id),)
-            return self._exit(ctx, entry.intent_id)
+            return self._exit(ctx, entry)
         return self._entry(ctx)
 
     def _today(self, ctx: DecisionContext) -> NDArray[np.float64] | None:
@@ -266,19 +282,28 @@ class PairsTrading:
         logs, valid = _log_index(ctx.data_view, self._pair, 1)
         return logs[-1] if valid[-1] else None
 
-    def _exit(self, ctx: DecisionContext, intent_id: str) -> Sequence[Intent]:
-        opened = self._opened[intent_id]
+    def _exit(self, ctx: DecisionContext, entry: IntentBookEntry) -> Sequence[Intent]:
+        """The z-score exit, then the exit specs (D9 on #189)."""
+        opened = self._opened[entry.intent_id]
         today = self._today(ctx)
-        if today is None:
+        if today is not None:
+            z = opened.fitted.z_score(today)
+            # Decimal on the left: Python compares it with a float exactly (D5 on #161).
+            if -self._exit_z <= z if opened.long else self._exit_z >= z:
+                return (CloseIntent(entry.intent_id),)
+        fired = first_exit(self._exits, entry.open_session, ctx.data_view.sessions)
+        if fired is None:
             return ()
-        z = opened.fitted.z_score(today)
-        # Decimal on the left: Python compares it with a float exactly (D5 on #161).
-        exits = -self._exit_z <= z if opened.long else self._exit_z >= z
-        return (CloseIntent(intent_id),) if exits else ()
+        if fired.cooldown is Cooldown.UNTIL_REFIT:
+            self._cooldown_session = ctx.session
+        return (CloseIntent(entry.intent_id),)
 
     def _entry(self, ctx: DecisionContext) -> Sequence[Intent]:
         fitted = self._fitted
         if fitted is None:
+            return ()
+        stopped_on = self._cooldown_session
+        if stopped_on is not None and fitted.refit_session <= stopped_on:
             return ()
         today = self._today(ctx)
         if today is None:
