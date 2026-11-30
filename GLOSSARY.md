@@ -412,6 +412,41 @@ estimated over the lookback at a refit. A z-score crossing an entry or exit thre
 a signal.
 _Avoid_: normalized spread, score
 
+**Total return**:
+The return of an instrument including its cash dividends: from close p to close t,
+(close_t + D) / close_p − 1, where D is the cash per share of the dividends with ex-session
+after p and up to t. A total-return index chains these returns. Distinct from the price
+return, which leaves dividends out.
+_Avoid_: adjusted close, dividend-adjusted price
+
+**Factor**:
+A common driver of instrument returns, e.g. the return of a market or sector ETF. A
+factor model regresses an instrument's return on a constant and factor returns; the
+coefficient on a factor is the instrument's loading. Distinct from the Risk manager's
+scale factor.
+_Avoid_: proxy, benchmark
+
+**Residual return**:
+The part of an instrument's return that a factor model does not explain: the return minus
+the fitted constant and the loadings times the factor returns. Industry synonyms:
+idiosyncratic return, specific return.
+_Avoid_: residual (unqualified)
+
+**Exit**:
+A strategy's rule for closing an intent, e.g. a z-score crossing its exit threshold or a
+time stop; it emits a `close`.
+_Avoid_: stop (for every exit)
+
+**Time stop**:
+An exit that closes an intent once it has been held a given number of sessions. Industry
+synonym: maximum holding period.
+_Avoid_: time exit, max holding days
+
+**Cooldown**:
+A period after an exit during which a strategy does not enter again, e.g. until its next
+valid refit.
+_Avoid_: lockout, re-entry delay
+
 ## Runs
 
 Terms of what a run is made of, how it is identified and what reproduces it.
