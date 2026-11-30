@@ -1,13 +1,18 @@
-"""The snapshot request of the golden run `stage1` (ADR 0007, Golden run; D4, D9 on #67).
+"""The snapshot requests of the golden runs, by name (ADR 0007, Golden run; D4, D9 on #67).
 
-`scripts/regenerate_golden.py` builds the committed snapshot from it. All tickers and
-values are invented: three instruments on 20 sessions, some prices beyond scale 6, CCC
-without a bar on 2026-03-17, a dividend on BBB while the golden run is short it over a
-weekend and one on AAA while it is long.
+`scripts/regenerate_golden.py` builds each committed snapshot from its request. All
+tickers and values are invented.
+
+`stage1` runs the scripted strategy on three instruments and 20 sessions, some prices
+beyond scale 6. Its schedule holds a short position on BBB over a weekend with a dividend
+on the short leg, produces one internal cross from opposite intents, and meets one missing
+bar (CCC on 2026-03-17) that causes an expiry and a stale mark; a second dividend falls on
+AAA while it is long.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import date, time
 from typing import Final
 
@@ -20,6 +25,8 @@ from windtunnel.snapshot import (
     SnapshotRequest,
     SyntheticParameters,
 )
+
+# --- stage1 ---------------------------------------------------------------------------
 
 _DAYS: Final = (2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 23, 24, 25, 26, 27)
 _SESSIONS: Final = tuple(Session(date(2026, 3, day)) for day in _DAYS)
@@ -112,7 +119,7 @@ def _bars() -> tuple[Bar, ...]:
     )
 
 
-SNAPSHOT_REQUEST: Final = SnapshotRequest(
+_STAGE1: Final = SnapshotRequest(
     instruments=tuple(Instrument(instrument) for instrument in _PRICES),
     period_start=_SESSIONS[0],
     period_end=_SESSIONS[-1],
@@ -139,3 +146,6 @@ SNAPSHOT_REQUEST: Final = SnapshotRequest(
         ),
     ),
 )
+
+
+SNAPSHOT_REQUESTS: Final[Mapping[str, SnapshotRequest]] = {"stage1": _STAGE1}
