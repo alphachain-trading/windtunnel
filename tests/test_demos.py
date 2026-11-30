@@ -200,15 +200,15 @@ def test_the_pairs_demo_writes_its_report(
         runpy.run_path(str(demo), run_name="__main__")
         output = capsys.readouterr().out
         listings.append(sorted(p.name for p in snapshot_store.iterdir()))
+        # Before the outcome, which a rebuilt snapshot would change as well.
+        assert listings[-1] == listings[0]
         assert _printed(output, "run outcome") == outcome
         run_dir = Path(_printed(output, "run directory"))
         report = Path(_printed(output, "report"))
         assert report.parent == run_dir / "reports"
         assert report.is_file()
 
-    first, second = listings
-    assert second == first
-    (snapshot_id,) = second
+    (snapshot_id,) = listings[0]
     assert read_snapshot(snapshot_store, snapshot_id).instruments == prepared
     runs = data_root / "runs"
     assert [p for p in runs.iterdir() if not p.name.startswith(".")] == [run_dir]
