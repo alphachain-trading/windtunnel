@@ -6,7 +6,8 @@ hand, written below as y = log close of BBB and x = log close of AAA; open = clo
 fill takes the session's own value. Refits run on the last session of each ISO week
 (Fridays); `entry_z` is 2 and `exit_z` 0.5. Each expected hedge ratio β, mean, standard
 deviation (sd, ddof 1) and z-score is derived in the comments; each wrong implementation
-named there changes the audit trail.
+named there changes the audit trail. The strategy works on the log total-return index,
+which equals the log close in a path without dividends.
 
 A RuntimeWarning is an error in this module, so a log of a close <= 0 or a division by a
 zero variance fails the run; `test_a_runtime_warning_is_an_error_in_this_module` is the
@@ -51,7 +52,7 @@ from windtunnel.kernel import (
 )
 from windtunnel.persistence import read_run_result
 from windtunnel.run import RunError, run
-from windtunnel.snapshot import Bar
+from windtunnel.snapshot import Bar, Dividend
 
 pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
 
@@ -111,14 +112,20 @@ def bar(instrument: Instrument, session: Session, cell: Cell, kind: str) -> Bar 
     return Bar(instrument, session, price, price, price, price, 1000.0)
 
 
-def snapshot(data_root: Path, path: tuple[Day, ...], kind: str = "missing bar") -> str:
+def snapshot(
+    data_root: Path,
+    path: tuple[Day, ...],
+    kind: str = "missing bar",
+    dividends: tuple[Dividend, ...] = (),
+) -> str:
     bars = [
         b
         for d in path
         for instrument, cell in ((BBB, d.first), (AAA, d.second))
         if (b := bar(instrument, d.session, cell, kind)) is not None
     ]
-    return build_snapshot(data_root / "snapshots", tuple(d.session for d in path), bars)
+    sessions = tuple(d.session for d in path)
+    return build_snapshot(data_root / "snapshots", sessions, bars, dividends)
 
 
 def params(**changes: Any) -> dict[str, Any]:
@@ -623,6 +630,107 @@ def test_a_degenerate_window_gives_no_fitted_state(data_root: Path, variant: str
     assert records(tables) == [("pair-1", day(16), OPEN, PASSED)]
     assert open_weights(tables, "pair-1") == {BBB: 1.0, AAA: pytest.approx(-0.5, rel=REL)}
     assert_fit(reference(tables, "pair-1"), day(13), 0.5, 1.0, math.sqrt(0.001 / 4))
+
+
+# --- Total-return index (#192; D3, D7, D11 on #19) --------------------------------------
+#
+# A path is chosen as log total-return index. From the credit session on, the dividend
+# leg's log close is that value minus STEP and the dividend is d = close * (e^STEP - 1)
+# of the credit session's close, so (close + d) / close = e^STEP and the index is the
+# chosen value again (to float rounding): the correct index gives the expected fit, and a
+# wrong one a level off by about STEP = 0.05, 3.5 standard deviations, on some sessions.
+#
+# Tests 1 and 2: the index is path A with the dividend on BBB (y); closes are exp(y)
+# before the ex-session and exp(y - 0.05) from it on. Correct: path A's results.
+#
+# Test 1: ex-session 03-05, inside the refit window of 03-06 (close of 03-05 differs from
+# that of 03-04). Fit as in path A: beta 0.5, mean 1.0, sd sqrt(0.0002); open on 03-10.
+# Dividends ignored, or credited one session early (03-04) or late (03-06): nothing opens
+# before 03-16, with the fit of 03-13. A factor 1 + d / close of the previous session:
+# the level of 03-05 on is off, beta 0.488, mean 1.035. A second dividend, ex-session
+# 03-02 = history start, is not credited; credited, it raises BBB's index on every
+# session and with it the mean.
+#
+# Test 2: ex-session 03-11, after the entry of 03-10; the frozen fit's exit on 03-16
+# (z -0.297). Dividends ignored, the index rebased at the start of each window (03-16's
+# four sessions start on 03-11, whose dividend then is not credited) or adjusted backward
+# from the cutoff: 03-16 is off by -0.05 against the frozen mean, no close.
+
+STEP: Final = 0.05
+
+
+def dividend(instrument: Instrument, ex_session: Session, log_close: float) -> Dividend:
+    """A dividend that raises the log index by STEP when credited on a session with the
+    log close `log_close`."""
+    return Dividend(instrument, ex_session, math.exp(log_close) * math.expm1(STEP))
+
+
+def path_a_with_dividend_on_the_first_leg(ex_session: Session) -> tuple[Day, ...]:
+    """Path A as the log index: BBB's log close is STEP lower from `ex_session` on."""
+    days = []
+    for d in PATH_A:
+        assert isinstance(d.first, str)
+        first = str(Decimal(d.first) - Decimal(str(STEP))) if d.session >= ex_session else d.first
+        days.append(Day(d.session, first, d.second))
+    return tuple(days)
+
+
+def log_close_of_first(path: tuple[Day, ...], session: Session) -> float:
+    (cell,) = [d.first for d in path if d.session == session]
+    assert isinstance(cell, str)
+    return float(cell)
+
+
+def test_a_dividend_in_the_refit_window_enters_the_fit(data_root: Path) -> None:
+    path = path_a_with_dividend_on_the_first_leg(day(5))
+    dividends = (
+        dividend(BBB, day(2), log_close_of_first(path, day(2))),
+        dividend(BBB, day(5), log_close_of_first(path, day(5))),
+    )
+    snapshot_id = snapshot(data_root, path, dividends=dividends)
+    tables = tables_of(data_root, config(snapshot_id, day(2), day(5), day(16), params()))
+    assert records(tables) == [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-1", day(16), CLOSE, PASSED),
+    ]
+    assert_fit(reference(tables, "pair-1"), day(6), 0.5, 1.0, math.sqrt(0.0002))
+
+
+def test_a_dividend_after_the_refit_keeps_the_exit_on_the_frozen_level(data_root: Path) -> None:
+    path = path_a_with_dividend_on_the_first_leg(day(11))
+    dividends = (dividend(BBB, day(11), log_close_of_first(path, day(11))),)
+    snapshot_id = snapshot(data_root, path, dividends=dividends)
+    tables = tables_of(data_root, config(snapshot_id, day(2), day(5), day(16), params()))
+    assert records(tables) == [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-1", day(16), CLOSE, PASSED),
+    ]
+    assert_fit(reference(tables, "pair-1"), day(6), 0.5, 1.0, math.sqrt(0.0002))
+
+
+# Test 3: AAA (x) has no bar on its ex-session 03-05, so the dividend is credited on
+# 03-06, in the return from 03-04. History 03-03; the refit of 03-06 uses the valid
+# sessions 03-03, 03-04, 03-06: index x = [3.0, 3.1, 3.3], y = 0.9 + 0.6x + e with
+# e = [0.01, -0.015, 0.005] (scenario C): beta 0.6, mean 0.9, sd sqrt(0.000175).
+# AAA's log close is x - 0.05 from 03-06 on. 03-09: z -2.268, open long.
+# The dividend dropped over the gap: nothing opens; credited twice: beta 0.515, mean
+# 1.157; a factor 1 + d / close of 03-04, the stale close: beta 0.584, mean 0.947.
+
+PATH_GAP: Final = (
+    Day(day(3), "2.71", "3.0"),
+    Day(day(4), "2.745", "3.1"),
+    Day(day(5), "2.8", INVALID),
+    Day(day(6), "2.885", "3.25"),
+    Day(day(9), "2.79", "3.15"),
+    Day(day(10), "2.75", "3.05"),
+)
+
+
+def test_a_dividend_in_a_gap_is_credited_at_the_next_valid_close(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, PATH_GAP, dividends=(dividend(AAA, day(5), 3.25),))
+    tables = tables_of(data_root, config(snapshot_id, day(3), day(5), day(10), params()))
+    assert records(tables) == [("pair-1", day(9), OPEN, PASSED)]
+    assert_fit(reference(tables, "pair-1"), day(6), 0.6, 0.9, math.sqrt(0.000175))
 
 
 # --- Parameters (test 6) and required instruments (D1 on #161) --------------------------

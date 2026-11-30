@@ -1,9 +1,11 @@
 """PairsTrading, Stage 2's strategy (#161; epic #160).
 
 One pair fixed in the run config (glossary: Pair). A refit estimates the hedge ratio β by
-OLS with intercept of the first leg's log close on the second's, in level space, and the
-mean and sample standard deviation of the spread s = log close₁ - β · log close₂ over
-the valid sessions of the last `lookback` calendar sessions (D1 on #18; D2, D8 on #161).
+OLS with intercept of the first leg's log total-return index on the second's, in level
+space, and the mean and sample standard deviation of the spread s = log index₁ - β · log
+index₂ over the valid sessions of the last `lookback` calendar sessions (D1 on #18; D2,
+D8 on #161). The index includes the cash dividends and is computed from history start
+(D3 on #19; `total_return`).
 A decision trades on the spread's z-score (D11 on #18): long spread (+1, -β) at
 z ≤ -entry_z, short spread (-1, +β) at z ≥ entry_z, at most one active intent;
 an active intent keeps the fitted state of its entry and closes at z ≥ -exit_z (long) or
@@ -27,6 +29,7 @@ from typing import Final
 import numpy as np
 from numpy.typing import NDArray
 
+from windtunnel.components.strategy.total_return import total_return_index
 from windtunnel.kernel import (
     Instrument,
     ParamValue,
@@ -36,7 +39,6 @@ from windtunnel.kernel import (
     int_param,
 )
 from windtunnel.strategy_interface import (
-    BarField,
     CloseIntent,
     DataView,
     DecisionContext,
@@ -79,9 +81,10 @@ class FittedState:
             allow_nan=False,
         )
 
-    def z_score(self, log_closes: NDArray[np.float64]) -> float:
-        """The z-score of the spread of one session's log closes (first, second)."""
-        spread = log_closes[0] - self.hedge_ratio * log_closes[1]
+    def z_score(self, logs: NDArray[np.float64]) -> float:
+        """The z-score of the spread of one session's log total-return indices (first,
+        second)."""
+        spread = logs[0] - self.hedge_ratio * logs[1]
         return float((spread - self.mean) / self.standard_deviation)
 
 
@@ -94,19 +97,21 @@ class _OpenedSpread:
     fitted: FittedState
 
 
-def _log_closes(
+def _log_index(
     view: DataView, pair: tuple[Instrument, Instrument], lookback: int
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    """The log closes of the last `lookback` sessions (rows) of the pair (columns), NaN
-    where a session is invalid, and the validity mask: a session is valid if both legs
-    have a close > 0 (D2 on #161). The log is taken only where valid, so a missing close
-    or one ≤ 0 raises no RuntimeWarning; NaN compares as False. Run refuses closes ≤ 0
-    before the first step (ADR 0002); the mask stays, because it also masks missing
-    closes."""
-    closes = view.bars(BarField.CLOSE, pair, lookback)
-    valid = (closes > 0).all(axis=1)
-    logs = np.full(closes.shape, np.nan)
-    np.log(closes, out=logs, where=valid[:, None])
+    """The log total-return indices of the last `lookback` sessions (rows) of the pair
+    (columns), NaN where a session is invalid, and the validity mask.
+
+    A session is valid if both legs have a close > 0 (D2 on #161). The index is NaN where
+    a leg has none, which compares as False, and with dividends >= 0 positive where it has
+    one. The log is taken only where valid, so a missing close raises no RuntimeWarning.
+    Run refuses closes <= 0 before the first step (ADR 0002); the mask stays, because it
+    also masks missing closes."""
+    index = total_return_index(view, pair)[-lookback:]
+    valid = (index > 0).all(axis=1)
+    logs = np.full(index.shape, np.nan)
+    np.log(index, out=logs, where=valid[:, None])
     return logs, valid
 
 
@@ -125,7 +130,7 @@ def _unwinding(entry: IntentBookEntry) -> bool:
 
 def fit(
     session: Session,
-    log_closes: NDArray[np.float64],
+    logs: NDArray[np.float64],
     valid: NDArray[np.bool_],
     min_observations: int,
 ) -> FittedState | None:
@@ -133,10 +138,10 @@ def fit(
 
     Pure: OLS, mean and standard deviation use only the valid sessions (pairwise
     deletion). Invalid with fewer than `min_observations` of them, if a leg's valid log
-    closes are all equal (detected on the inputs, since the mean of equal floats need
-    not equal them) or if the spread's standard deviation is 0.
+    total-return indices are all equal (detected on the inputs, since the mean of equal
+    floats need not equal them) or if the spread's standard deviation is 0.
     """
-    rows = log_closes[valid]
+    rows = logs[valid]
     if len(rows) < min_observations:
         return None
     first, second = rows[:, 0], rows[:, 1]
@@ -240,7 +245,7 @@ class PairsTrading:
 
     def refit(self, ctx: RefitContext) -> None:
         """Replace the fitted state by a valid fit of the window; otherwise keep it."""
-        logs, valid = _log_closes(ctx.data_view, self._pair, self._lookback)
+        logs, valid = _log_index(ctx.data_view, self._pair, self._lookback)
         fitted = fit(ctx.session, logs, valid, self._min_observations)
         if fitted is not None:
             self._fitted = fitted
@@ -256,9 +261,9 @@ class PairsTrading:
         return self._entry(ctx)
 
     def _today(self, ctx: DecisionContext) -> NDArray[np.float64] | None:
-        """The decision session's log closes, or None if the session is invalid (D2 on
-        #161)."""
-        logs, valid = _log_closes(ctx.data_view, self._pair, 1)
+        """The decision session's log total-return indices, or None if the session is
+        invalid (D2 on #161)."""
+        logs, valid = _log_index(ctx.data_view, self._pair, 1)
         return logs[-1] if valid[-1] else None
 
     def _exit(self, ctx: DecisionContext, intent_id: str) -> Sequence[Intent]:
