@@ -45,7 +45,8 @@ This section answers [ADR 0008](/docs/adr/0008-architecture.md), "StatArb's modu
   and the exits); the exits (time stop with cooldown; a new exit is a new `kind`, D3 on #189).
 - The StatArb pair strategy's own building block: the factor model (weighted least squares with
   decay, total returns, one validity mask, multi-session returns over gaps). It becomes shared
-  only when a second strategy needs it (D4 on #18, constraint from #4 on #19).
+  only when a second strategy needs it (D4 on #18; the constraint from
+  [#4](https://github.com/alphachain-trading/windtunnel/issues/4), quoted on #19).
 - Exact module names: the issue that extracts the shared pair signal from Pairs trading writes
   them here; the issue of the StatArb pair strategy adds the factor model's.
 
@@ -58,8 +59,8 @@ visible there (D10 on #19):
   change its results.
 - The perturb-the-future test ([#164](https://github.com/alphachain-trading/windtunnel/issues/164))
   and the golden run `stage2` ([#166](https://github.com/alphachain-trading/windtunnel/issues/166))
-  of epic [#160](https://github.com/alphachain-trading/windtunnel/issues/160) follow, so the
-  reference covers both without a second regeneration.
+  of epic [#160](https://github.com/alphachain-trading/windtunnel/issues/160) follow, revised by
+  comment, so the reference covers both without a second regeneration.
 - The extraction of the shared pair signal from Pairs trading is a behavior-preserving refactor
   of its own, run under the protection of #164 and #166, so that a refactor and a new model are
   reviewed apart.
@@ -102,11 +103,12 @@ positions (D6), validation (D7), counting (D8), evaluation order (D9), exit reas
 
 ## Out of scope in M2
 
-A comparison with Pairs trading (D2); risk-free, an expanding window, PCA, a regression without
-constant (D4); Δt weighting of multi-session returns (D11; trigger: the data-quality warning of
-[#165](https://github.com/alphachain-trading/windtunnel/issues/165) reports gaps for a leg or a
-factor in a StatArb run's slice); price returns as a parameter (D3); filters before the signal
-(D5); groups, pair selection, parallel positions (D6 on #189); stop-loss
+A comparison with Pairs trading (D2 on #19); risk-free, an expanding window, PCA, a regression
+without constant (D4 on #19); Δt weighting of multi-session returns (D11 on #19; trigger: the
+data-quality warning of [#165](https://github.com/alphachain-trading/windtunnel/issues/165)
+reports gaps for a leg or a factor in a StatArb run's slice); price returns as a parameter (D3 on
+#19); filters before the signal (D5 on #19); pair selection (D1 on #19); groups (D6 on #19);
+parallel positions (D6 on #189); stop-loss
 ([#190](https://github.com/alphachain-trading/windtunnel/issues/190)); the exit reason in the run
 result ([#188](https://github.com/alphachain-trading/windtunnel/issues/188), D10 on #189); a third
-golden run (D7).
+golden run (D7 on #19).
