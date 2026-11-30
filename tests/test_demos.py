@@ -1,9 +1,10 @@
 """Smoke test of the demos (#84): every script in `demos/` runs, twice in a row.
 
-Each demo not in `IN_PROCESS` runs as a script in its own process, as from the command line, with a
-temporary data root through `WINDTUNNEL_DATA` and a working directory outside the repo.
-Running it as a script puts its directory on `sys.path`, which makes the demo's own
-module importable for Run. A new demo is covered without test changes.
+Each demo except `REPORT_DEMO` runs as a script in its own process, as from the command
+line, with a temporary data root through `WINDTUNNEL_DATA` and a working directory outside
+the repo. Running it as a script puts its directory on `sys.path`, which makes the demo's
+own module importable for Run. A new demo is covered without test changes, unless it needs
+network data or writes a report.
 
 Demos use the normal data root (ADR 0002, Data root; #64). Its snapshot store must be
 the same after both runs: a demo reuses its snapshot instead of building a new one on
@@ -24,10 +25,11 @@ The preparation step returns the `instruments` table (with `fetched_at`) of its 
 snapshot. After both runs the demo's snapshot must have an equal table: the demo read
 the prepared cache entries instead of downloading, which would give new fetch times.
 
-A demo in `IN_PROCESS` has its own test, which runs it as `__main__` in this process
-(`runpy`), twice. It writes a report: neither the filters for the report libraries'
-warnings nor the network guard reaches a subprocess, and a refresh there would download
-from Yahoo (D2 on #167). Here `yfinance.Ticker` stays replaced during both runs.
+`REPORT_DEMO` has its own test, which runs it as `__main__` in this process (`runpy`),
+twice: neither the filters for the report libraries' warnings nor the network guard reaches
+a subprocess, and a refresh there would download from Yahoo (D2 on #167). It has no entry
+in `PREPARATIONS`; its test calls the preparation step itself, and `yfinance.Ticker` stays
+replaced during both runs.
 """
 
 from __future__ import annotations
@@ -99,9 +101,8 @@ PREPARATIONS: dict[str, Callable[[Path, Path, pytest.MonkeyPatch], pa.Table]] = 
 # Demos that build a snapshot and execute no run.
 SNAPSHOT_ONLY = frozenset({"yfinance_snapshot"})
 
-# Demos with their own in-process test below.
+# The demo with its own in-process test below.
 REPORT_DEMO = "pairs_trading_report"
-IN_PROCESS = frozenset({REPORT_DEMO})
 
 
 def test_demos_are_found() -> None:
@@ -109,7 +110,7 @@ def test_demos_are_found() -> None:
 
 
 @pytest.mark.parametrize(
-    "demo", [d for d in DEMOS if d.stem not in IN_PROCESS], ids=lambda path: path.stem
+    "demo", [d for d in DEMOS if d.stem != REPORT_DEMO], ids=lambda path: path.stem
 )
 def test_a_demo_runs_twice_in_a_row(
     demo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

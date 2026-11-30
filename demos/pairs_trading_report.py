@@ -16,8 +16,9 @@ real data, not that the strategy is good; its parameters were fixed before any r
 are not tuned.
 
 Why this pair: V and MA run closely related businesses, both are listed on XNYS, and both
-moved to Financials in the 2023 GICS change, so they share a liquid sector ETF (XLF) of
-which they are a small part. The ETF is not in this demo's snapshot.
+moved to Financials in the 2023 GICS change, so they share a liquid sector ETF (XLF), of
+which they are a small enough part to leave it usable as a sector proxy. The ETF is not in
+this demo's snapshot.
 
 Why this period: the run covers the ten calendar years 2016 to 2025, so the report spans
 years. The history starts with the fourth quarter of 2015, more than the `lookback`
