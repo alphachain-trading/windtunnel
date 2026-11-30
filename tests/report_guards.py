@@ -1,16 +1,11 @@
 """What every test that writes a report needs: the filters for the third-party warnings of
-the report libraries, the network guard and the matplotlib backend (#177, #167)."""
+the report libraries, and the network guard (#177, #167)."""
 
 from __future__ import annotations
 
 import socket
 
-import matplotlib
 import pytest
-
-# Workaround until #186 is fixed, then remove: on a desktop `write_report` draws with TkAgg,
-# whose objects are later freed on other threads, with errors and a hang of the test suite.
-matplotlib.use("Agg")
 
 # Third-party warnings raised while QuantStats builds the report (D9 on #174); applied to
 # the tests that write a report, never globally.
