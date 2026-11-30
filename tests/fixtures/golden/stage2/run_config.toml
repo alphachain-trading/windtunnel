@@ -1,0 +1,54 @@
+# The golden run "stage2" (ADR 0007, Golden run; #166). scripts/regenerate_golden.py writes
+# snapshot_id; the snapshot request and the path's schedule are in
+# scripts/golden_snapshot.py. The cost parameters are those of "stage1".
+
+config_schema_version = 1
+snapshot_id = "0000000000000000000000000000000000000000000000000000000000000000"
+instruments = ["XXA", "XXB"]
+history_start = 2026-01-05
+period_start = 2026-02-04
+period_end = 2026-03-13
+fill_convention = { bar_offset = 1, price_field = "open" }
+backend = "native"
+initial_capital = { amount = "100000", currency = "USD" }
+
+[portfolio_construction]
+component = "windtunnel.components.portfolio_construction:EqualSize"
+params = { gross_notional = "10000" }
+
+[risk_manager]
+component = "windtunnel.components.risk_manager:PassThrough"
+params = {}
+
+[commission]
+component = "windtunnel.components.commission:IbkrFixed"
+
+[commission.params]
+per_share = "0.01"
+min_per_order = "1.00"
+max_pct_of_trade_value = "0.01"
+sec_fee_rate_on_sale_value = "0.00003"
+taf_rate_per_share_sold = "0.0008"
+taf_max_per_trade = "8.30"
+cat_rate_per_share = "0.0003"
+
+[borrow]
+component = "windtunnel.components.borrow:FlatBorrow"
+params = { borrow_rate_annual = "0.05", day_count = "ACT/360" }
+
+[slippage]
+component = "windtunnel.components.slippage:FixedBpsSlippage"
+params = { bps = "5" }
+
+[[strategies]]
+id = "pairs"
+component = "windtunnel.components.strategy:PairsTrading"
+refit_schedule = "last_session_of_iso_week"
+
+[strategies.params]
+pair = ["XXA", "XXB"]
+lookback = 20
+min_observations = 15
+entry_z = "2.0"
+exit_z = "0.5"
+exits = [{ kind = "time_stop", sessions = 5, cooldown = "until_refit" }]

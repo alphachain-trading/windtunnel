@@ -210,6 +210,24 @@ def test_initial_writes_reference_snapshot_and_snapshot_id(
         assert os.access(path, os.W_OK), path
 
 
+def test_initial_of_another_golden_run_leaves_the_first_unchanged(repo: Path) -> None:
+    # stage1's reference is committed; stage2 has its run config only.
+    before = files_of(repo)
+    result = regenerate(repo, "stage2", "--initial")
+    assert result.returncode == 0, result.stderr
+    after = files_of(repo)
+    changed = {p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
+    stage2 = GOLDEN_RUNS / "stage2"
+    snapshot_id = json.loads((repo / stage2 / "reference/manifest.json").read_bytes())[
+        "snapshot_id"
+    ]
+    assert snapshot_id != manifest(repo)["snapshot_id"]
+    assert f"{stage2}/run_config.toml" in changed
+    assert {
+        p for p in changed if not p.startswith((f"{stage2}/", f"{SNAPSHOTS}/{snapshot_id}/"))
+    } == set()
+
+
 def test_initial_is_refused_with_a_reference(repo: Path) -> None:
     assert_refused(repo, (STAGE1, "--initial"), "--initial is only for the first reference")
 
