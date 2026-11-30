@@ -302,8 +302,8 @@ class PairsTrading:
         fitted = self._fitted
         if fitted is None:
             return ()
-        cooldown = self._cooldown_session
-        if cooldown is not None and fitted.refit_session <= cooldown:
+        stopped_on = self._cooldown_session
+        if stopped_on is not None and fitted.refit_session <= stopped_on:
             return ()
         today = self._today(ctx)
         if today is None:
