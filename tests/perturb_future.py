@@ -31,7 +31,8 @@ DIVIDEND_FACTOR: Final = 1.5
 
 @dataclass(frozen=True, slots=True)
 class PerturbedRun:
-    """The snapshot ID of the perturbed snapshot and the result tables of the run on it."""
+    """The snapshot ID and result tables the stored run result of the perturbed run holds,
+    so a check on that snapshot is a check on the data the run read."""
 
     snapshot_id: str
     tables: ResultTables
@@ -46,7 +47,8 @@ def run_on_perturbed_future(
     """
     snapshot_id = _perturbed_snapshot(data_root / "snapshots", run_config.snapshot_id, cut)
     completed = run(replace(run_config, snapshot_id=snapshot_id), data_root=data_root)
-    return PerturbedRun(snapshot_id, read_run_result(completed.run_dir).tables)
+    stored = read_run_result(completed.run_dir)
+    return PerturbedRun(stored.snapshot_id, stored.tables)
 
 
 def _perturbed_snapshot(store: Path, snapshot_id: str, cut: Session) -> str:
@@ -60,11 +62,12 @@ def _perturbed_snapshot(store: Path, snapshot_id: str, cut: Session) -> str:
     request = read_snapshot(store, snapshot_id).manifest.snapshot_request
     source = request.source_parameters
     assert isinstance(source, SyntheticParameters), f"not a synthetic snapshot: {request.source}"
-    data = source.generator_parameters
-    sessions, instruments = data.calendar.sessions, request.instruments
+    original = source.generator_parameters
+    sessions, instruments = original.calendar.sessions, request.instruments
 
     def scaled(bar: Bar) -> Bar:
         i, j = sessions.index(bar.session), instruments.index(bar.instrument)
+        # Up to six instruments get different factors on one session.
         factor = BAR_FACTORS[(i + 3 * j + j // 2) % len(BAR_FACTORS)]
         open_, high, low, close, volume = (
             None if value is None else value * factor
@@ -76,9 +79,11 @@ def _perturbed_snapshot(store: Path, snapshot_id: str, cut: Session) -> str:
         return replace(dividend, cash_per_share=dividend.cash_per_share * DIVIDEND_FACTOR)
 
     perturbed = replace(
-        data,
-        bars=tuple(scaled(b) if b.session > cut else b for b in data.bars),
-        dividends=tuple(scaled_dividend(d) if d.ex_session > cut else d for d in data.dividends),
+        original,
+        bars=tuple(scaled(b) if b.session > cut else b for b in original.bars),
+        dividends=tuple(
+            scaled_dividend(d) if d.ex_session > cut else d for d in original.dividends
+        ),
     )
     return build_snapshot(
         store, replace(request, source_parameters=replace(source, generator_parameters=perturbed))
