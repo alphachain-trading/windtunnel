@@ -1,0 +1,85 @@
+"""Perturb the future of a run (test helper, #164; R7 on #164).
+
+The run's snapshot is built again with every value after a cut point changed, and the run
+config reruns on it with only the snapshot ID swapped. The helper knows nothing about the
+strategy's parameters.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Final
+
+from windtunnel.kernel import ResultTables, RunConfig, Session
+from windtunnel.persistence import read_run_result
+from windtunnel.run import run
+from windtunnel.snapshot import (
+    Bar,
+    Dividend,
+    SyntheticParameters,
+    build_snapshot,
+    read_snapshot,
+)
+
+# Close to 1, so the perturbed bars add no data-quality finding, and never 1.
+BAR_FACTORS: Final = (1.06, 0.94, 1.03, 0.97, 1.08, 0.92)
+# Not a bar factor: scaling close and dividend alike would leave D/close, and with it the
+# total-return index's step, unchanged (D2 on #164).
+DIVIDEND_FACTOR: Final = 1.5
+
+
+@dataclass(frozen=True, slots=True)
+class PerturbedRun:
+    """The snapshot ID of the perturbed snapshot and the result tables of the run on it."""
+
+    snapshot_id: str
+    tables: ResultTables
+
+
+def run_on_perturbed_future(
+    run_config: RunConfig, cut: Session, *, data_root: Path
+) -> PerturbedRun:
+    """Rerun `run_config` on its snapshot with the data after `cut` perturbed.
+
+    Only the snapshot ID of the run config is swapped.
+    """
+    snapshot_id = _perturbed_snapshot(data_root / "snapshots", run_config.snapshot_id, cut)
+    completed = run(replace(run_config, snapshot_id=snapshot_id), data_root=data_root)
+    return PerturbedRun(snapshot_id, read_run_result(completed.run_dir).tables)
+
+
+def _perturbed_snapshot(store: Path, snapshot_id: str, cut: Session) -> str:
+    """Build the perturbed copy of a synthetic snapshot; returns its snapshot ID.
+
+    The copy comes from the original's snapshot request, so its manifest describes the
+    data it holds (D3 on #164). Every field of a bar after `cut` is scaled by one factor
+    that varies with the instrument and the session; the amounts of dividends with
+    ex-session after `cut` are scaled by `DIVIDEND_FACTOR`. Calendar and splits stay.
+    """
+    request = read_snapshot(store, snapshot_id).manifest.snapshot_request
+    source = request.source_parameters
+    assert isinstance(source, SyntheticParameters), f"not a synthetic snapshot: {request.source}"
+    data = source.generator_parameters
+    sessions, instruments = data.calendar.sessions, request.instruments
+
+    def scaled(bar: Bar) -> Bar:
+        i, j = sessions.index(bar.session), instruments.index(bar.instrument)
+        factor = BAR_FACTORS[(i + 3 * j + j // 2) % len(BAR_FACTORS)]
+        open_, high, low, close, volume = (
+            None if value is None else value * factor
+            for value in (bar.open, bar.high, bar.low, bar.close, bar.volume)
+        )
+        return Bar(bar.instrument, bar.session, open_, high, low, close, volume)
+
+    def scaled_dividend(dividend: Dividend) -> Dividend:
+        return replace(dividend, cash_per_share=dividend.cash_per_share * DIVIDEND_FACTOR)
+
+    perturbed = replace(
+        data,
+        bars=tuple(scaled(b) if b.session > cut else b for b in data.bars),
+        dividends=tuple(scaled_dividend(d) if d.ex_session > cut else d for d in data.dividends),
+    )
+    return build_snapshot(
+        store, replace(request, source_parameters=replace(source, generator_parameters=perturbed))
+    )
