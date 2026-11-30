@@ -6,6 +6,7 @@ See docs/adr/0008-architecture.md
 from windtunnel.analysis.equity_curve import (
     EQUITY_CURVE_VERSION,
     EquityCurveRow,
+    initial_capital,
     read_equity_curve,
 )
 from windtunnel.analysis.errors import AnalysisError
@@ -30,6 +31,7 @@ __all__ = [
     "PerIntentPnlRow",
     "PerformanceMetrics",
     "analyse_run",
+    "initial_capital",
     "read_equity_curve",
     "read_per_intent_pnl",
     "read_performance_metrics",

@@ -29,6 +29,7 @@ flowchart LR
     order_management["order_management"]
     persistence["persistence"]
     portfolio_accounting["portfolio_accounting"]
+    report["report"]
     run["run"]
     snapshot["snapshot"]
     strategy_interface["strategy_interface"]
@@ -53,6 +54,8 @@ flowchart LR
     order_management --> intent_pnl
     order_management --> strategy_interface
     portfolio_accounting --> cost_model
+    report --> analysis
+    report --> persistence
     run --> analysis
     run --> backends
     run --> cost_model

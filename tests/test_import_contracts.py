@@ -145,17 +145,15 @@ ONLY_IMPORTERS = "only importers imports yfinance and exchange_calendars"
 NO_IMPORTERS = "no windtunnel package imports importers"
 
 
-def _framework_tree() -> dict[str, str]:
-    """An empty package for every source module of the two importer contracts."""
-    packages = {
-        module
-        for name in (ONLY_IMPORTERS, NO_IMPORTERS)
-        for module in _contract(name)["source_modules"]
-    }
+def _framework_tree(contracts: tuple[str, ...] = (ONLY_IMPORTERS, NO_IMPORTERS)) -> dict[str, str]:
+    """An empty package for every source module of `contracts`, plus the importers and
+    the report package, each importing the libraries only it may import."""
+    packages = {module for name in contracts for module in _contract(name)["source_modules"]}
     tree = {"windtunnel/__init__.py": ""}
-    for module in sorted(packages | {"windtunnel.importers"}):
+    for module in sorted(packages | {"windtunnel.importers", "windtunnel.report"}):
         tree[module.replace(".", "/") + "/__init__.py"] = ""
     tree["windtunnel/importers/ok.py"] = "import exchange_calendars\nimport yfinance\n"
+    tree["windtunnel/report/ok.py"] = "import quantstats\n"
     return tree
 
 
@@ -185,3 +183,59 @@ def test_a_framework_package_importing_importers_breaks_its_contract(tmp_path: P
     )
     assert result.returncode != 0
     assert "windtunnel.run.leak -> windtunnel.importers.ok" in result.stdout
+
+
+# #177, D1: only windtunnel.report imports quantstats, no windtunnel package imports the
+# report, and the report never imports yfinance directly.
+ONLY_REPORT = "only report imports quantstats"
+NO_REPORT = "no windtunnel package imports report"
+REPORT_CONTRACTS = (ONLY_IMPORTERS, ONLY_REPORT, NO_REPORT)
+
+
+def _lint_report(root: Path, modules: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return _lint_tree(
+        root,
+        ["windtunnel"],
+        list(REPORT_CONTRACTS),
+        {**_framework_tree(REPORT_CONTRACTS), **modules},
+    )
+
+
+def test_the_report_contracts_keep_a_clean_tree(tmp_path: Path) -> None:
+    result = _lint_report(tmp_path, {})
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("module", "source", "edge"),
+    [
+        (
+            "windtunnel/engine/leak.py",
+            "import quantstats\n",
+            "windtunnel.engine.leak -> quantstats",
+        ),
+        (
+            "windtunnel/importers/leak.py",
+            "import quantstats\n",
+            "windtunnel.importers.leak -> quantstats",
+        ),
+        (
+            "windtunnel/analysis/leak.py",
+            "from windtunnel.report import ok\n",
+            "windtunnel.analysis.leak -> windtunnel.report.ok",
+        ),
+        ("windtunnel/report/leak.py", "import yfinance\n", "windtunnel.report.leak -> yfinance"),
+    ],
+    ids=[
+        "quantstats-in-engine",
+        "quantstats-in-importers",
+        "report-in-analysis",
+        "yfinance-in-report",
+    ],
+)
+def test_a_forbidden_report_import_breaks_its_contract(
+    tmp_path: Path, module: str, source: str, edge: str
+) -> None:
+    result = _lint_report(tmp_path, {module: source})
+    assert result.returncode != 0
+    assert edge in result.stdout

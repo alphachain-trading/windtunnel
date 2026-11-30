@@ -61,6 +61,11 @@ Amended: 2026-11-29 ([#96](https://github.com/alphachain-trading/windtunnel/issu
 [ADR 0001](0001-causality-contract.md)): the obligations include the refit at the first
 session of the period.
 
+Amended: 2026-11-29 ([#177](https://github.com/alphachain-trading/windtunnel/issues/177)):
+new top-level package `windtunnel.report` for reports (ADR 0006, Reports); it may import
+`kernel`, `persistence` and `analysis`, no framework package imports it, and only it
+imports `quantstats`, which is part of the optional extra `report`.
+
 ## Context
 
 [#4](https://github.com/alphachain-trading/windtunnel/issues/4) decided windtunnel's
@@ -115,6 +120,7 @@ domain term.
 | Run | `windtunnel.run` | The Run layer: takes a run config and returns a run result. It wires everything, writes the run metadata and is the process boundary for parallel runs. | Run config in; run result out (ADR 0004, ADR 0006). |
 | Persistence | `windtunnel.persistence` | Own module: writes and reads run results and artifacts, with their layout and atomic writes. | Run result and artifacts (ADR 0006). |
 | Analysis | `windtunnel.analysis` | Reads stored run results only; computes artifacts, owns the current version of each kind and applies the stale rule; Persistence stores them. | Stored run results in; artifacts out (ADR 0006). |
+| Report | `windtunnel.report` | Writes reports, derived views of one stored run result, from the current artifacts that Analysis reads. Called by scripts, demos and tests; no framework package imports it. | Run directory in; report file under `<run dir>/reports/` out ([ADR 0006](0006-run-result-contract.md), Reports). |
 | Experiments | `windtunnel.experiments` | On top of the Run layer; never calls the Engine. | Run configs out; run results back. |
 | Components | `windtunnel.components`, e.g. `windtunnel.components.strategy` | Implementations of every component kind: strategies, Portfolio construction, Risk manager, commission, borrow, slippage. The Run layer loads them by their public path (ADR 0004). | Their component kind's interface. |
 
@@ -144,7 +150,8 @@ A package may import only the packages listed for it:
 | `backends.<name>` | `engine`, `kernel`, `snapshot`, `strategy_interface`, `portfolio_accounting`, `order_management`, `cost_model` (the slippage interface); never another backend |
 | `persistence` | `kernel` |
 | `analysis` | `kernel`, `persistence`, `intent_pnl` |
-| `run` | every framework package except `experiments` and `importers` |
+| `report` | `kernel`, `persistence`, `analysis` |
+| `run` | every framework package except `experiments`, `importers` and `report` |
 | `experiments` | `run`, `persistence`, `analysis`, `kernel` |
 
 Rules behind the table:
@@ -160,6 +167,8 @@ Rules behind the table:
 - No framework package imports `windtunnel.importers`; scripts, demos and tests may. Only
   `windtunnel.importers` imports `yfinance` and `exchange_calendars`, which are an
   optional extra.
+- No framework package imports `windtunnel.report`; scripts, demos and tests may. Only
+  `windtunnel.report` imports `quantstats`, which is an optional extra.
 - Order management does not import the Engine. The Engine supplies the reference price
   at a decision's fill slot when it triggers the settlement of that decision's internal
   crosses (ADR 0003), so fill slot and reference price are computed only in

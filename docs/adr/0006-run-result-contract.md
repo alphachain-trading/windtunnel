@@ -51,6 +51,9 @@ Amended: 2026-11-29 ([#176](https://github.com/alphachain-trading/windtunnel/iss
 artifact tables may hold `date32` sessions and a ratio at scale 12; the format of
 `equity_curve` v1.
 
+Amended: 2026-11-29 ([#177](https://github.com/alphachain-trading/windtunnel/issues/177)):
+reports are derived views under `<run dir>/reports/`, not artifacts.
+
 ## Context
 
 [#10](https://github.com/alphachain-trading/windtunnel/issues/10) asks what a run result
@@ -89,9 +92,10 @@ one number. Terms are used as defined in [GLOSSARY.md](../../GLOSSARY.md).
 
 **Run result.** The run result holds only what the run itself produces and what cannot
 be recomputed. Everything recomputable from a run result plus its snapshot (per-intent
-PnL, open-trade trajectories, performance metrics, later reports and plots) is derived
-data. Analysis produces it as **artifacts**, stores it apart from the run result, and it
-is recomputable and never part of the fingerprint.
+PnL, open-trade trajectories, performance metrics, the equity curve, reports and plots)
+is derived data; it is recomputable and never part of the fingerprint. Derived tables
+are **artifacts**: Analysis produces them and stores them apart from the run result.
+Reports and plots are derived views, not artifacts (see Reports).
 
 **Deterministic part and run metadata.** A run result has:
 
@@ -211,6 +215,7 @@ environment configuration (ADR 0004):
 | `run_metadata.json` | `started_at`, `duration_seconds`, `hostname`, `os_kernel_release` |
 | `tables/<name>.parquet` | one file per result table |
 | `artifacts/<kind>/v<n>/` | written after the run result by Analysis through Persistence (see Artifacts); not part of the fingerprint |
+| `reports/` | written on request by the report module, never by Run (see Reports); not part of the run result or of the fingerprint |
 
 JSON holds config, provenance, manifest and metadata; Parquet holds the tables. There is
 no database; later cross-run queries can run DuckDB over the Parquet files.
@@ -222,8 +227,9 @@ mismatch directory and is stored in `run_metadata.json`, so the run metadata lea
 run log.
 
 **No run log in the run directory.** The run directory is deterministic apart from
-`run_metadata.json`; the run log is never copied into it. The run logs of a run ID are
-`<data root>/logs/<run ID>-*.log`, which is also the execution history of that run ID.
+`run_metadata.json` and `reports/`; the run log is never copied into it. The run logs of
+a run ID are `<data root>/logs/<run ID>-*.log`, which is also the execution history of
+that run ID.
 
 **Atomic write.** Persistence writes to `<base>/.tmp-<run ID>-<pid>/` and renames it to
 `<run ID>/` when complete; the manifest is written last. A run that fails leaves no run
@@ -382,11 +388,24 @@ margin model); `daily_return` is null where the previous equity is ≤ 0, and ev
 consumer of the returns handles null explicitly.
 
 **Library inputs.** The inputs that common analysis libraries expect are derivable from
-the result tables without a result schema change: daily returns from equity (`cash` + Σ
-`quantity` × `mark_price` per session, started from the initial capital in the run
-config; there are no external cash flows), positions from `ledger_positions` plus cash,
-and transactions from `fills` (commission joins through `fill_id`). Analysis adapts dates
-to timestamps; a benchmark would come from the snapshot.
+the result tables without a result schema change: daily returns are the `equity_curve`
+artifact (there are no external cash flows), positions come from `ledger_positions` plus
+cash, and transactions from `fills` (commission joins through `fill_id`). The report
+adapts dates to timestamps. A benchmark is only ever a series from the snapshot, never a
+ticker a library would download.
+
+### Reports
+
+A report is a derived view of one stored run result for people to read, e.g. an HTML file
+with plots and a metrics table. It is not an artifact: an artifact is one table in
+`data.parquet`, a report is not. The report module ([ADR 0008](0008-architecture.md))
+writes it on request, never on the run path, to `<run dir>/reports/`, from current
+artifacts that Analysis reads; writing again replaces it. A report is recomputable, never
+part of the fingerprint, and its bytes are not compared between runs. A `Decimal` becomes
+a `float` only at the report boundary, never in an artifact. A report passes its benchmark
+and risk-free rate to the library explicitly; a benchmark is a series from the snapshot or
+none. A report refuses a run whose equity falls to or below zero, shown by a null return
+or a return of −1 or less (see Equity curve), instead of passing it on.
 
 ## Consequences
 
@@ -416,6 +435,7 @@ to timestamps; a benchmark would come from the snapshot.
     and #41 decides whether they enter the fingerprint.
 - Rules out: a database for run results, per-intent PnL in the run result, identity inside
   the fingerprint, migrations of old result schemas, silent use of stale artifacts.
-- Open points, not decided here: the list of performance metrics and the Analysis epic;
-  the choice of an analysis library (a deferred research issue); trace storage (#41);
-  cross-run queries and a run catalog.
+- Open points, not decided here: the list of stored performance metrics and the library
+  that computes them (the Experiments epic,
+  [#174](https://github.com/alphachain-trading/windtunnel/issues/174)); trace storage
+  (#41); cross-run queries and a run catalog.
