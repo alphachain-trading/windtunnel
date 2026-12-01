@@ -155,7 +155,7 @@ class Design:
     null_open: tuple[Instrument, Session] | None = None
 
 
-def log_returns(design: Design) -> dict[Instrument, dict[Session, float | None]]:
+def designed_returns(design: Design) -> dict[Instrument, dict[Session, float | None]]:
     """Each instrument's log return from its previous own bar to each session, None where
     it has no bar; 03-05 holds the log close."""
     out: dict[Instrument, dict[Session, float | None]] = {
@@ -197,7 +197,7 @@ def log_returns(design: Design) -> dict[Instrument, dict[Session, float | None]]
 def snapshot(data_root: Path, design: Design) -> str:
     bars: list[Bar] = []
     dividends = [Dividend(i, s, cash) for (i, s), cash in WINDOW_DIVIDENDS.items()]
-    for i, by_session in log_returns(design).items():
+    for i, by_session in designed_returns(design).items():
         close: float | None = None
         for session, r in sorted(by_session.items()):
             if r is None:
