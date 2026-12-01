@@ -385,7 +385,11 @@ BUILT_INS = (
     ("slippage", "fixed_bps", "FixedBpsSlippage"),
 )
 # Every built-in, including the strategies, which have no component slot in a run config.
-EXPORTED = (*BUILT_INS, ("strategy", "pairs_trading", "PairsTrading"))
+EXPORTED = (
+    *BUILT_INS,
+    ("strategy", "pairs_trading", "PairsTrading"),
+    ("strategy", "residual_pairs_trading", "ResidualPairsTrading"),
+)
 
 
 @pytest.mark.parametrize(("kind", "module", "name"), BUILT_INS)

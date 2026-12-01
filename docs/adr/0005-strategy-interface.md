@@ -39,6 +39,9 @@ Amended: 2026-11-29 ([#96](https://github.com/alphachain-trading/windtunnel/issu
 [ADR 0001](0001-causality-contract.md)): `refit` also runs at the first session of the
 period unless the schedule is `never`.
 
+Amended: 2026-12-01 ([#195](https://github.com/alphachain-trading/windtunnel/issues/195)):
+Pairs trading and the StatArb pair strategy share one unwind policy.
+
 ## Context
 
 [#9](https://github.com/alphachain-trading/windtunnel/issues/9) asks what a strategy
@@ -246,9 +249,8 @@ force-closes; it makes the state visible (`expired(reason)` in the feedback, fil
 target in the intent book). A strategy with multi-leg intents needs an explicit policy,
 e.g. retry the missing legs by `update` for up to k sessions, then `close`. Such
 policies are strategy code (see Boundary to StatArb building blocks); every built-in
-strategy with multi-leg intents has one: Pairs trading
-([#162](https://github.com/alphachain-trading/windtunnel/issues/162)), the StatArb
-reference strategy ([#19](https://github.com/alphachain-trading/windtunnel/issues/19)).
+strategy with multi-leg intents has one: Pairs trading and the StatArb pair strategy,
+which share it.
 The portfolio-level safety net belongs to
 [#38](https://github.com/alphachain-trading/windtunnel/issues/38).
 
@@ -377,7 +379,7 @@ feedback and the intent book outside the backend (ADR 0001, ADR 0008). Nothing i
 - Per-intent PnL is available to the strategy without its own bookkeeping; attribution
   of borrow and dividends stays open (ADR 0003).
 - Strategies must handle leg risk and framework-initiated reductions themselves; the
-  StatArb reference strategy needs an unwind policy (#19).
+  built-in multi-leg strategies share one unwind policy.
 - Stops act at the close only; intrabar stops are out of the model.
 - Constraints: the run result stores the audit trail per decision and later the trace
   records (#10, #41); Stage 1 ships the interface, a no-op trace sink and the intent
