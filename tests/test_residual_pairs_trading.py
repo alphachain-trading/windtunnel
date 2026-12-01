@@ -1,0 +1,597 @@
+"""ResidualPairsTrading through Run, on hand-built synthetic snapshots (#195; ADR 0007).
+
+The pair is (BBB, AAA), the factors MKT (case a) or MKT and SEC (case b). Every path is
+designed as log returns of the total-return index between an instrument's own valid
+sessions; a close follows from the one before it as close_t = close_p · exp(r) - D, with
+D the cash dividend whose ex-session is t, so the total-return index chains exactly the
+designed returns. Open = close, so a fill takes the session's own value. Refits run at
+the period start, Friday 03-13, and on the last session of each ISO week.
+
+Parameters: `lookback` 6, `min_observations` 4, `half_life` 1, `entry_z` 2, `exit_z` 0.5,
+`return_type` "log". The refit window of 03-13 is 03-05..03-13; one instrument has no bar
+on 03-10, so its returns end on 03-06, 03-09, 03-11 (over the gap), 03-12 and 03-13, with
+ages 5, 4, 2, 1, 0 calendar sessions and weights 1/32, 1/16, 1/4, 1/2, 1.
+
+Each leg's window return is its constant plus its loadings times the factor returns plus
+a designed residual e with Σ w·e = 0 and Σ w·f·e = 0 for every factor f (exact in
+fractions), so the weighted regression returns the designed constants and loadings, and
+the residual levels are the cumulative sums of e. Expected hedge ratio, mean and standard
+deviation (ddof 1) of the level fit and the z-scores are derived from those levels; an
+independent scratch model (numpy WLS by the normal equations) gave the values below and
+shows each wrong implementation named in the comments changing at least one of them.
+
+A RuntimeWarning is an error in this module (as in `test_pairs_trading`).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Final
+
+import pytest
+
+from tests.cost_configs import ZERO_BORROW, ZERO_COMMISSION, ZERO_SLIPPAGE
+from tests.synthetic_snapshots import build_snapshot
+from tests.test_pairs_trading import (
+    CLOSE,
+    EXPIRED,
+    FILLED,
+    OPEN,
+    PASSED,
+    REL,
+    allocations,
+    filled,
+    open_record,
+    open_weights,
+    records,
+    time_stop,
+)
+from tests.test_run_preconditions import assert_fails_without_run_result
+from tests.test_walking_skeleton import run_leaves_nothing
+from windtunnel.kernel import (
+    ComponentConfig,
+    FillConvention,
+    InitialCapital,
+    Instrument,
+    PriceField,
+    RefitSchedule,
+    ResultTables,
+    RunConfig,
+    RunConfigError,
+    Session,
+    StrategyEntry,
+)
+from windtunnel.persistence import read_run_result
+from windtunnel.run import RunError, run
+from windtunnel.snapshot import Bar, Dividend
+
+pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
+
+RESIDUAL_PAIRS_TRADING: Final = "windtunnel.components.strategy:ResidualPairsTrading"
+AAA, BBB, MKT, SEC = (Instrument(i) for i in ("AAA", "BBB", "MKT", "SEC"))
+LEGS: Final = (BBB, AAA)
+INSTRUMENTS: Final = (AAA, BBB, MKT, SEC)
+
+
+def day(d: int) -> Session:
+    return Session(date(2026, 3, d))
+
+
+HISTORY_START: Final = day(5)
+
+
+# --- The designed window of the refit of 03-13 -------------------------------------------
+
+WINDOW_ENDS: Final = (day(6), day(9), day(11), day(12), day(13))
+GAP: Final = day(10)
+FACTOR_WINDOW: Final = {
+    MKT: (0.02, -0.01, 0.03, -0.02, 0.0),
+    SEC: (-0.01, -0.01, 0.03, -0.01, 0.01),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class LegModel:
+    constant: float
+    loadings: Mapping[Instrument, float]
+    # The designed residuals of the window returns, by WINDOW_ENDS.
+    residuals: tuple[float, ...]
+
+
+# Case a: Σ w·e = 0 and Σ w·MKT·e = 0, e.g. for BBB
+#   0.004/32 - 0.003/16 + 0.002/4 + 0.0019375/2 - 0.00140625 = 0 and
+#   0.02·0.004/32 + 0.01·0.003/16 + 0.03·0.002/4 - 0.02·0.0019375/2 = 0.
+CASE_A: Final = {
+    BBB: LegModel(0.001, {MKT: 1.2}, (0.004, -0.003, 0.002, 0.0019375, -0.00140625)),
+    AAA: LegModel(-0.002, {MKT: 0.8}, (-0.002, 0.005, -0.004, -0.0034375, 0.00246875)),
+}
+# Case b: in addition Σ w·SEC·e = 0.
+CASE_B: Final = {
+    BBB: LegModel(0.001, {MKT: 1.2, SEC: 0.5}, (0.004, -0.003, -0.00125, -0.0005, 0.000625)),
+    AAA: LegModel(-0.002, {MKT: 0.8, SEC: -0.3}, (-0.002, 0.005, -0.00025, -0.000625, 0.000125)),
+}
+FIRST_LOG_CLOSE: Final = {BBB: 4.0, AAA: 3.5, MKT: 6.0, SEC: 3.0}
+# An instrument with a bar on 03-10 splits its return over the gap into these two parts.
+GAP_SPLIT: Final = {BBB: 0.007, AAA: -0.006, MKT: 0.011, SEC: 0.004}
+# A dividend on a leg (BBB, ex 03-11, over the gap) and on a factor (MKT, ex 03-12).
+WINDOW_DIVIDENDS: Final = {(BBB, day(11)): 0.5, (MKT, day(12)): 2.0}
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    """A session after 03-13: the legs' residual returns and the factor returns."""
+
+    bbb: float
+    aaa: float
+    mkt: float
+    sec: float = 0.0
+
+
+# Test 1: from the anchor (03-13) the BBB residual moves -0.004, +0.0005, +0.0035.
+STEPS_1: Final = {
+    day(16): Step(-0.004, 0.0, 0.0005, 0.0004),
+    day(17): Step(0.0005, 0.0, 0.002, -0.001),
+    day(18): Step(0.0035, 0.0, -0.001, 0.002),
+    day(19): Step(0.0, 0.0, 0.001, 0.001),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Design:
+    model: Mapping[Instrument, LegModel]
+    steps: Mapping[Session, Step]
+    # The instrument without a bar on 03-10.
+    gap_on: Instrument = AAA
+    # Sessions after 03-13 on which instruments have no bar.
+    missing: Mapping[Session, frozenset[Instrument]] = field(default_factory=dict)
+    # A bar whose open is null (its close stays valid).
+    null_open: tuple[Instrument, Session] | None = None
+
+
+def log_returns(design: Design) -> dict[Instrument, dict[Session, float | None]]:
+    """Each instrument's log return from its previous own bar to each session, None where
+    it has no bar; 03-05 holds the log close."""
+    out: dict[Instrument, dict[Session, float | None]] = {
+        i: {day(5): FIRST_LOG_CLOSE[i]} for i in INSTRUMENTS
+    }
+
+    def joint(
+        factor_returns: Mapping[Instrument, float], residual: Mapping[Instrument, float]
+    ) -> dict[Instrument, float]:
+        returns = dict(factor_returns)
+        for leg in LEGS:
+            m = design.model[leg]
+            explained = sum(b * factor_returns[f] for f, b in m.loadings.items())
+            returns[leg] = m.constant + explained + residual[leg]
+        return returns
+
+    for k, end in enumerate(WINDOW_ENDS):
+        factors = {f: values[k] for f, values in FACTOR_WINDOW.items()}
+        returns = joint(factors, {leg: design.model[leg].residuals[k] for leg in LEGS})
+        for i in INSTRUMENTS:
+            if end != day(11):
+                out[i][end] = returns[i]
+            elif i == design.gap_on:
+                out[i][GAP], out[i][end] = None, returns[i]
+            else:
+                out[i][GAP], out[i][end] = GAP_SPLIT[i], returns[i] - GAP_SPLIT[i]
+    carried: dict[Instrument, float] = {}
+    for session, step in sorted(design.steps.items()):
+        returns = joint({MKT: step.mkt, SEC: step.sec}, {BBB: step.bbb, AAA: step.aaa})
+        for i in INSTRUMENTS:
+            if i in design.missing.get(session, frozenset()):
+                out[i][session] = None
+                carried[i] = carried.get(i, 0.0) + returns[i]
+            else:
+                out[i][session] = returns[i] + carried.pop(i, 0.0)
+    return out
+
+
+def snapshot(data_root: Path, design: Design) -> str:
+    bars: list[Bar] = []
+    dividends = [Dividend(i, s, cash) for (i, s), cash in WINDOW_DIVIDENDS.items()]
+    for i, by_session in log_returns(design).items():
+        close: float | None = None
+        for session, r in sorted(by_session.items()):
+            if r is None:
+                continue
+            cash = WINDOW_DIVIDENDS.get((i, session), 0.0)
+            close = math.exp(r) if close is None else close * math.exp(r) - cash
+            open_ = None if design.null_open == (i, session) else close
+            bars.append(Bar(i, session, open_, close, close, close, 1000.0))
+    sessions = tuple(sorted({b.session for b in bars}))
+    return build_snapshot(data_root / "snapshots", sessions, bars, dividends)
+
+
+def params(two_factors: bool = False, **changes: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "pair": ["BBB", "AAA"],
+        "factors": ["MKT", "SEC"] if two_factors else ["MKT"],
+        "lookback": 6,
+        "min_observations": 4,
+        "half_life": 1,
+        "return_type": "log",
+        "entry_z": "2",
+        "exit_z": "0.5",
+        "exits": [],
+    }
+    return base | changes
+
+
+def config(
+    snapshot_id: str,
+    period_end: Session,
+    strategy_params: dict[str, Any],
+    history_start: Session = HISTORY_START,
+) -> RunConfig:
+    return RunConfig(
+        config_schema_version=1,
+        snapshot_id=snapshot_id,
+        instruments=INSTRUMENTS,
+        history_start=history_start,
+        period_start=day(13),
+        period_end=period_end,
+        fill_convention=FillConvention(1, PriceField.OPEN),
+        backend="native",
+        initial_capital=InitialCapital(Decimal("100000.00"), "USD"),
+        strategies=(
+            StrategyEntry(
+                id="residual_pairs",
+                component=RESIDUAL_PAIRS_TRADING,
+                refit_schedule=RefitSchedule.LAST_SESSION_OF_ISO_WEEK,
+                params=strategy_params,
+            ),
+        ),
+        portfolio_construction=ComponentConfig(
+            "windtunnel.components.portfolio_construction:EqualSize",
+            {"gross_notional": "10000"},
+        ),
+        risk_manager=ComponentConfig("windtunnel.components.risk_manager:PassThrough", {}),
+        commission=ZERO_COMMISSION,
+        borrow=ZERO_BORROW,
+        slippage=ZERO_SLIPPAGE,
+    )
+
+
+def tables_of(data_root: Path, run_config: RunConfig) -> ResultTables:
+    return read_run_result(run(run_config, data_root=data_root).run_dir).tables
+
+
+def reference(tables: ResultTables, intent_id: str) -> dict[str, Any]:
+    """The open's strategy reference, parsed; its layout is the canonical one (D6)."""
+    text = open_record(tables, intent_id).strategy_reference
+    assert text is not None
+    parsed: dict[str, Any] = json.loads(text)
+    assert text == json.dumps(parsed, sort_keys=True, separators=(",", ":"))
+    assert set(parsed) == {"hedge_ratio", "legs", "mean", "refit_session", "standard_deviation"}
+    return parsed
+
+
+def assert_model(parsed: dict[str, Any], model: Mapping[Instrument, LegModel]) -> None:
+    """The reference's constants and loadings are the designed ones, keyed by ID."""
+    assert set(parsed["legs"]) == {"BBB", "AAA"}
+    for leg, m in model.items():
+        got = parsed["legs"][str(leg)]
+        assert set(got) == {"constant", "loadings"}
+        assert got["constant"] == pytest.approx(m.constant, rel=REL)
+        assert got["loadings"] == {str(f): pytest.approx(b, rel=REL) for f, b in m.loadings.items()}
+
+
+def assert_fit(parsed: dict[str, Any], refit: Session, beta: float, mean: float, sd: float) -> None:
+    assert parsed["refit_session"] == refit.isoformat()
+    assert parsed["hedge_ratio"] == pytest.approx(beta, rel=REL)
+    assert parsed["mean"] == pytest.approx(mean, rel=REL)
+    assert parsed["standard_deviation"] == pytest.approx(sd, rel=REL)
+
+
+@pytest.fixture
+def data_root(tmp_path: Path) -> Path:
+    return tmp_path / "data"
+
+
+# --- Test 1: exact loadings and residual levels ------------------------------------------
+#
+# The window holds a leg gap (AAA has no bar on 03-10), a dividend on BBB (ex 03-11, in
+# the multi-session return) and on MKT (ex 03-12).
+# Case a: residual levels at 03-05, 06, 09, 11, 12, 13
+#   BBB 0, 0.004, 0.001, 0.003, 0.0049375, 0.00353125;
+#   AAA 0, -0.002, 0.003, -0.001, -0.0044375, -0.00196875.
+#   Level fit: β = -0.6274041390, mean 0.0020749070, sd 0.0010535602.
+#   z (BBB steps -0.004, +0.0005, +0.0035): 03-13 +0.210; 03-16 -3.587: open long;
+#   03-17 -3.112; 03-18 +0.210: close.
+# Case b: levels BBB 0, 0.004, 0.001, -0.00025, -0.00075, -0.000125;
+#   AAA 0, -0.002, 0.003, 0.00275, 0.002125, 0.00225.
+#   Level fit: β = -0.6693427677, mean 0.0015522350, sd 0.0011457582.
+#   z: 03-13 -0.149; 03-16 -3.641: open long; 03-17 -3.204; 03-18 -0.149: close.
+# Each wrong implementation changes the constants or loadings and the level fit (scratch
+# model, case a / case b): equal weights c (0.00143, -0.00208) / (0.00076, -0.00133);
+# age in rows instead of calendar sessions c (0.00098, -0.00188) / (0.00115, -0.00182);
+# no constant c 0, β -0.611 / -0.649; a leg's loadings on the other leg β -0.995 / -0.992;
+# price instead of total returns c (0.00071, -0.00112) / (0.00153, -0.00072); simple
+# instead of log returns β -0.636 / -0.643; case b with SEC dropped: one loading per leg,
+# β -1.366.
+
+CASES: Final = {
+    "a": (CASE_A, False, (-0.6274041390123316, 0.0020749070390756936, 0.001053560152839695)),
+    "b": (CASE_B, True, (-0.6693427677235693, 0.0015522349979587308, 0.0011457582381985566)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_the_fit_recovers_the_designed_loadings_and_residual_levels(
+    data_root: Path, case: str
+) -> None:
+    model, two_factors, (beta, mean, sd) = CASES[case]
+    snapshot_id = snapshot(data_root, Design(model, STEPS_1))
+    tables = tables_of(data_root, config(snapshot_id, day(19), params(two_factors)))
+    assert records(tables) == [
+        ("pair-1", day(16), OPEN, PASSED),
+        ("pair-1", day(18), CLOSE, PASSED),
+    ]
+    parsed = reference(tables, "pair-1")
+    assert_model(parsed, model)
+    assert_fit(parsed, day(13), beta, mean, sd)
+    assert open_weights(tables, "pair-1") == {BBB: 1.0, AAA: pytest.approx(-beta, rel=REL)}
+
+
+# --- Test 2: a factor gap gives one multi-session return ---------------------------------
+#
+# Case a with MKT instead of AAA without a bar on 03-10. The mask is joint, so the
+# returns at the valid sessions are those of test 1 and so are all expected values.
+# Two returns deleted without the multi-session one: c (-0.00004, 0.00009), β -0.827, no
+# close; forward fill: c (0.00034, -0.00136), β -1.056; a validity mask per instrument:
+# c (-0.00012, -0.00104), β -0.869; age from the return's start session: c (0.00076,
+# -0.00151), β -0.662, no close.
+
+
+def test_a_factor_gap_gives_one_multi_session_return(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1, gap_on=MKT))
+    tables = tables_of(data_root, config(snapshot_id, day(19), params()))
+    assert records(tables) == [
+        ("pair-1", day(16), OPEN, PASSED),
+        ("pair-1", day(18), CLOSE, PASSED),
+    ]
+    parsed = reference(tables, "pair-1")
+    assert_model(parsed, CASE_A)
+    assert_fit(parsed, day(13), *CASES["a"][2])
+
+
+# --- Test 3: the model is frozen for an open intent --------------------------------------
+#
+# Case a, entry on 03-16 as in test 1; the BBB residual then moves +0.0005, +0.0005,
+# +0.0004, -0.0003, +0.0006, +0.003 with MKT moving, so z under the fit of 03-13 is
+# 03-17 -3.112, 03-18 -2.638, 03-19 -2.079, 03-20 -2.483, 03-23 -1.914, 03-24 +0.934:
+# close on 03-24. The refit of 03-20 changes the model: c (0.000993, -0.001898),
+# b (1.278, 0.871), β -1.726, mean -0.000521, sd 0.001514.
+# The latest fit for the open intent closes on 03-20; the levels re-anchored at the
+# anchor of 03-20 never close; loadings re-estimated in `decide` open on 03-18.
+
+STEPS_3: Final = dict(STEPS_1) | {
+    day(18): Step(0.0005, 0.0, -0.001),
+    day(19): Step(0.0004, 0.0003, 0.003),
+    day(20): Step(-0.0003, -0.0002, -0.004),
+    day(23): Step(0.0006, 0.0, 0.002),
+    day(24): Step(0.003, 0.0, -0.002),
+    day(25): Step(0.0, 0.0, 0.001),
+}
+
+
+def test_an_open_intent_keeps_the_model_of_its_entry(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_3))
+    tables = tables_of(data_root, config(snapshot_id, day(25), params()))
+    assert records(tables) == [
+        ("pair-1", day(16), OPEN, PASSED),
+        ("pair-1", day(24), CLOSE, PASSED),
+    ]
+    assert_fit(reference(tables, "pair-1"), day(13), *CASES["a"][2])
+
+
+# --- Test 4: a decision session without a valid factor close -----------------------------
+#
+# Case a with a time stop of 2 sessions (cooldown none). MKT has no bar on 03-16, 03-18 and
+# 03-19: no entry on 03-16 (z -3.587 with its bar), open on 03-17 (z -3.354: one return
+# 03-13..03-17 with one constant), no z-score exit on 03-18, time stop on 03-19.
+# Positive controls: with MKT's bar on 03-16 the path is test 1's (open 03-16, z-score exit
+# 03-18); with MKT's bar on 03-18, z there is -0.032 and the z-score exit fires.
+# MKT forward-filled at the decision session: open 03-16, close 03-18.
+
+FACTOR_GAPS: Final = {
+    "no MKT bar on 16, 18, 19": (
+        (day(16), day(18), day(19)),
+        [("pair-1", day(17), OPEN, PASSED), ("pair-1", day(19), CLOSE, PASSED)],
+    ),
+    "control: MKT bar on 16": (
+        (day(18), day(19)),
+        [("pair-1", day(16), OPEN, PASSED), ("pair-1", day(18), CLOSE, PASSED)],
+    ),
+    "control: MKT bar on 18": (
+        (day(16), day(19)),
+        [("pair-1", day(17), OPEN, PASSED), ("pair-1", day(18), CLOSE, PASSED)],
+    ),
+}
+
+
+@pytest.mark.parametrize("variant", list(FACTOR_GAPS))
+def test_a_decision_session_without_a_factor_close_gives_no_entry_and_no_z_score_exit(
+    data_root: Path, variant: str
+) -> None:
+    sessions, expected = FACTOR_GAPS[variant]
+    missing = {s: frozenset({MKT}) for s in sessions}
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1, missing=missing))
+    strategy_params = params(exits=[time_stop(2, "none")])
+    tables = tables_of(data_root, config(snapshot_id, day(19), strategy_params))
+    assert records(tables) == expected
+
+
+# --- Test 5: minimum history, and min_observations counts returns -----------------------
+#
+# Case a; min_history = min_observations + 1 = 5. History from 03-10: [03-10, 03-13] holds
+# 4 sessions and the run fails. From 03-09: 5 sessions pass; the window 03-09..03-13 has 4
+# valid sessions (AAA has no bar on 03-10), 3 returns < min_observations, so no fit and no
+# intent (a level count of min_observations instead of min_observations + 1 fits and
+# opens on 03-16). From 03-06: 4 returns, a valid fit (β -0.556), open 03-16, close 03-18.
+
+
+def test_a_history_of_min_observations_sessions_fails(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
+    assert_fails_without_run_result(
+        config(snapshot_id, day(19), params(), history_start=day(10)),
+        data_root,
+        RunError,
+        re.escape(
+            "[history_start, period_start] = [2026-03-10, 2026-03-13] holds 4 sessions, "
+            "the strategy needs min_history 5"
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("history_start", "expected"),
+    [
+        (day(9), []),
+        (day(6), [("pair-1", day(16), OPEN, PASSED), ("pair-1", day(18), CLOSE, PASSED)]),
+    ],
+)
+def test_a_refit_needs_min_observations_returns(
+    data_root: Path, history_start: Session, expected: list[Any]
+) -> None:
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
+    run_config = config(snapshot_id, day(19), params(), history_start=history_start)
+    assert records(tables_of(data_root, run_config)) == expected
+
+
+# --- Test 6: unwind of an expired leg ----------------------------------------------------
+#
+# Test 1 case a with a null open of AAA on 03-17: the open of 03-16 fills BBB at the open
+# of 03-17 and AAA's allocation expires; the decision of 03-17 closes the intent, which
+# fills BBB at the open of 03-18.
+
+
+def test_an_expired_leg_of_an_open_is_closed_at_the_next_decision(data_root: Path) -> None:
+    design = Design(CASE_A, STEPS_1, null_open=(AAA, day(17)))
+    snapshot_id = snapshot(data_root, design)
+    tables = tables_of(data_root, config(snapshot_id, day(18), params()))
+    assert records(tables) == [
+        ("pair-1", day(16), OPEN, PASSED),
+        ("pair-1", day(17), CLOSE, PASSED),
+    ]
+    assert allocations(tables, "pair-1") == [
+        (day(16), AAA, EXPIRED, day(17)),
+        (day(16), BBB, FILLED, day(17)),
+        (day(17), BBB, FILLED, day(18)),
+    ]
+    assert filled(tables, "pair-1") == {BBB: 0}
+
+
+# --- D2 on #195: a degenerate leg regression keeps the previous fit -----------------------
+#
+# Case a; MKT closes unchanged from 03-12 on in the degenerate variant, so every factor
+# return of the refit of 03-20 (window 03-12..03-20) is exactly 0 and the design matrix
+# has rank 1 < 2. Small residual moves up to 03-20 (|z| <= 0.55 under either fit), then
+# BBB -0.006 on 03-23: open on 03-23 with the fit of 03-13. Positive control: MKT moves
+# from 03-16 on, the refit of 03-20 is valid (c 0.00106, b 1.166) and the open records it.
+# Without the rank check the degenerate refit is valid and the open records 03-20.
+
+D2_RESIDUALS: Final = {
+    day(16): (0.0003, 0.0),
+    day(17): (-0.0002, 0.0001),
+    day(18): (0.0001, -0.0002),
+    day(19): (-0.0001, 0.0),
+    day(20): (0.0002, 0.0001),
+    day(23): (-0.006, 0.0),
+}
+D2_MKT: Final = {
+    "degenerate": (0.0, 0.0, 0.0, 0.0, 0.0, 0.001),
+    "control": (0.002, -0.003, 0.001, 0.004, -0.002, 0.001),
+}
+
+
+@pytest.mark.parametrize(("variant", "refit"), [("degenerate", day(13)), ("control", day(20))])
+def test_a_factor_with_constant_returns_keeps_the_previous_fit(
+    data_root: Path, variant: str, refit: Session
+) -> None:
+    steps = {
+        s: Step(bbb, aaa, mkt)
+        for (s, (bbb, aaa)), mkt in zip(D2_RESIDUALS.items(), D2_MKT[variant], strict=True)
+    }
+    snapshot_id = snapshot(data_root, Design(CASE_A, steps))
+    tables = tables_of(data_root, config(snapshot_id, day(23), params()))
+    assert records(tables) == [("pair-1", day(23), OPEN, PASSED)]
+    parsed = reference(tables, "pair-1")
+    assert parsed["refit_session"] == refit.isoformat()
+    if variant == "degenerate":
+        assert_model(parsed, CASE_A)
+
+
+# --- Test 7: refusals through the run config ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"factors": []}, "factors must be a non-empty array of instrument IDs, got ()"),
+        ({"factors": "MKT"}, "factors must be a non-empty array of instrument IDs, got 'MKT'"),
+        (
+            {"factors": ["MKT", "BBB"]},
+            "factors must not hold a leg of the pair ('BBB', 'AAA'), got ('MKT', 'BBB')",
+        ),
+        (
+            {"factors": ["MKT", "MKT"]},
+            "factors must hold distinct instrument IDs, got ('MKT', 'MKT')",
+        ),
+        ({"half_life": 0}, "half_life must be >= 1, got 0"),
+        ({"half_life": 1.5}, "half_life must be an int, got 1.5"),
+        (
+            {"factors": ["MKT", "SEC"], "min_observations": 3},
+            "min_observations must satisfy max(3, number of factors + 2) = 4 <= "
+            "min_observations <= lookback (6), got 3",
+        ),
+        (
+            {"min_observations": 7},
+            "min_observations must satisfy max(3, number of factors + 2) = 3 <= "
+            "min_observations <= lookback (6), got 7",
+        ),
+        ({"return_type": "simple"}, "return_type must be one of ['log'], got 'simple'"),
+    ],
+)
+def test_invalid_parameters_fail_before_the_run_id(
+    data_root: Path, changes: dict[str, Any], message: str
+) -> None:
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
+    with pytest.raises(
+        RunConfigError,
+        match=f"^{re.escape(f'invalid parameters for {RESIDUAL_PAIRS_TRADING!r}: {message}')}$",
+    ):
+        run(config(snapshot_id, day(19), params(**changes)), data_root=data_root)
+    assert run_leaves_nothing(data_root)
+
+
+def test_a_missing_return_type_fails_before_the_run_id(data_root: Path) -> None:
+    # `return_type` is required: the return type is visible in the run config (D1 on #195).
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
+    without = {k: v for k, v in params().items() if k != "return_type"}
+    keys = sorted(params())
+    message = f"parameters must be exactly {keys}, got {sorted(without)}"
+    with pytest.raises(
+        RunConfigError,
+        match=f"^{re.escape(f'invalid parameters for {RESIDUAL_PAIRS_TRADING!r}: {message}')}$",
+    ):
+        run(config(snapshot_id, day(19), without), data_root=data_root)
+    assert run_leaves_nothing(data_root)
+
+
+def test_a_factor_outside_the_universe_fails_the_run(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
+    assert_fails_without_run_result(
+        config(snapshot_id, day(19), params(factors=["MKT", "XLF"])),
+        data_root,
+        RunError,
+        re.escape("the strategy requires instruments not in the universe: XLF"),
+    )
