@@ -145,6 +145,24 @@ class _OpenedSpread[F: FittedState]:
     fitted: F
 
 
+def _entry_side(z: float, entry_z: Decimal) -> bool | None:
+    """The entry rule: long spread (True) at z <= -entry_z, short spread (False) at
+    z >= entry_z, otherwise no entry (None)."""
+    # Decimal on the left: Python compares it with a float exactly (#161).
+    if -entry_z >= z:
+        return True
+    if entry_z <= z:
+        return False
+    return None
+
+
+def _z_score_exit(z: float, long: bool, exit_z: Decimal) -> bool:
+    """The z-score exit rule: a long spread closes at z >= -exit_z, a short spread at
+    z <= exit_z."""
+    # Decimal on the left: Python compares it with a float exactly (D5 on #161).
+    return -exit_z <= z if long else exit_z >= z
+
+
 def _unwinding(entry: IntentBookEntry) -> bool:
     """Whether an active intent is being unwound, from the intent book alone (D2 on #162).
 
@@ -209,8 +227,7 @@ class PairSignal[F: FittedState]:
         """The z-score exit, then the exit specs (D9 on #189)."""
         opened = self._opened[entry.intent_id]
         z = z_score_of(opened.fitted)
-        # Decimal on the left: Python compares it with a float exactly (D5 on #161).
-        if z is not None and (-self._exit_z <= z if opened.long else self._exit_z >= z):
+        if z is not None and _z_score_exit(z, opened.long, self._exit_z):
             return (CloseIntent(entry.intent_id),)
         fired = first_exit(self._exits, entry.open_session, ctx.data_view.sessions)
         if fired is None:
@@ -231,11 +248,8 @@ class PairSignal[F: FittedState]:
         z = z_score_of(fitted)
         if z is None:
             return ()
-        if -self._entry_z >= z:
-            long = True
-        elif self._entry_z <= z:
-            long = False
-        else:
+        long = _entry_side(z, self._entry_z)
+        if long is None:
             return ()
         intent_id = f"pair-{len(self._opened) + 1}"
         self._opened[intent_id] = _OpenedSpread(long, fitted)
