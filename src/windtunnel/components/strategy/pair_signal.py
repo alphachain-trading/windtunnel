@@ -60,8 +60,7 @@ def pair_param(value: ParamValue) -> tuple[str, str]:
         isinstance(value, tuple) and len(value) == 2 and all(isinstance(i, str) for i in value)
     ):
         raise ValueError(f"pair must be an array of two instrument IDs, got {value!r}")
-    first, second = value
-    assert isinstance(first, str) and isinstance(second, str)  # checked above
+    first, second = str(value[0]), str(value[1])
     if first == second:
         raise ValueError(f"pair must hold two distinct instrument IDs, got {value!r}")
     return first, second
