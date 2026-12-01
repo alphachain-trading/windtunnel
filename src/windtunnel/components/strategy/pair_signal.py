@@ -6,6 +6,8 @@ The level fit estimates the hedge ratio β by OLS with intercept of the first le
 on the second's, and the mean and sample standard deviation of the spread
 s = level₁ - β · level₂ over the valid sessions of a window (D1 on #18; D2, D8 on #161).
 The z-score of a session is (s - mean) / standard deviation under a fitted state.
+The parameter groups `hedge` and `z_score` of both pair strategies are parsed here
+(module `param_groups`; #213).
 
 `PairSignal` decides from the z-score its user supplies for the decision session under a
 given fitted state: the frozen one of the active intent at an exit, the current one at an
@@ -32,16 +34,17 @@ it, and a `close` sent again by the unwind keeps it.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Protocol
+from typing import Final, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
 
 from windtunnel.components.strategy.exits import Cooldown, TimeStop, first_exit
-from windtunnel.kernel import Instrument, ParamValue, Session, decimal_param
+from windtunnel.components.strategy.param_groups import group_param
+from windtunnel.kernel import Instrument, ParamValue, Session, decimal_param, int_param
 from windtunnel.strategy_interface import (
     CloseIntent,
     DecisionContext,
@@ -51,6 +54,13 @@ from windtunnel.strategy_interface import (
     Leg,
     OpenIntent,
 )
+
+_OLS: Final = "ols"
+_HEDGE_KEYS: Final = frozenset({"kind", "lookback", "min_observations"})
+_FROZEN: Final = "frozen"
+_FROZEN_KEYS: Final = frozenset({"kind"})
+# The smallest window with a nonzero residual after a fit with intercept and slope.
+_MIN_WINDOW: Final = 3
 
 
 def pair_param(value: ParamValue) -> tuple[str, str]:
@@ -76,6 +86,52 @@ def threshold_params(entry_z: ParamValue, exit_z: ParamValue) -> tuple[Decimal, 
     if not 0 <= exit_ < entry:
         raise ValueError(f"exit_z must satisfy 0 <= exit_z < entry_z ({entry}), got {exit_z!r}")
     return entry, exit_
+
+
+@dataclass(frozen=True, slots=True)
+class HedgeParams:
+    """The parameter group `hedge` of kind `"ols"`, the only kind so far (D4 on #212): the
+    hedge window, the last `lookback` calendar sessions, and the valid sessions in it a
+    level fit needs."""
+
+    lookback: int
+    min_observations: int
+
+    def normalized(self) -> Mapping[str, ParamValue]:
+        """The group in its normalized form, `kind` included."""
+        return {
+            "kind": _OLS,
+            "lookback": self.lookback,
+            "min_observations": self.min_observations,
+        }
+
+
+def hedge_param(value: ParamValue) -> HedgeParams:
+    """The parameter group `hedge` (module `param_groups`): `kind` `"ols"`, `lookback` an
+    int ≥ 3 and `min_observations` an int with 3 ≤ `min_observations` ≤ `lookback`.
+    Refuses anything else with a `ValueError`."""
+    return group_param(value, "hedge", {_OLS: _HEDGE_KEYS}, _hedge)
+
+
+def _hedge(group: Mapping[str, ParamValue]) -> HedgeParams:
+    lookback = int_param(group["lookback"], "lookback")
+    if lookback < _MIN_WINDOW:
+        raise ValueError(f"lookback must be >= {_MIN_WINDOW}, got {lookback!r}")
+    min_observations = int_param(group["min_observations"], "min_observations")
+    if not _MIN_WINDOW <= min_observations <= lookback:
+        raise ValueError(
+            f"min_observations must satisfy {_MIN_WINDOW} <= min_observations <= "
+            f"lookback ({lookback}), got {min_observations!r}"
+        )
+    return HedgeParams(lookback, min_observations)
+
+
+def z_score_param(value: ParamValue) -> Mapping[str, ParamValue]:
+    """The parameter group `z_score` (module `param_groups`) in its normalized form:
+    `kind` `"frozen"`, the only kind so far, with no keys of its own; the mean and standard
+    deviation of the level fit are kept per intent. Refuses anything else with a
+    `ValueError`."""
+    return group_param(value, "z_score", {_FROZEN: _FROZEN_KEYS}, lambda _: {"kind": _FROZEN})
 
 
 @dataclass(frozen=True, slots=True)

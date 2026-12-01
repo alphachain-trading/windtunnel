@@ -9,10 +9,11 @@ on the short leg, produces one internal cross from opposite intents, and meets o
 bar (CCC on 2026-03-17) that causes an expiry and a stale mark; a second dividend falls on
 AAA while it is long.
 
-`stage2` runs PairsTrading on the pair (XXA, XXB) with a lookback of 20 sessions, at least
-15 valid ones, entry z 2.0, exit z 0.5, a time stop after 5 sessions with the cooldown
-until the next valid refit, and refits on the last session of each ISO week and on the
-first session of the period. Its 50 weekday sessions from 2026-01-05 to 2026-03-13 hold
+`stage2` runs PairsTrading on the pair (XXA, XXB) with a hedge window (`hedge.lookback`) of
+20 sessions, at least 15 valid ones, and the z-score statistics frozen at the refit
+(`z_score` `"frozen"`), entry z 2.0, exit z 0.5, a time stop after 5 sessions with the
+cooldown until the next valid refit, and refits on the last session of each ISO week and
+on the first session of the period. Its 50 weekday sessions from 2026-01-05 to 2026-03-13 hold
 the 23 sessions of the history before the period. The schedule, as decision sessions:
 
 - 2026-02-04, the first session of the period: a refit; z -1.98 lies between the entry

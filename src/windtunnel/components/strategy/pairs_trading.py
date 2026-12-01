@@ -3,8 +3,8 @@
 One pair fixed in the run config (glossary: Pair). A refit estimates the hedge ratio β by
 OLS with intercept of the first leg's log total-return index on the second's, in level
 space, and the mean and sample standard deviation of the spread s = log index₁ - β · log
-index₂ over the valid sessions of the last `lookback` calendar sessions (D1 on #18; D2,
-D8 on #161). The index includes the cash dividends and is computed from history start
+index₂ over the valid sessions of the last `hedge.lookback` calendar sessions (D1 on #18;
+D2, D8 on #161). The index includes the cash dividends and is computed from history start
 (D3 on #19; `total_return`).
 The level fit, the z-score, the decisions with the unwind policy and the exits come from
 the pair signal (module `pair_signal`; #194), on the log total-return indices.
@@ -21,23 +21,20 @@ from typing import Final
 import numpy as np
 from numpy.typing import NDArray
 
-from windtunnel.components.strategy.exits import exit_specs
+from windtunnel.components.strategy.exits import TimeStop, exit_specs
 from windtunnel.components.strategy.pair_signal import (
+    HedgeParams,
     LevelFit,
     PairSignal,
     fit_levels,
+    hedge_param,
     pair_param,
     threshold_params,
     z_score,
+    z_score_param,
 )
 from windtunnel.components.strategy.total_return import total_return_index
-from windtunnel.kernel import (
-    Instrument,
-    ParamValue,
-    Session,
-    check_param_keys,
-    int_param,
-)
+from windtunnel.kernel import Instrument, ParamValue, Session, check_param_keys
 from windtunnel.strategy_interface import (
     DataView,
     DecisionContext,
@@ -46,9 +43,29 @@ from windtunnel.strategy_interface import (
     RefitContext,
 )
 
-_KEYS: Final = frozenset({"pair", "lookback", "min_observations", "entry_z", "exit_z", "exits"})
-# The smallest window with a nonzero residual after a fit with intercept and slope.
-_MIN_WINDOW: Final = 3
+_KEYS: Final = frozenset({"pair", "hedge", "z_score", "entry_z", "exit_z", "exits"})
+
+
+@dataclass(frozen=True, slots=True)
+class _Params:
+    """The parsed parameters; `z_score` is the normalized group, which only the normalized
+    form uses (D2 on #213)."""
+
+    pair: tuple[str, str]
+    hedge: HedgeParams
+    z_score: Mapping[str, ParamValue]
+    entry_z: Decimal
+    exit_z: Decimal
+    exits: tuple[TimeStop, ...]
+
+
+def _parse(params: Mapping[str, ParamValue]) -> _Params:
+    check_param_keys(params, _KEYS)
+    pair = pair_param(params["pair"])
+    hedge = hedge_param(params["hedge"])
+    z_score_group = z_score_param(params["z_score"])
+    entry_z, exit_z = threshold_params(params["entry_z"], params["exit_z"])
+    return _Params(pair, hedge, z_score_group, entry_z, exit_z, exit_specs(params["exits"]))
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,13 +117,17 @@ class PairsTrading:
 
     - `pair`: an array of two distinct instrument IDs; the first is the reference leg
       with weight 1. IDs are opaque (ADR 0002).
-    - `lookback`: int ≥ 3, the refit window in calendar sessions.
-    - `min_observations`: int with 3 ≤ `min_observations` ≤ `lookback`, the valid
-      sessions a refit needs.
+    - `hedge`: a table with `kind` `"ols"`, OLS with intercept on the spread levels, the
+      only kind so far; `lookback`, an int ≥ 3, the hedge window: the last `lookback`
+      calendar sessions; `min_observations`, an int with 3 ≤ `min_observations` ≤
+      `lookback`, the valid sessions in it a refit needs.
+    - `z_score`: a table with `kind` `"frozen"`, the only kind so far and without further
+      keys: the spread's mean and standard deviation over the hedge window at the refit,
+      kept per intent.
     - `entry_z` > 0 and `exit_z` with 0 ≤ `exit_z` < `entry_z`, `Decimal` (a str in TOML).
     - `exits`: an array of exit specs as in the module `exits`; `[]` is an explicit value.
 
-    The refit schedule is the strategy entry's. `min_history` is `min_observations`, the
+    The refit schedule is the strategy entry's. `min_history` is `hedge.min_observations`, the
     required instruments are the pair, the price basis `split_adjusted`. Whether an intent
     is active comes from the intent book (D4 on #161); intent IDs are `pair-1`, `pair-2`,
     … in the order of the opens. An active intent that is being unwound gets a `close` at
@@ -117,43 +138,21 @@ class PairsTrading:
 
     @classmethod
     def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
-        check_param_keys(params, _KEYS)
-        pair = pair_param(params["pair"])
-        lookback = int_param(params["lookback"], "lookback")
-        if lookback < _MIN_WINDOW:
-            raise ValueError(f"lookback must be >= {_MIN_WINDOW}, got {lookback!r}")
-        min_observations = int_param(params["min_observations"], "min_observations")
-        if not _MIN_WINDOW <= min_observations <= lookback:
-            raise ValueError(
-                f"min_observations must satisfy {_MIN_WINDOW} <= min_observations <= "
-                f"lookback ({lookback}), got {min_observations!r}"
-            )
-        entry_z, exit_z = threshold_params(params["entry_z"], params["exit_z"])
-        exit_specs(params["exits"])
+        p = _parse(params)
         return {
-            "pair": pair,
-            "lookback": lookback,
-            "min_observations": min_observations,
-            "entry_z": entry_z,
-            "exit_z": exit_z,
+            "pair": p.pair,
+            "hedge": p.hedge.normalized(),
+            "z_score": p.z_score,
+            "entry_z": p.entry_z,
+            "exit_z": p.exit_z,
             "exits": params["exits"],
         }
 
     def __init__(self, params: Mapping[str, ParamValue]) -> None:
-        normalized = self.normalize_params(params)
-        pair, lookback = normalized["pair"], normalized["lookback"]
-        min_observations = normalized["min_observations"]
-        entry_z, exit_z = normalized["entry_z"], normalized["exit_z"]
-        # normalize_params yields these types.
-        assert isinstance(pair, tuple) and isinstance(lookback, int)
-        assert isinstance(min_observations, int)
-        assert isinstance(entry_z, Decimal) and isinstance(exit_z, Decimal)
-        self._pair = (Instrument(str(pair[0])), Instrument(str(pair[1])))
-        self._lookback = lookback
-        self._min_observations = min_observations
-        self._signal = PairSignal[_FittedState](
-            self._pair, entry_z, exit_z, exit_specs(normalized["exits"])
-        )
+        p = _parse(params)
+        self._pair = (Instrument(p.pair[0]), Instrument(p.pair[1]))
+        self._lookback, self._min_observations = p.hedge.lookback, p.hedge.min_observations
+        self._signal = PairSignal[_FittedState](self._pair, p.entry_z, p.exit_z, p.exits)
 
     @property
     def price_basis(self) -> PriceBasis:

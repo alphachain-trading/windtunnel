@@ -21,7 +21,7 @@ which they are a small enough part to leave it usable as a sector proxy. The ETF
 this demo's snapshot.
 
 Why this period: the run covers the ten calendar years 2016 to 2025, so the report spans
-years. The history starts with the fourth quarter of 2015, more than the `lookback`
+years. The history starts with the fourth quarter of 2015, more than the `hedge.lookback`
 sessions the refit at the first session of the period needs. A longer period does not
 mean many trades: an open intent keeps the fitted state of its entry and there is no
 stop-loss, so one can stay open for years.
@@ -95,8 +95,8 @@ def run_config(snapshot_id: str) -> RunConfig:
                 params={
                     # The first instrument is the reference leg of the spread.
                     "pair": ("V", "MA"),
-                    "lookback": 60,
-                    "min_observations": 60,
+                    "hedge": {"kind": "ols", "lookback": 60, "min_observations": 60},
+                    "z_score": {"kind": "frozen"},
                     "entry_z": Decimal("2.0"),
                     "exit_z": Decimal("0.5"),
                     # No exit besides the z-score exit; TOML writes `exits = []`.

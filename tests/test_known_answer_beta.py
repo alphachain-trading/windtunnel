@@ -69,8 +69,8 @@ def open_weights(tmp_path_factory: pytest.TempPathFactory) -> list[Weights]:
                 refit_schedule=RefitSchedule.LAST_SESSION_OF_ISO_WEEK,
                 params={
                     "pair": (A, B),
-                    "lookback": 250,
-                    "min_observations": 250,
+                    "hedge": {"kind": "ols", "lookback": 250, "min_observations": 250},
+                    "z_score": {"kind": "frozen"},
                     "entry_z": "1.0",
                     "exit_z": "0.0",
                     "exits": (),

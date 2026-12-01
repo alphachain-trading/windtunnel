@@ -1,9 +1,9 @@
 """ResidualPairsTrading, the StatArb pair strategy of milestone M2 (#195; epic #191).
 
 Pairs trading on the cumulative residual returns of the two legs against required
-factors (D4, D5, D14 on #19). A refit takes the last `lookback` + 1 calendar sessions of
-the data view; a session is valid if both legs and every factor have a close > 0 (D11 on
-#19). Its returns are the log returns of the total-return index (D3 on #19; D1 on #195)
+factors (D4, D5, D14 on #19). A refit takes the last `factor_model.lookback` + 1 calendar
+sessions of the data view; a session is valid if both legs and every factor have a close
+> 0 (D11 on #19). Its returns are the log returns of the total-return index (D3 on #19; D1 on #195)
 between consecutive valid sessions, a multi-session return over invalid ones. Per leg one
 weighted least-squares regression on a constant and the factors' returns with decay
 weights (module `factor_model`); the residual levels are the cumulative residual returns,
@@ -32,26 +32,25 @@ from numpy.typing import NDArray
 from windtunnel.components.strategy.exits import TimeStop, exit_specs
 from windtunnel.components.strategy.factor_model import (
     FactorFit,
+    FactorModelParams,
+    factor_model_param,
     fit_factor_model,
     log_returns,
     residual_returns,
 )
 from windtunnel.components.strategy.pair_signal import (
+    HedgeParams,
     LevelFit,
     PairSignal,
     fit_levels,
+    hedge_param,
     pair_param,
     threshold_params,
     z_score,
+    z_score_param,
 )
 from windtunnel.components.strategy.total_return import total_return_index
-from windtunnel.kernel import (
-    Instrument,
-    ParamValue,
-    Session,
-    check_param_keys,
-    int_param,
-)
+from windtunnel.kernel import Instrument, ParamValue, Session, check_param_keys
 from windtunnel.strategy_interface import (
     DecisionContext,
     Intent,
@@ -59,82 +58,44 @@ from windtunnel.strategy_interface import (
     RefitContext,
 )
 
-_KEYS: Final = frozenset(
-    {
-        "pair",
-        "factors",
-        "lookback",
-        "min_observations",
-        "half_life",
-        "return_type",
-        "entry_z",
-        "exit_z",
-        "exits",
-    }
-)
-# The only return type so far (D1 on #195); another enters when it is implemented.
-_RETURN_TYPES: Final = ("log",)
-# The smallest number of returns for the level fit's window.
-_MIN_RETURNS: Final = 3
+_KEYS: Final = frozenset({"pair", "factor_model", "hedge", "z_score", "entry_z", "exit_z", "exits"})
 
 
 @dataclass(frozen=True, slots=True)
 class _Params:
+    """The parsed parameters; `z_score` is the normalized group, which only the normalized
+    form uses (D2 on #213)."""
+
     pair: tuple[str, str]
-    factors: tuple[str, ...]
-    lookback: int
-    min_observations: int
-    half_life: int
-    return_type: str
+    factor_model: FactorModelParams
+    hedge: HedgeParams
+    z_score: Mapping[str, ParamValue]
     entry_z: Decimal
     exit_z: Decimal
     exits: tuple[TimeStop, ...]
 
 
-def _factors_param(value: ParamValue, pair: tuple[str, str]) -> tuple[str, ...]:
-    """The parameter `factors`: a non-empty array of distinct instrument IDs, none of them
-    a leg (D4, D6 on #19). Refuses anything else with a `ValueError`."""
-    if not (isinstance(value, tuple) and value and all(isinstance(i, str) for i in value)):
-        raise ValueError(f"factors must be a non-empty array of instrument IDs, got {value!r}")
-    factors = tuple(str(i) for i in value)
-    if len(set(factors)) != len(factors):
-        raise ValueError(f"factors must hold distinct instrument IDs, got {value!r}")
-    if set(factors) & set(pair):
-        raise ValueError(f"factors must not hold a leg of the pair {pair!r}, got {value!r}")
-    return factors
-
-
 def _parse(params: Mapping[str, ParamValue]) -> _Params:
     check_param_keys(params, _KEYS)
     pair = pair_param(params["pair"])
-    factors = _factors_param(params["factors"], pair)
-    lookback = int_param(params["lookback"], "lookback")
-    min_observations = int_param(params["min_observations"], "min_observations")
-    # Enough returns for a residual with a nonzero degree of freedom after the constant
-    # and the loadings, and for the level fit. This also bounds `lookback` from below.
-    lower = max(_MIN_RETURNS, len(factors) + 2)
-    if not lower <= min_observations <= lookback:
+    factor_model = factor_model_param(params["factor_model"], pair)
+    hedge = hedge_param(params["hedge"])
+    # Until the hedge has its own window (#214), the level fit runs on the factor window:
+    # its levels are one more than the window's returns (D18 on #212).
+    if hedge.lookback != factor_model.lookback + 1:
         raise ValueError(
-            f"min_observations must satisfy max({_MIN_RETURNS}, number of factors + 2) = "
-            f"{lower} <= min_observations <= lookback ({lookback}), got {min_observations!r}"
+            "hedge: lookback must equal factor_model.lookback + 1 "
+            f"({factor_model.lookback + 1}), got {hedge.lookback!r}"
         )
-    half_life = int_param(params["half_life"], "half_life")
-    if half_life < 1:
-        raise ValueError(f"half_life must be >= 1, got {half_life!r}")
-    return_type = params["return_type"]
-    if not isinstance(return_type, str) or return_type not in _RETURN_TYPES:
-        raise ValueError(f"return_type must be one of {list(_RETURN_TYPES)}, got {return_type!r}")
+    if hedge.min_observations != factor_model.min_observations + 1:
+        raise ValueError(
+            "hedge: min_observations must equal factor_model.min_observations + 1 "
+            f"({factor_model.min_observations + 1}), got {hedge.min_observations!r}"
+        )
+    z_score_group = z_score_param(params["z_score"])
     entry_z, exit_z = threshold_params(params["entry_z"], params["exit_z"])
     return _Params(
-        pair,
-        factors,
-        lookback,
-        min_observations,
-        half_life,
-        return_type,
-        entry_z,
-        exit_z,
-        exit_specs(params["exits"]),
+        pair, factor_model, hedge, z_score_group, entry_z, exit_z, exit_specs(params["exits"])
     )
 
 
@@ -155,7 +116,7 @@ class _FittedState:
     def strategy_reference(self) -> str:
         """The canonical form recorded with an `open` (D6 on #161; D6 on #195): a JSON
         object with sorted keys, no whitespace, floats in their shortest round-trip form.
-        The anchor follows from the snapshot, `refit_session` and `lookback`."""
+        The anchor follows from the snapshot, `refit_session` and `factor_model.lookback`."""
         legs = {
             str(leg): {
                 "constant": fit.constant,
@@ -194,24 +155,34 @@ class ResidualPairsTrading:
 
     - `pair`: an array of two distinct instrument IDs; the first is the reference leg
       with weight 1. IDs are opaque (ADR 0002).
-    - `factors`: a non-empty array of distinct instrument IDs, none of them a leg. They
-      are required instruments and never traded (D6 on #19).
-    - `lookback`: int, the refit window in returns: the last `lookback` + 1 calendar
-      sessions.
-    - `min_observations`: int with max(3, number of factors + 2) ≤ `min_observations`
-      ≤ `lookback`, the returns a refit needs.
-    - `half_life`: int ≥ 1, the decay half-life in calendar sessions (D3 on #195).
-    - `return_type`: `"log"`, the only value so far (D1 on #195).
+    - `factor_model`: a table with `kind` `"wls"`, the only kind so far, and:
+      - `factors`: a non-empty array of distinct instrument IDs, none of them a leg. They
+        are required instruments and never traded (D6 on #19).
+      - `return_type`: `"log"`, the only value so far (D1 on #195).
+      - `lookback`: int, the regression window in returns: the last `lookback` + 1
+        calendar sessions.
+      - `min_observations`: int with number of factors + 2 ≤ `min_observations` ≤
+        `lookback`, the returns a refit needs.
+      - `half_life`: int ≥ 1, the decay half-life in calendar sessions (D3 on #195).
+    - `hedge`: a table with `kind` `"ols"`, OLS with intercept on the residual levels, the
+      only kind so far; `lookback` and `min_observations` as in `PairsTrading`, counted in
+      levels. Until the hedge has its own window (#214), the level fit runs on the factor
+      window: `lookback` = `factor_model.lookback` + 1 and `min_observations` =
+      `factor_model.min_observations` + 1 (D18 on #212).
+    - `z_score`: a table with `kind` `"frozen"`, the only kind so far and without further
+      keys: the spread's mean and standard deviation over the hedge window at the refit,
+      kept per intent.
     - `entry_z` > 0 and `exit_z` with 0 ≤ `exit_z` < `entry_z`, `Decimal` (a str in TOML).
     - `exits`: an array of exit specs as in the module `exits`; `[]` is an explicit value.
 
-    The refit schedule is the strategy entry's. `min_history` is `min_observations` + 1,
-    since a return needs the close before it; the required instruments are the pair and
-    the factors; the price basis is `split_adjusted`. A refit is valid with at least
-    `min_observations` returns, a full-rank leg regression (D2 on #195) and a valid level
-    fit (D8 on #161); otherwise the previous fitted state stays. A decision session that
-    is not valid gives no entry and no z-score exit; the unwind and the exit specs still
-    act (#194).
+    The refit schedule is the strategy entry's. `min_history` is
+    `factor_model.min_observations` + 1, since a return needs the close before it; the
+    required instruments are the pair and the factors; the price basis is
+    `split_adjusted`. A refit is valid with at least `factor_model.min_observations`
+    returns, a full-rank leg regression (D2 on #195) and a valid level fit with at least
+    `hedge.min_observations` levels (D8 on #161); otherwise the previous fitted state
+    stays. A decision session that is not valid gives no entry and no z-score exit; the
+    unwind and the exit specs still act (#194).
     """
 
     @classmethod
@@ -219,11 +190,9 @@ class ResidualPairsTrading:
         p = _parse(params)
         return {
             "pair": p.pair,
-            "factors": p.factors,
-            "lookback": p.lookback,
-            "min_observations": p.min_observations,
-            "half_life": p.half_life,
-            "return_type": p.return_type,
+            "factor_model": p.factor_model.normalized(),
+            "hedge": p.hedge.normalized(),
+            "z_score": p.z_score,
             "entry_z": p.entry_z,
             "exit_z": p.exit_z,
             "exits": params["exits"],
@@ -232,11 +201,12 @@ class ResidualPairsTrading:
     def __init__(self, params: Mapping[str, ParamValue]) -> None:
         p = _parse(params)
         self._pair = (Instrument(p.pair[0]), Instrument(p.pair[1]))
-        self._factors = tuple(Instrument(f) for f in p.factors)
+        self._factors = tuple(Instrument(f) for f in p.factor_model.factors)
         self._instruments = (*self._pair, *self._factors)
-        self._lookback = p.lookback
-        self._min_observations = p.min_observations
-        self._half_life = p.half_life
+        self._lookback = p.factor_model.lookback
+        self._min_observations = p.factor_model.min_observations
+        self._half_life = p.factor_model.half_life
+        self._hedge_min_observations = p.hedge.min_observations
         self._signal = PairSignal[_FittedState](self._pair, p.entry_z, p.exit_z, p.exits)
 
     @property
@@ -273,7 +243,7 @@ class ResidualPairsTrading:
         levels = np.vstack([np.zeros((1, 2)), cumulative])
         # One level point more than returns: the 0 at the window's first valid session.
         level_fit = fit_levels(
-            levels, np.ones(len(levels), dtype=np.bool_), self._min_observations + 1
+            levels, np.ones(len(levels), dtype=np.bool_), self._hedge_min_observations
         )
         if level_fit is None:
             return None

@@ -6,15 +6,98 @@ path. It stays the strategy's own building block until a second strategy needs i
 Pure functions on arrays: the log returns of the total-return index between consecutive
 valid sessions, one weighted least-squares regression per leg with decay weights, and the
 residual returns for a given constant and loadings. Window, anchor, level fit and signal
-belong to the strategy (D4 on #195).
+belong to the strategy (D4 on #195). The parameter group `factor_model` is parsed here
+(module `param_groups`; #213).
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Final
 
 import numpy as np
 from numpy.typing import NDArray
+
+from windtunnel.components.strategy.param_groups import group_param
+from windtunnel.kernel import ParamValue, int_param
+
+_WLS: Final = "wls"
+_WLS_KEYS: Final = frozenset(
+    {"kind", "factors", "return_type", "lookback", "min_observations", "half_life"}
+)
+# The only return type so far (D1 on #195); another enters when it is implemented.
+_RETURN_TYPES: Final = ("log",)
+
+
+@dataclass(frozen=True, slots=True)
+class FactorModelParams:
+    """The parameter group `factor_model` of kind `"wls"`, the only kind so far (D3 on
+    #212), with `return_type` `"log"`, the only value so far: the factors, the regression
+    window in returns (the last `lookback` + 1 calendar sessions), the returns in it a
+    refit needs, and the decay half-life in calendar sessions."""
+
+    factors: tuple[str, ...]
+    lookback: int
+    min_observations: int
+    half_life: int
+
+    def normalized(self) -> Mapping[str, ParamValue]:
+        """The group in its normalized form, `kind` and `return_type` included."""
+        return {
+            "kind": _WLS,
+            "factors": self.factors,
+            "return_type": _RETURN_TYPES[0],
+            "lookback": self.lookback,
+            "min_observations": self.min_observations,
+            "half_life": self.half_life,
+        }
+
+
+def factor_model_param(value: ParamValue, pair: tuple[str, str]) -> FactorModelParams:
+    """The parameter group `factor_model` (module `param_groups`): `kind` `"wls"`;
+    `factors` a non-empty array of distinct instrument IDs, none of them a leg of `pair`
+    (D4, D6 on #19); `lookback` an int; `min_observations` an int with number of factors
+    + 2 ≤ `min_observations` ≤ `lookback`; `half_life` an int ≥ 1 (D3 on #195);
+    `return_type` `"log"` (D1 on #195). Refuses anything else with a `ValueError`."""
+    return group_param(
+        value, "factor_model", {_WLS: _WLS_KEYS}, lambda group: _factor_model(group, pair)
+    )
+
+
+def _factor_model(group: Mapping[str, ParamValue], pair: tuple[str, str]) -> FactorModelParams:
+    factors = _factors(group["factors"], pair)
+    lookback = int_param(group["lookback"], "lookback")
+    min_observations = int_param(group["min_observations"], "min_observations")
+    # Enough returns for a residual with a nonzero degree of freedom after the constant
+    # and the loadings; with at least one factor also enough for the level fit (D5 on
+    # #213). This also bounds `lookback` from below.
+    lower = len(factors) + 2
+    if not lower <= min_observations <= lookback:
+        raise ValueError(
+            f"min_observations must satisfy number of factors + 2 = {lower} <= "
+            f"min_observations <= lookback ({lookback}), got {min_observations!r}"
+        )
+    half_life = int_param(group["half_life"], "half_life")
+    if half_life < 1:
+        raise ValueError(f"half_life must be >= 1, got {half_life!r}")
+    return_type = group["return_type"]
+    if not isinstance(return_type, str) or return_type not in _RETURN_TYPES:
+        raise ValueError(f"return_type must be one of {list(_RETURN_TYPES)}, got {return_type!r}")
+    return FactorModelParams(factors, lookback, min_observations, half_life)
+
+
+def _factors(value: ParamValue, pair: tuple[str, str]) -> tuple[str, ...]:
+    """The key `factors`: a non-empty array of distinct instrument IDs, none of them a leg
+    (D4, D6 on #19). Refuses anything else with a `ValueError`."""
+    if not (isinstance(value, tuple) and value and all(isinstance(i, str) for i in value)):
+        raise ValueError(f"factors must be a non-empty array of instrument IDs, got {value!r}")
+    factors = tuple(str(i) for i in value)
+    if len(set(factors)) != len(factors):
+        raise ValueError(f"factors must hold distinct instrument IDs, got {value!r}")
+    if set(factors) & set(pair):
+        raise ValueError(f"factors must not hold a leg of the pair {pair!r}, got {value!r}")
+    return factors
 
 
 @dataclass(frozen=True, slots=True)

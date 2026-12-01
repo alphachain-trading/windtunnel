@@ -47,8 +47,8 @@ refit_schedule = "last_session_of_iso_week"
 
 [strategies.params]
 pair = ["XXA", "XXB"]
-lookback = 20
-min_observations = 15
+hedge = { kind = "ols", lookback = 20, min_observations = 15 }
+z_score = { kind = "frozen" }
 entry_z = "2.0"
 exit_z = "0.5"
 exits = [{ kind = "time_stop", sessions = 5, cooldown = "until_refit" }]
