@@ -3,7 +3,7 @@
 # scripts/golden_snapshot.py. The cost parameters are those of "stage1".
 
 config_schema_version = 1
-snapshot_id = "0000000000000000000000000000000000000000000000000000000000000000"
+snapshot_id = "a0ece27059f396a9bac0faa6fd024c95c975a9d8a4b5711b460e7a08417f986d"
 instruments = ["XXA", "XXB"]
 history_start = 2026-01-05
 period_start = 2026-02-04
