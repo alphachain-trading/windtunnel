@@ -1,5 +1,5 @@
 # The golden run "stage2" (ADR 0007, Golden run; #166). scripts/regenerate_golden.py writes
-# snapshot_id; the snapshot request and the path's schedule are in
+# snapshot_id; the snapshot request and the schedule of the decisions are in
 # scripts/golden_snapshot.py. The cost parameters are those of "stage1".
 
 config_schema_version = 1

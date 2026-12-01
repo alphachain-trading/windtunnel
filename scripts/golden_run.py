@@ -256,10 +256,10 @@ def _json_number_pairs(reference: str, actual: str) -> list[tuple[float, float]]
 
 
 def _number_pairs(reference: Any, actual: Any) -> list[tuple[float, float]] | None:
-    def is_number(value: Any) -> bool:
+    def is_json_number(value: Any) -> bool:
         return isinstance(value, int | float) and not isinstance(value, bool)
 
-    if is_number(reference) and is_number(actual):
+    if is_json_number(reference) and is_json_number(actual):
         return [(reference, actual)]
     if isinstance(reference, dict) and isinstance(actual, dict):
         if list(reference) != list(actual):
