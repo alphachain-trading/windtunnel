@@ -37,6 +37,10 @@ compare exactly, except numbers inside a JSON `strategy_reference`, which compar
 the float tolerance; the hash-seed test runs each golden run config; golden runs beyond
 Stage 1 are no longer open.
 
+Amended: 2026-12-01 ([#213](https://github.com/alphachain-trading/windtunnel/issues/213)):
+update reason 5 also covers a component's parameters restated in a new form with the same
+behaviour.
+
 ## Context
 
 windtunnel has no oracle: nothing has to match statarb_sim, and no external engine is
@@ -267,8 +271,9 @@ each other.
 4. a change of the reference platform's environment (any provenance field the comparison
    matches, e.g. Python, distributions, libc or the machine) whose run passes the tolerance
    comparison against the old reference, so that the bit-exact mode stays the normal mode;
-5. a component referenced by the golden run config is moved or renamed: the fingerprint
-   must be unchanged, only the stored config and identity are replaced.
+5. a component referenced by the golden run config is moved or renamed, or its parameters
+   are restated in a new form with the same behaviour: the fingerprint must be unchanged,
+   only the stored config and identity are replaced.
 
 An unexplained difference, or a refactor that changes numbers, is not a reason; it is a
 bug to find. Regeneration runs only through a script (`scripts/regenerate_golden.py`)

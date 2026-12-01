@@ -9,7 +9,7 @@ one of the five reasons of ADR 0007:
 2  an intended behaviour change in a result-affecting component or step
 3  a new artifact kind or an artifact kind's version bump
 4  a change of the reference platform's environment
-5  a component referenced by the golden run config is moved or renamed
+5  a referenced component is moved or renamed, or its parameters restated with the same behaviour
 
 The script runs the golden run in a temporary data root, prints the comparison report
 against the old reference and enforces the reason's expectation. Every check precedes the
