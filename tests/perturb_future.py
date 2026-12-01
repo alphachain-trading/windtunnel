@@ -1,8 +1,8 @@
-"""Perturb the future of a run (test helper, #164; R7 on #164).
+"""Perturb the future of a run (test helper, #164, #197; R7 on #164).
 
-The run's snapshot is built again with every value after a cut point changed, and the run
-config reruns on it with only the snapshot ID swapped. The helper knows nothing about the
-strategy's parameters.
+The run's snapshot is built again with every value after a cut point changed and the
+caller's added dividends, each after the cut point, and the run config reruns on it with
+only the snapshot ID swapped. The helper knows nothing about the strategy's parameters.
 """
 
 from __future__ import annotations
@@ -39,26 +39,37 @@ class PerturbedRun:
 
 
 def run_on_perturbed_future(
-    run_config: RunConfig, cut: Session, *, data_root: Path
+    run_config: RunConfig,
+    cut: Session,
+    *,
+    added_dividends: tuple[Dividend, ...],
+    data_root: Path,
 ) -> PerturbedRun:
     """Rerun `run_config` on its snapshot with the data after `cut` perturbed.
 
-    Only the snapshot ID of the run config is swapped.
+    Only the snapshot ID of the run config is swapped. The copy also holds
+    `added_dividends`, each with ex-session after `cut`.
     """
-    snapshot_id = _perturbed_snapshot(data_root / "snapshots", run_config.snapshot_id, cut)
+    snapshot_id = _perturbed_snapshot(
+        data_root / "snapshots", run_config.snapshot_id, cut, added_dividends
+    )
     completed = run(replace(run_config, snapshot_id=snapshot_id), data_root=data_root)
     stored = read_run_result(completed.run_dir)
     return PerturbedRun(stored.snapshot_id, stored.tables)
 
 
-def _perturbed_snapshot(store: Path, snapshot_id: str, cut: Session) -> str:
+def _perturbed_snapshot(
+    store: Path, snapshot_id: str, cut: Session, added_dividends: tuple[Dividend, ...]
+) -> str:
     """Build the perturbed copy of a synthetic snapshot; returns its snapshot ID.
 
     The copy comes from the original's snapshot request, so its manifest describes the
     data it holds (D3 on #164). Every field of a bar after `cut` is scaled by one factor
     that varies with the instrument and the session; the amounts of dividends with
-    ex-session after `cut` are scaled by `DIVIDEND_FACTOR`. Calendar and splits stay.
+    ex-session after `cut` are scaled by `DIVIDEND_FACTOR`. `added_dividends` are appended
+    unscaled. Calendar and splits stay.
     """
+    assert all(d.ex_session > cut for d in added_dividends), f"not after {cut}: {added_dividends}"
     request = read_snapshot(store, snapshot_id).manifest.snapshot_request
     source = request.source_parameters
     assert isinstance(source, SyntheticParameters), f"not a synthetic snapshot: {request.source}"
@@ -81,8 +92,9 @@ def _perturbed_snapshot(store: Path, snapshot_id: str, cut: Session) -> str:
     perturbed = replace(
         original,
         bars=tuple(scaled(b) if b.session > cut else b for b in original.bars),
-        dividends=tuple(
-            scaled_dividend(d) if d.ex_session > cut else d for d in original.dividends
+        dividends=(
+            *(scaled_dividend(d) if d.ex_session > cut else d for d in original.dividends),
+            *added_dividends,
         ),
     )
     return build_snapshot(
