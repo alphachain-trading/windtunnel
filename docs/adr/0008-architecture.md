@@ -66,6 +66,9 @@ new top-level package `windtunnel.report` for reports (ADR 0006, Reports); it ma
 `kernel`, `persistence` and `analysis`, no framework package imports it, and only it
 imports `quantstats`, which is part of the optional extra `report`.
 
+Amended: 2026-12-01 ([#194](https://github.com/alphachain-trading/windtunnel/issues/194)):
+StatArb's module structure is laid out in the brief of epic #191.
+
 ## Context
 
 [#4](https://github.com/alphachain-trading/windtunnel/issues/4) decided windtunnel's
@@ -128,8 +131,9 @@ Below these top-level packages, the framework fixes only the module structure th
 import-linter contracts need ([#49](https://github.com/alphachain-trading/windtunnel/issues/49)); the
 rest emerges in the code issues of epic
 [#51](https://github.com/alphachain-trading/windtunnel/issues/51). StatArb's module structure
-belongs to [#19](https://github.com/alphachain-trading/windtunnel/issues/19). Test
-components live in `tests/components/` (ADR 0007), not in the package.
+is cut in [#19](https://github.com/alphachain-trading/windtunnel/issues/19) and laid out
+in the brief of epic [#191](/docs/epics/191-stage-3-statarb/README.md). Test components
+live in `tests/components/` (ADR 0007), not in the package.
 
 ### Dependency direction
 
