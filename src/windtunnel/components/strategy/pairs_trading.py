@@ -38,6 +38,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from windtunnel.components.strategy.exits import Cooldown, exit_specs, first_exit
+from windtunnel.components.strategy.pair_signal import LevelFit, fit_levels, z_score
 from windtunnel.components.strategy.total_return import total_return_index
 from windtunnel.kernel import (
     Instrument,
@@ -66,35 +67,27 @@ _MIN_WINDOW: Final = 3
 
 
 @dataclass(frozen=True, slots=True)
-class FittedState:
-    """A valid refit: its session, the hedge ratio and the spread's mean and sample
-    standard deviation (D6 on #161)."""
+class _FittedState:
+    """A valid refit: its session and the level fit of the log total-return indices
+    (D6 on #161)."""
 
     refit_session: Session
-    hedge_ratio: float
-    mean: float
-    standard_deviation: float
+    level_fit: LevelFit
 
     def strategy_reference(self) -> str:
         """The canonical form recorded with an `open` (D6 on #161): a JSON object with
         sorted keys, no whitespace, floats in their shortest round-trip form."""
         return json.dumps(
             {
-                "hedge_ratio": self.hedge_ratio,
-                "mean": self.mean,
+                "hedge_ratio": self.level_fit.hedge_ratio,
+                "mean": self.level_fit.mean,
                 "refit_session": self.refit_session.isoformat(),
-                "standard_deviation": self.standard_deviation,
+                "standard_deviation": self.level_fit.standard_deviation,
             },
             sort_keys=True,
             separators=(",", ":"),
             allow_nan=False,
         )
-
-    def z_score(self, logs: NDArray[np.float64]) -> float:
-        """The z-score of the spread of one session's log total-return indices (first,
-        second)."""
-        spread = logs[0] - self.hedge_ratio * logs[1]
-        return float((spread - self.mean) / self.standard_deviation)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +96,7 @@ class _OpenedSpread:
     entry (D8 on #18)."""
 
     long: bool
-    fitted: FittedState
+    fitted: _FittedState
 
 
 def _log_index(
@@ -135,36 +128,6 @@ def _unwinding(entry: IntentBookEntry) -> bool:
     return entry.strength is None or any(
         leg.weight is not None and leg.filled_quantity == 0 for leg in entry.legs
     )
-
-
-def fit(
-    session: Session,
-    logs: NDArray[np.float64],
-    valid: NDArray[np.bool_],
-    min_observations: int,
-) -> FittedState | None:
-    """The fitted state of a window, or None if the fit is invalid (D2, D8 on #161).
-
-    Pure: OLS, mean and standard deviation use only the valid sessions (pairwise
-    deletion). Invalid with fewer than `min_observations` of them, if a leg's valid log
-    total-return indices are all equal (detected on the inputs, since the mean of equal
-    floats need not equal them) or if the spread's standard deviation is 0.
-    """
-    rows = logs[valid]
-    if len(rows) < min_observations:
-        return None
-    first, second = rows[:, 0], rows[:, 1]
-    if np.ptp(first) == 0:
-        return None
-    if np.ptp(second) == 0:
-        return None
-    dx = second - second.mean()
-    hedge_ratio = float(dx @ (first - first.mean()) / (dx @ dx))
-    spread = first - hedge_ratio * second
-    standard_deviation = float(spread.std(ddof=1))
-    if standard_deviation == 0:
-        return None
-    return FittedState(session, hedge_ratio, float(spread.mean()), standard_deviation)
 
 
 class PairsTrading:
@@ -241,7 +204,7 @@ class PairsTrading:
         self._entry_z = entry_z
         self._exit_z = exit_z
         self._exits = exit_specs(normalized["exits"])
-        self._fitted: FittedState | None = None
+        self._fitted: _FittedState | None = None
         self._opened: dict[str, _OpenedSpread] = {}
         # The decision session of the last time stop with cooldown `until_refit`; one
         # field suffices with at most one active intent (D6 on #189).
@@ -262,9 +225,9 @@ class PairsTrading:
     def refit(self, ctx: RefitContext) -> None:
         """Replace the fitted state by a valid fit of the window; otherwise keep it."""
         logs, valid = _log_index(ctx.data_view, self._pair, self._lookback)
-        fitted = fit(ctx.session, logs, valid, self._min_observations)
-        if fitted is not None:
-            self._fitted = fitted
+        level_fit = fit_levels(logs, valid, self._min_observations)
+        if level_fit is not None:
+            self._fitted = _FittedState(ctx.session, level_fit)
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
         active = [e for e in ctx.intent_book.values() if e.status is IntentStatus.ACTIVE]
@@ -287,7 +250,7 @@ class PairsTrading:
         opened = self._opened[entry.intent_id]
         today = self._today(ctx)
         if today is not None:
-            z = opened.fitted.z_score(today)
+            z = z_score(opened.fitted.level_fit, today)
             # Decimal on the left: Python compares it with a float exactly (D5 on #161).
             if -self._exit_z <= z if opened.long else self._exit_z >= z:
                 return (CloseIntent(entry.intent_id),)
@@ -308,7 +271,7 @@ class PairsTrading:
         today = self._today(ctx)
         if today is None:
             return ()
-        z = fitted.z_score(today)
+        z = z_score(fitted.level_fit, today)
         if -self._entry_z >= z:
             long = True
         elif self._entry_z <= z:
@@ -319,5 +282,5 @@ class PairsTrading:
         self._opened[intent_id] = _OpenedSpread(long, fitted)
         sign = 1.0 if long else -1.0
         first, second = self._pair
-        legs = (Leg(first, sign), Leg(second, -sign * fitted.hedge_ratio))
+        legs = (Leg(first, sign), Leg(second, -sign * fitted.level_fit.hedge_ratio))
         return (OpenIntent(intent_id, legs, 1.0, fitted.strategy_reference()),)
