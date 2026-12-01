@@ -89,7 +89,7 @@ def runs(tmp_path_factory: pytest.TempPathFactory) -> Runs:
         data_root / "snapshots",
         snapshot_id,
         tables_of(data_root, run_config),
-        run_on_perturbed_future(run_config, CUT, data_root=data_root),
+        run_on_perturbed_future(run_config, CUT, added_dividends=(), data_root=data_root),
     )
 
 

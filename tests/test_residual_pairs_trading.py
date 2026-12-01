@@ -153,6 +153,8 @@ class Design:
     missing: Mapping[Session, frozenset[Instrument]] = field(default_factory=dict)
     # A bar whose open is null (its close stays valid).
     null_open: tuple[Instrument, Session] | None = None
+    # Cash dividends after the designed window, by instrument and ex-session (#197).
+    later_dividends: Mapping[tuple[Instrument, Session], float] = field(default_factory=dict)
 
 
 def designed_returns(design: Design) -> dict[Instrument, dict[Session, float | None]]:
@@ -196,13 +198,14 @@ def designed_returns(design: Design) -> dict[Instrument, dict[Session, float | N
 
 def snapshot(data_root: Path, design: Design) -> str:
     bars: list[Bar] = []
-    dividends = [Dividend(i, s, cash) for (i, s), cash in WINDOW_DIVIDENDS.items()]
+    cash_by_key = WINDOW_DIVIDENDS | dict(design.later_dividends)
+    dividends = [Dividend(i, s, cash) for (i, s), cash in cash_by_key.items()]
     for i, by_session in designed_returns(design).items():
         close: float | None = None
         for session, r in sorted(by_session.items()):
             if r is None:
                 continue
-            cash = WINDOW_DIVIDENDS.get((i, session), 0.0)
+            cash = cash_by_key.get((i, session), 0.0)
             close = math.exp(r) if close is None else close * math.exp(r) - cash
             open_ = None if design.null_open == (i, session) else close
             bars.append(Bar(i, session, open_, close, close, close, 1000.0))
