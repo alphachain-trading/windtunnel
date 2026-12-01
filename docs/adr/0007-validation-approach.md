@@ -31,6 +31,12 @@ tolerance derived by a Monte Carlo over seeds.
 Amended: 2026-11-29 ([#176](https://github.com/alphachain-trading/windtunnel/issues/176)):
 update reason 3 also covers a new artifact kind.
 
+Amended: 2026-11-30 (#166):
+golden runs are named and meet one scope rule; integer, decimal and string columns
+compare exactly, except numbers inside a JSON `strategy_reference`, which compare with
+the float tolerance; the hash-seed test runs each golden run config; golden runs beyond
+Stage 1 are no longer open.
+
 ## Context
 
 windtunnel has no oracle: nothing has to match statarb_sim, and no external engine is
@@ -89,7 +95,7 @@ Two test-only strategies make runs controllable:
 
 - **Scripted strategy**: emits intents (`open`, `update`, `close`, legs, strength) from
   a per-session schedule in its parameters and ignores its data view. It drives the
-  known-answer runs, the hand-verifiable cases through Run and the golden run.
+  known-answer runs, the hand-verifiable cases through Run and a golden run.
 - **Probe strategy**: its intents depend on every value in its data view, so a leak
   changes a decision (see the causality contract test).
 
@@ -207,14 +213,15 @@ the same causality contract test through Run.
 runs: runs never check or trigger it and are never aborted by it. Research runs rely on
 provenance and the repeat-run fingerprint check (ADR 0004, ADR 0006).
 
-**Stage 1 scope.** Exactly one golden run: about 20 sessions of a small committed
-synthetic snapshot with two or three instruments, the scripted strategy, PassThrough,
-fill convention (1, open), and all cost components non-zero. Its schedule holds a short
-position over a weekend with a dividend on the short leg, produces one internal cross
-from opposite intents, and meets one missing bar that causes an expiry and a stale mark.
-Every result table and both Stage 1 artifacts (`performance_metrics` with total net PnL,
-`per_intent_pnl`) are non-empty, so every digest guards something. Golden runs for
-Stage 2 are out of scope.
+**Scope.** Each golden run has a name and its own directory (Storage). It runs a small
+committed synthetic snapshot with fill convention (1, open), PassThrough and all cost
+components non-zero. Its schedule makes every result table and every artifact kind
+non-empty, so every digest guards something, and places each behaviour the golden run
+guards at a session its scenario tests assert. Where a decision depends on an estimate,
+the schedule places a threshold so that a plausible wrong estimate moves a decision
+session, not only a recorded value. Every threshold decision and every rounding to whole
+shares keeps a margin far beyond the float tolerance, so that a platform difference
+cannot move it.
 
 **Two sides.** The stored reference must be generated from a reproducible run
 (`reproducible: true`). The test side may be not reproducible (changed or untracked code
@@ -227,8 +234,8 @@ reference side only.
 `manifest.json` with the fingerprint and per-table digests, `run_config.json`,
 `provenance.json`, `run_metadata.json`, `tables/` and `artifacts/`. There is no second
 format. The provenance is needed to choose the comparison mode. The snapshot is committed
-under `tests/fixtures/snapshots/<snapshot-id>/` (ADR 0002); its snapshot request is
-versioned in `scripts/golden_snapshot.py`.
+under `tests/fixtures/snapshots/<snapshot-id>/` (ADR 0002); each golden run's snapshot
+request is versioned in `scripts/golden_snapshot.py` under its name.
 
 **Comparison.** The test decides the mode from the provenance fields OS, libc, CPU
 architecture and model, Python build and installed distributions; the code identity and
@@ -237,16 +244,16 @@ the retrieval metadata are not part of the match.
 - Matching platform: the fingerprints must be equal; on a mismatch the per-table digests
   name the differing tables. The artifacts are compared exactly.
 - Other platform: a table-wise comparison of result tables and artifacts. Keys, row
-  sets, integer columns (quantities, counts) and enumerations stay exact; tolerance
-  applies only to float columns and to decimal columns derived from float arithmetic,
-  and is kept tight. The test reports which provenance fields differ and the maximum
-  deviation per table and column, and lists the first differing cells with actual
-  against expected. Float columns compare with
-  `math.isclose(rel_tol=1e-12, abs_tol=1e-12)`. Stage 1 has no decimal column derived from
-  float arithmetic, so decimal columns compare exactly
-  ([#67](https://github.com/alphachain-trading/windtunnel/issues/67)).
+  sets, integer, decimal and string columns and enumerations stay exact, except numbers
+  inside a `strategy_reference` that is JSON on both sides; tolerance applies only to
+  float columns and to those numbers, and is kept tight. The test reports which
+  provenance fields differ and the maximum deviation per table and column, and lists the
+  first differing cells with actual against expected. Float columns compare with
+  `math.isclose(rel_tol=1e-12, abs_tol=1e-12)`. Float arithmetic reaches an integer or
+  decimal column only through a rounding to whole shares or a threshold decision, so a
+  difference there is a changed share or decision, never a deviation within a tolerance.
 
-**Hash-seed independence.** The test of ADR 0004 runs the golden run config in two
+**Hash-seed independence.** The test of ADR 0004 runs each golden run config in two
 subprocesses with different `PYTHONHASHSEED` values and compares their fingerprints with
 each other.
 
@@ -309,6 +316,4 @@ required tests of ADR 0003 and ADR 0004 are referenced there, not restated.
 - Rules out: golden runs as gates on research runs, regeneration by an environment
   switch or from a dirty tree, a reference from an unreproducible run, property-based
   testing in Stage 1, calendar perturbation in the causality test.
-- Open points, not decided here: golden runs for Stage 2
-  ([#18](https://github.com/alphachain-trading/windtunnel/issues/18)); the trace
-  equivalence test (#41); CI.
+- Open points, not decided here: the trace equivalence test (#41); CI.

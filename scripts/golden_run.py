@@ -1,4 +1,4 @@
-"""The golden run: its files, its execution, the comparison mode and the comparison.
+"""The golden runs: their files, their execution, the comparison mode and the comparison.
 
 ADR 0007, Golden run; D1, D6, D9, D14 on #67. Used by `scripts/regenerate_golden.py` and by
 the golden tests; it imports nothing from `tests/`. The run config names a test component
@@ -26,11 +26,17 @@ from windtunnel.kernel import Provenance
 from windtunnel.persistence.run_result_store import KEYS
 from windtunnel.run import load_run_config, run
 
-GOLDEN_NAME: Final = "stage1"
+GOLDEN_RUNS: Final = Path("tests/fixtures/golden")
 
-# D1 on #67; only float columns, decimal columns compare exactly.
+# The tolerance (D1 on #67) of float columns and of the numbers inside a JSON strategy
+# reference; all other columns compare exactly.
 REL_TOL: Final = 1e-12
 ABS_TOL: Final = 1e-12
+
+# The string columns holding a strategy's reference: in the tolerance mode, values that parse
+# as JSON on both sides compare structurally, with the tolerance for their numbers (D2 on
+# #166).
+JSON_COLUMNS: Final = frozenset({("audit_records", "strategy_reference")})
 
 MAX_CELLS: Final = 10
 
@@ -52,13 +58,14 @@ class GoldenRunError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class GoldenFiles:
-    """The files of the golden run below a repository root (ADR 0007, Storage)."""
+    """The files of the golden run `name` below a repository root (ADR 0007, Storage)."""
 
     root: Path
+    name: str
 
     @property
     def run_config(self) -> Path:
-        return self.root / "tests/fixtures/golden" / GOLDEN_NAME / "run_config.toml"
+        return self.root / GOLDEN_RUNS / self.name / "run_config.toml"
 
     @property
     def reference(self) -> Path:
@@ -67,6 +74,14 @@ class GoldenFiles:
     @property
     def snapshots(self) -> Path:
         return self.root / "tests/fixtures/snapshots"
+
+
+def golden_names(root: Path) -> tuple[str, ...]:
+    """The names of the golden runs below a repository root: the directories that hold a
+    run config."""
+    return tuple(
+        sorted(path.parent.name for path in (root / GOLDEN_RUNS).glob("*/run_config.toml"))
+    )
 
 
 def copy_files(source: Path, target: Path) -> None:
@@ -216,12 +231,51 @@ class Differences:
         return bool(self.structure or self.cells)
 
 
-def _close(reference: Any, actual: Any, kind: pa.DataType, mode: ComparisonMode) -> bool:
+def _close(
+    reference: Any, actual: Any, kind: pa.DataType, mode: ComparisonMode, is_json: bool
+) -> bool:
     if reference is None or actual is None:
         return reference is actual
     if mode is ComparisonMode.TOLERANCE and pa.types.is_float64(kind):
         return math.isclose(reference, actual, rel_tol=REL_TOL, abs_tol=ABS_TOL)
+    if mode is ComparisonMode.TOLERANCE and is_json and reference != actual:
+        pairs = _json_number_pairs(reference, actual)
+        return pairs is not None and all(
+            math.isclose(r, a, rel_tol=REL_TOL, abs_tol=ABS_TOL) for r, a in pairs
+        )
     return bool(reference == actual)
+
+
+def _json_number_pairs(reference: str, actual: str) -> list[tuple[float, float]] | None:
+    """The numbers at the same place in two JSON texts; None unless both parse and their
+    keys, structure and non-numbers are equal."""
+    try:
+        return _number_pairs(json.loads(reference), json.loads(actual))
+    except json.JSONDecodeError:
+        return None
+
+
+def _number_pairs(reference: Any, actual: Any) -> list[tuple[float, float]] | None:
+    def is_json_number(value: Any) -> bool:
+        return isinstance(value, int | float) and not isinstance(value, bool)
+
+    if is_json_number(reference) and is_json_number(actual):
+        return [(reference, actual)]
+    if isinstance(reference, dict) and isinstance(actual, dict):
+        if list(reference) != list(actual):
+            return None
+        reference, actual = list(reference.values()), list(actual.values())
+    if isinstance(reference, list) and isinstance(actual, list):
+        if len(reference) != len(actual):
+            return None
+        pairs: list[tuple[float, float]] = []
+        for parts in zip(reference, actual, strict=True):
+            found = _number_pairs(*parts)
+            if found is None:
+                return None
+            pairs += found
+        return pairs
+    return [] if type(reference) is type(actual) and reference == actual else None
 
 
 def _is_number(kind: pa.DataType) -> bool:
@@ -273,12 +327,18 @@ def compare_table(
     for k in (k for k in reference_rows if k in actual_rows):
         for column, kind in shared.items():
             expected, value = reference_rows[k][column], actual_rows[k][column]
-            if expected is not None and value is not None and _is_number(kind):
-                deviation = abs(value - expected)
+            is_json = (name, column) in JSON_COLUMNS
+            if expected is not None and value is not None:
+                pairs: Sequence[tuple[Any, Any]] = []
+                if _is_number(kind):
+                    pairs = [(expected, value)]
+                elif is_json:
+                    pairs = _json_number_pairs(expected, value) or []
+                deviation = max((abs(a - r) for r, a in pairs), default=0)
                 where = f"{name}.{column}"
                 if deviation and deviation > result.deviations.get(where, 0):
                     result.deviations[where] = deviation
-            if not _close(expected, value, kind, mode):
+            if not _close(expected, value, kind, mode, is_json):
                 result.add_cell(name, f"{column} {_shown(k)}: actual {value}, expected {expected}")
 
 
@@ -364,8 +424,9 @@ def _compare_digests(
 
 @dataclass(frozen=True, slots=True)
 class Comparison:
-    """The comparison of a run result against the reference in one mode."""
+    """The comparison of a run result against the reference of a golden run in one mode."""
 
+    name: str
     mode: ComparisonMode
     provenance: tuple[str, ...]
     differences: Differences
@@ -378,7 +439,7 @@ class Comparison:
         """The comparison report (ADR 0007, Comparison)."""
         found = self.differences
         outcome = "passed" if self.passed else f"FAILED in {', '.join(sorted(found.subjects))}"
-        lines = [f"golden run {GOLDEN_NAME}, {self.mode} comparison: {outcome}"]
+        lines = [f"golden run {self.name}, {self.mode} comparison: {outcome}"]
         lines.append("differing provenance fields:" + ("" if self.provenance else " none"))
         lines += [f"  {line}" for line in self.provenance]
         lines += found.structure
@@ -407,12 +468,13 @@ def _provenance_lines(reference: Mapping[str, Any], actual: Mapping[str, Any]) -
     return tuple(lines)
 
 
-def compare(reference: Path, actual: Path, mode: ComparisonMode) -> Comparison:
-    """Compare a run directory against the reference in the given mode.
+def compare(name: str, reference: Path, actual: Path, mode: ComparisonMode) -> Comparison:
+    """Compare a run directory against the reference of the golden run `name` in the given
+    mode.
 
     Bit-exact: the fingerprints must be equal; the digests name the differing tables.
-    Tolerance: table-wise, float columns within the tolerance. The artifacts are compared
-    in both.
+    Tolerance: table-wise, float columns and the numbers inside a JSON strategy reference
+    within the tolerance. The artifacts are compared in both.
     """
     manifests = read_json(reference / "manifest.json"), read_json(actual / "manifest.json")
     result = Differences()
@@ -429,4 +491,4 @@ def compare(reference: Path, actual: Path, mode: ComparisonMode) -> Comparison:
     provenance = _provenance_lines(
         read_json(reference / "provenance.json"), read_json(actual / "provenance.json")
     )
-    return Comparison(mode, provenance, result)
+    return Comparison(name, mode, provenance, result)

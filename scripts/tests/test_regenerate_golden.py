@@ -22,7 +22,9 @@ import pytest
 from windtunnel.snapshot.schema import SNAPSHOT_SCHEMA_VERSION
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-GOLDEN = Path("tests/fixtures/golden/stage1")
+GOLDEN_RUNS = Path("tests/fixtures/golden")
+STAGE1 = "stage1"
+GOLDEN = GOLDEN_RUNS / STAGE1
 REFERENCE = GOLDEN / "reference"
 SNAPSHOTS = Path("tests/fixtures/snapshots")
 
@@ -139,17 +141,17 @@ def assert_refused(repo: Path, args: tuple[str, ...], *messages: str) -> None:
 
 @pytest.fixture(scope="module")
 def bare(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The committed copy without a reference."""
+    """The committed copy with every golden run config and without a reference."""
     repo = tmp_path_factory.mktemp("bare") / "repo"
     no_cache = shutil.ignore_patterns("__pycache__", "*.egg-info")
     shutil.copytree(REPO_ROOT / "src", repo / "src", ignore=no_cache)
     shutil.copytree(REPO_ROOT / "tests/components", repo / "tests/components", ignore=no_cache)
     shutil.copy(REPO_ROOT / "tests/__init__.py", repo / "tests/__init__.py")
     shutil.copy(REPO_ROOT / ".gitignore", repo / ".gitignore")
-    for directory, pattern in (("scripts", "*golden*.py"), (str(GOLDEN), "run_config.toml")):
-        (repo / directory).mkdir(parents=True)
-        for path in (REPO_ROOT / directory).glob(pattern):
-            shutil.copy(path, repo / directory)
+    for pattern in ("scripts/*golden*.py", f"{GOLDEN_RUNS}/*/run_config.toml"):
+        for path in REPO_ROOT.glob(pattern):
+            (repo / path.relative_to(REPO_ROOT)).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(path, repo / path.relative_to(REPO_ROOT))
     git(repo.parent, "init", "-q", str(repo))
     commit(repo)
     return repo
@@ -162,7 +164,7 @@ def initial(
     """The copy with a first reference, not committed, and the script's result."""
     repo = tmp_path_factory.mktemp("initial") / "repo"
     shutil.copytree(bare, repo)
-    return repo, regenerate(repo, "--initial")
+    return repo, regenerate(repo, STAGE1, "--initial")
 
 
 @pytest.fixture
@@ -208,12 +210,30 @@ def test_initial_writes_reference_snapshot_and_snapshot_id(
         assert os.access(path, os.W_OK), path
 
 
+def test_initial_of_another_golden_run_leaves_the_first_unchanged(repo: Path) -> None:
+    # stage1's reference is committed; stage2 has its run config only.
+    before = files_of(repo)
+    result = regenerate(repo, "stage2", "--initial")
+    assert result.returncode == 0, result.stderr
+    after = files_of(repo)
+    changed = {p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
+    stage2 = GOLDEN_RUNS / "stage2"
+    snapshot_id = json.loads((repo / stage2 / "reference/manifest.json").read_bytes())[
+        "snapshot_id"
+    ]
+    assert snapshot_id != manifest(repo)["snapshot_id"]
+    assert f"{stage2}/run_config.toml" in changed
+    assert {
+        p for p in changed if not p.startswith((f"{stage2}/", f"{SNAPSHOTS}/{snapshot_id}/"))
+    } == set()
+
+
 def test_initial_is_refused_with_a_reference(repo: Path) -> None:
-    assert_refused(repo, ("--initial",), "--initial is only for the first reference")
+    assert_refused(repo, (STAGE1, "--initial"), "--initial is only for the first reference")
 
 
 def test_a_reason_is_refused_without_a_reference(repo_without_reference: Path) -> None:
-    assert_refused(repo_without_reference, ("--reason", "2"), "create it with --initial")
+    assert_refused(repo_without_reference, (STAGE1, "--reason", "2"), "create it with --initial")
 
 
 def test_a_run_config_without_a_replaceable_snapshot_id_is_refused(
@@ -221,13 +241,15 @@ def test_a_run_config_without_a_replaceable_snapshot_id_is_refused(
 ) -> None:
     edit(repo_without_reference, (RUN_CONFIG, 'snapshot_id = "', 'snapshot_id  = "'))
     commit(repo_without_reference)
-    assert_refused(repo_without_reference, ("--initial",), "0 snapshot_id lines, expected one")
+    assert_refused(
+        repo_without_reference, (STAGE1, "--initial"), "0 snapshot_id lines, expected one"
+    )
 
 
 # --- the tree and the run -------------------------------------------------------------
 
 
-@pytest.mark.parametrize("args", [("--initial",), ("--reason", "2")])
+@pytest.mark.parametrize("args", [(STAGE1, "--initial"), (STAGE1, "--reason", "2")])
 def test_an_untracked_file_is_refused(repo: Path, args: tuple[str, ...]) -> None:
     (repo / "note.txt").write_text("x")
     assert_refused(repo, args, "the tree is dirty", "?? note.txt")
@@ -235,7 +257,7 @@ def test_an_untracked_file_is_refused(repo: Path, args: tuple[str, ...]) -> None
 
 def test_a_changed_file_is_refused(repo: Path) -> None:
     edit(repo, BOOKING)
-    assert_refused(repo, ("--reason", "2"), "the tree is dirty", f" M {ACCOUNTING}")
+    assert_refused(repo, (STAGE1, "--reason", "2"), "the tree is dirty", f" M {ACCOUNTING}")
 
 
 def test_a_run_that_is_not_reproducible_is_refused(repo: Path) -> None:
@@ -256,7 +278,11 @@ def test_a_run_that_is_not_reproducible_is_refused(repo: Path) -> None:
     )
     commit(repo)
     assert_refused(
-        repo, ("--reason", "2"), "not reproducible", "tests.components.local_strategy", "untracked"
+        repo,
+        (STAGE1, "--reason", "2"),
+        "not reproducible",
+        "tests.components.local_strategy",
+        "untracked",
     )
 
 
@@ -265,13 +291,25 @@ def test_an_undeclared_artifact_kind_is_refused(repo: Path) -> None:
     commit(repo)
     assert_refused(
         repo,
-        ("--reason", "2"),
+        (STAGE1, "--reason", "2"),
         "artifact kinds differ: declared ['equity_curve', 'per_intent_pnl']",
     )
 
 
-@pytest.mark.parametrize("args", [(), ("--initial", "--reason", "2"), ("--reason", "6")])
-def test_exactly_one_action_and_a_known_reason(repo: Path, args: tuple[str, ...]) -> None:
+@pytest.mark.parametrize(
+    "args",
+    [
+        (STAGE1,),
+        (STAGE1, "--initial", "--reason", "2"),
+        (STAGE1, "--reason", "6"),
+        ("--initial",),
+        ("stage9", "--initial"),
+    ],
+    ids=["no action", "two actions", "unknown reason", "no name", "unknown name"],
+)
+def test_a_known_name_exactly_one_action_and_a_known_reason(
+    repo: Path, args: tuple[str, ...]
+) -> None:
     before = files_of(repo)
     assert regenerate(repo, *args).returncode == 2
     assert files_of(repo) == before
@@ -309,7 +347,7 @@ def test_a_broken_expectation_is_refused(
 ) -> None:
     edit(repo, *edits)
     commit(repo)
-    assert_refused(repo, ("--reason", reason), message)
+    assert_refused(repo, (STAGE1, "--reason", reason), message)
 
 
 def test_reason_3_refuses_a_removed_artifact_kind(repo: Path) -> None:
@@ -320,7 +358,9 @@ def test_reason_3_refuses_a_removed_artifact_kind(repo: Path) -> None:
     edit(repo, METRICS_BUMP)
     commit(repo)
     assert_refused(
-        repo, ("--reason", "3"), "reason 3 refuses a removed artifact kind: ['retired_kind']"
+        repo,
+        (STAGE1, "--reason", "3"),
+        "reason 3 refuses a removed artifact kind: ['retired_kind']",
     )
 
 
@@ -330,7 +370,7 @@ def test_reason_3_accepts_a_new_artifact_kind(repo: Path) -> None:
     shutil.rmtree(repo / REFERENCE / "artifacts/performance_metrics")
     commit(repo)
     assert "performance_metrics" not in artifact_kinds(repo)
-    result = regenerate(repo, "--reason", "3")
+    result = regenerate(repo, STAGE1, "--reason", "3")
     assert result.returncode == 0, result.stderr
     assert artifact_kinds(repo) == kinds
     assert manifest(repo)["fingerprint"] == old["fingerprint"]
@@ -368,7 +408,7 @@ def test_a_met_expectation_replaces_the_reference_and_keeps_the_snapshot(
     change(repo)
     commit(repo)
     config = (repo / GOLDEN / "run_config.toml").read_bytes()
-    result = regenerate(repo, "--reason", reason)
+    result = regenerate(repo, STAGE1, "--reason", reason)
     assert result.returncode == 0, result.stderr
     assert f"reason {reason}\ngolden run stage1, tolerance comparison: " in result.stdout
     new = manifest(repo)
@@ -381,7 +421,7 @@ def test_a_met_expectation_replaces_the_reference_and_keeps_the_snapshot(
 def test_the_report_names_what_a_behaviour_change_changes(repo: Path) -> None:
     edit(repo, BOOKING)
     commit(repo)
-    out = regenerate(repo, "--reason", "2").stdout
+    out = regenerate(repo, STAGE1, "--reason", "2").stdout
     assert "tolerance comparison: FAILED" in out
     # The sign of -34.72 and of 40.35 flips: 69.44 up, then 69.44 - 80.70 = -11.26.
     assert "  ledger_cash.cash: 69.44" in out
@@ -393,7 +433,7 @@ def test_a_snapshot_schema_bump_rebuilds_the_snapshot(repo: Path) -> None:
     old = manifest(repo)
     edit(repo, SNAPSHOT_BUMP)
     commit(repo)
-    result = regenerate(repo, "--reason", "1")
+    result = regenerate(repo, STAGE1, "--reason", "1")
     assert result.returncode == 0, result.stderr
     (new_id,) = snapshot_ids(repo)
     assert new_id != old_id

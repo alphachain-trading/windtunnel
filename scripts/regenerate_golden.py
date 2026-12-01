@@ -1,8 +1,9 @@
-"""Create or regenerate the reference of the golden run (ADR 0007, Update policy).
+"""Create or regenerate the reference of a golden run (ADR 0007, Update policy).
 
-Started by a human, from a clean tree. `--initial` creates the first reference and is
-allowed only when there is none; `--reason <n>` regenerates it for one of the five reasons
-of ADR 0007:
+Started by a human, from a clean tree, for one golden run named by its directory below
+`tests/fixtures/golden/`; the other golden runs are not touched. `--initial` creates the
+first reference and is allowed only when there is none; `--reason <n>` regenerates it for
+one of the five reasons of ADR 0007:
 
 1  a bump of the result, config or snapshot schema version
 2  an intended behaviour change in a result-affecting component or step
@@ -18,7 +19,7 @@ report.
 Exit codes: 0 the reference is written; 1 refused, or the run failed (traceback), nothing
 is changed; 2 wrong usage.
 
-Usage: python scripts/regenerate_golden.py (--initial | --reason {1,2,3,4,5})
+Usage: python scripts/regenerate_golden.py <name> (--initial | --reason {1,2,3,4,5})
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ import tempfile
 from pathlib import Path
 
 import golden_run as gr
-from golden_snapshot import SNAPSHOT_REQUEST
+from golden_snapshot import SNAPSHOT_REQUESTS
 
 from windtunnel.snapshot import build_snapshot
 from windtunnel.snapshot.schema import SNAPSHOT_SCHEMA_VERSION
@@ -121,11 +122,13 @@ def check_expectation(
         raise RefusedError("reason 4 needs a passing tolerance comparison")
 
 
-def regenerate(root: Path, reason: int | None) -> None:
-    """Run the golden run, check it and replace the reference; `reason` None is the first
-    reference."""
-    files = gr.GoldenFiles(root)
+def regenerate(root: Path, name: str, reason: int | None) -> None:
+    """Run the golden run `name`, check it and replace its reference; `reason` None is the
+    first reference."""
+    files = gr.GoldenFiles(root, name)
     check_clean(root)
+    if name not in SNAPSHOT_REQUESTS:
+        raise RefusedError(f"scripts/golden_snapshot.py has no snapshot request {name!r}")
     exists = files.reference.exists()
     if reason is None and exists:
         raise RefusedError(f"{files.reference} exists; --initial is only for the first reference")
@@ -148,7 +151,7 @@ def regenerate(root: Path, reason: int | None) -> None:
         if rebuilt:
             snapshots = work / "snapshots"
             snapshots.mkdir()
-            snapshot_id = build_snapshot(snapshots, SNAPSHOT_REQUEST)
+            snapshot_id = build_snapshot(snapshots, SNAPSHOT_REQUESTS[name])
             text, count = _SNAPSHOT_ID_LINE.subn(
                 f'snapshot_id = "{snapshot_id}"', run_config.read_text("utf-8")
             )
@@ -170,7 +173,7 @@ def regenerate(root: Path, reason: int | None) -> None:
                 f"actual {sorted(kinds)}"
             )
         if reason is not None:
-            comparison = gr.compare(files.reference, new, gr.ComparisonMode.TOLERANCE)
+            comparison = gr.compare(name, files.reference, new, gr.ComparisonMode.TOLERANCE)
             print(f"reason {reason}")
             print(comparison.report())
             new_versions = schema_versions(new, snapshots)
@@ -192,6 +195,7 @@ def regenerate(root: Path, reason: int | None) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
+    parser.add_argument("name", choices=gr.golden_names(ROOT), help="the golden run")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--initial", action="store_true", help="create the first reference")
     action.add_argument("--reason", type=int, choices=range(1, 6), help="reason of ADR 0007")
@@ -199,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     # The run config names tests.components by import path.
     sys.path.insert(0, str(ROOT))
     try:
-        regenerate(ROOT, args.reason)
+        regenerate(ROOT, args.name, args.reason)
     except RefusedError as error:
         print(f"refused, nothing is changed: {error}", file=sys.stderr)
         return 1

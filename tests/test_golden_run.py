@@ -1,11 +1,13 @@
-"""The golden run (ADR 0007, Golden run; #67).
+"""The golden runs (ADR 0007, Golden run; #67, #166).
 
-The reference is the run result of `tests/fixtures/golden/stage1/run_config.toml` on a
-committed snapshot; `scripts/regenerate_golden.py` creates it. A fresh run through Run is
-compared with it, bit-exact on a platform matching the reference provenance, otherwise
-within the tolerance. Both comparisons are also tested with the mode forced, against
-altered copies of the reference (D6 (b) on #67), so neither depends on the platform the
-suite runs on.
+Each golden run's reference is the run result of
+`tests/fixtures/golden/<name>/run_config.toml` on a committed snapshot;
+`scripts/regenerate_golden.py` creates it. A fresh run through Run is compared with it,
+bit-exact on a platform matching the reference provenance, otherwise within the
+tolerance. The tests of the reference and the golden test run for every golden run; the
+scenario of `stage1` and both comparisons are tested on `stage1`, the comparisons with the
+mode forced, against altered copies of its reference (D6 (b) on #67), so neither depends
+on the platform the suite runs on.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ import golden_run as gr
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from golden_snapshot import SNAPSHOT_REQUEST
+from golden_snapshot import SNAPSHOT_REQUESTS
 
 from windtunnel.kernel import (
     AllocationKind,
@@ -48,7 +50,8 @@ from windtunnel.run import load_run_config, run_config_id
 from windtunnel.snapshot import read_snapshot
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-FILES = gr.GoldenFiles(REPO_ROOT)
+NAMES = gr.golden_names(REPO_ROOT)
+FILES = gr.GoldenFiles(REPO_ROOT, "stage1")
 REFERENCE = FILES.reference
 BIT_EXACT, TOLERANCE = gr.ComparisonMode.BIT_EXACT, gr.ComparisonMode.TOLERANCE
 AAA, BBB, CCC = Instrument("AAA"), Instrument("BBB"), Instrument("CCC")
@@ -61,12 +64,15 @@ def day(number: int) -> Session:
 # --- the golden test ------------------------------------------------------------------
 
 
-def test_the_golden_run_matches_the_reference(tmp_path: Path) -> None:
-    actual = gr.execute(FILES.run_config, FILES.snapshots, tmp_path)
+@pytest.mark.parametrize("name", NAMES)
+def test_the_golden_run_matches_the_reference(tmp_path: Path, name: str) -> None:
+    files = gr.GoldenFiles(REPO_ROOT, name)
+    actual = gr.execute(files.run_config, files.snapshots, tmp_path)
     mode = gr.comparison_mode(
-        gr.read_json(REFERENCE / "provenance.json"), gr.read_json(actual / "provenance.json")
+        gr.read_json(files.reference / "provenance.json"),
+        gr.read_json(actual / "provenance.json"),
     )
-    comparison = gr.compare(REFERENCE, actual, mode)
+    comparison = gr.compare(name, files.reference, actual, mode)
     print(comparison.report())
     assert comparison.passed, comparison.report()
 
@@ -86,40 +92,61 @@ def stored_digests(run_dir: Path) -> dict[str, str]:
     }
 
 
-def test_the_reference_is_a_reproducible_run_of_the_run_config(
-    reference: StoredRunResult,
-) -> None:
-    manifest = gr.read_json(REFERENCE / "manifest.json")
-    digests = stored_digests(REFERENCE)
+@pytest.mark.parametrize("name", NAMES)
+def test_the_reference_is_a_reproducible_run_of_the_run_config(name: str) -> None:
+    files = gr.GoldenFiles(REPO_ROOT, name)
+    reference = read_run_result(files.reference)
+    manifest = gr.read_json(files.reference / "manifest.json")
+    digests = stored_digests(files.reference)
     assert manifest["table_digests"] == digests
     assert reference.fingerprint == fingerprint(RESULT_SCHEMA_VERSION, digests)
     assert reference.reproducible is True
-    assert reference.run_config_id == run_config_id(load_run_config(FILES.run_config))
+    assert reference.run_config_id == run_config_id(load_run_config(files.run_config))
 
 
-def test_the_committed_snapshot_is_built_from_the_snapshot_request(
-    reference: StoredRunResult,
-) -> None:
-    (snapshot,) = FILES.snapshots.iterdir()
-    assert snapshot.name == reference.snapshot_id
-    manifest = read_snapshot(FILES.snapshots, snapshot.name).manifest
-    assert manifest.snapshot_request == SNAPSHOT_REQUEST
+@pytest.mark.parametrize("name", NAMES)
+def test_the_committed_snapshot_is_built_from_the_snapshot_request(name: str) -> None:
+    files = gr.GoldenFiles(REPO_ROOT, name)
+    snapshot_id = read_run_result(files.reference).snapshot_id
+    manifest = read_snapshot(files.snapshots, snapshot_id).manifest
+    assert manifest.snapshot_request == SNAPSHOT_REQUESTS[name]
 
 
-# --- the scenario of ADR 0007, Golden run -----------------------------------------------
+def test_every_golden_run_has_a_snapshot_request_and_every_snapshot_a_golden_run() -> None:
+    assert tuple(sorted(SNAPSHOT_REQUESTS)) == NAMES
+    references = [read_run_result(gr.GoldenFiles(REPO_ROOT, n).reference) for n in NAMES]
+    assert {p.name for p in FILES.snapshots.iterdir()} == {r.snapshot_id for r in references}
 
 
-def test_every_result_table_and_artifact_is_non_empty() -> None:
+# --- the scope of ADR 0007, Golden run -----------------------------------------------
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_every_result_table_and_artifact_is_non_empty(name: str) -> None:
+    reference = gr.GoldenFiles(REPO_ROOT, name).reference
     tables = {
-        p.stem: pq.read_table(p).num_rows for p in sorted((REFERENCE / "tables").glob("*.parquet"))
+        p.stem: pq.read_table(p).num_rows for p in sorted((reference / "tables").glob("*.parquet"))
     }
     assert set(tables) == set(KEYS)
     assert all(tables.values()), tables
-    versions = gr.artifact_versions(REFERENCE)
+    versions = gr.artifact_versions(reference)
     assert set(versions) == set(gr.ARTIFACT_KEYS)
     for kind, version in versions.items():
-        data = REFERENCE / "artifacts" / kind / f"v{version}" / "data.parquet"
+        data = reference / "artifacts" / kind / f"v{version}" / "data.parquet"
         assert pq.read_table(data).num_rows > 0, kind
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_every_cost_component_is_non_zero(name: str) -> None:
+    tables = read_run_result(gr.GoldenFiles(REPO_ROOT, name).reference).tables
+    assert {r.kind for r in tables.cost_lines} == set(CostKind)
+    for fill in tables.fills:
+        worse = fill.fill_price > fill.reference_price
+        assert fill.fill_price != fill.reference_price
+        assert worse is (fill.quantity > 0), fill
+
+
+# --- the scenario of stage1 -----------------------------------------------------------
 
 
 def test_a_short_over_a_weekend_with_a_dividend_on_the_short_leg(
@@ -173,15 +200,6 @@ def test_one_missing_bar_causes_an_expiry_and_a_stale_mark(reference: StoredRunR
     assert [r for r in tables.ledger_positions if r.mark_stale] == [
         LedgerPositionRow(day(17), CCC, 136, Decimal("81.100000"), True)
     ]
-
-
-def test_every_cost_component_is_non_zero(reference: StoredRunResult) -> None:
-    tables = reference.tables
-    assert {r.kind for r in tables.cost_lines} == set(CostKind)
-    for fill in tables.fills:
-        worse = fill.fill_price > fill.reference_price
-        assert fill.fill_price != fill.reference_price
-        assert worse is (fill.quantity > 0), fill
 
 
 # --- both comparisons with the mode forced, on altered copies of the reference -----------
@@ -275,13 +293,15 @@ OUTSIDE = {
 @pytest.mark.parametrize("mode", gr.ComparisonMode)
 def test_an_unaltered_copy_passes(tmp_path: Path, mode: gr.ComparisonMode) -> None:
     gr.copy_files(REFERENCE, tmp_path / "copy")
-    assert gr.compare(REFERENCE, tmp_path / "copy", mode).passed
+    assert gr.compare("stage1", REFERENCE, tmp_path / "copy", mode).passed
 
 
 @pytest.mark.parametrize("case", INSIDE)
 def test_the_tolerance_passes_a_float_deviation_just_inside(tmp_path: Path, case: str) -> None:
     name, change = INSIDE[case]
-    comparison = gr.compare(REFERENCE, altered_result(tmp_path / "copy", name, change), TOLERANCE)
+    comparison = gr.compare(
+        "stage1", REFERENCE, altered_result(tmp_path / "copy", name, change), TOLERANCE
+    )
     assert comparison.passed, comparison.report()
     # The deviation is there and reported.
     (where,) = comparison.differences.deviations
@@ -291,7 +311,9 @@ def test_the_tolerance_passes_a_float_deviation_just_inside(tmp_path: Path, case
 @pytest.mark.parametrize("case", OUTSIDE)
 def test_the_tolerance_fails_everything_else(tmp_path: Path, case: str) -> None:
     name, change, message = OUTSIDE[case]
-    comparison = gr.compare(REFERENCE, altered_result(tmp_path / "copy", name, change), TOLERANCE)
+    comparison = gr.compare(
+        "stage1", REFERENCE, altered_result(tmp_path / "copy", name, change), TOLERANCE
+    )
     assert not comparison.passed
     found = comparison.differences
     lines = [*found.structure, *found.cells]
@@ -303,7 +325,7 @@ def test_the_tolerance_fails_everything_else(tmp_path: Path, case: str) -> None:
 def test_bit_exact_names_the_differing_table_by_its_digest(tmp_path: Path, case: str) -> None:
     name, change = (INSIDE | OUTSIDE)[case][:2]
     copy = altered_result(tmp_path / "copy", name, change)
-    comparison = gr.compare(REFERENCE, copy, BIT_EXACT)
+    comparison = gr.compare("stage1", REFERENCE, copy, BIT_EXACT)
     expected = stored_digests(REFERENCE)
     digests = [line for line in comparison.differences.structure if ": digest " in line]
     assert comparison.report().splitlines()[0].endswith(f"comparison: FAILED in {name}")
@@ -374,7 +396,7 @@ def test_a_changed_artifact_value_fails_in_both_modes(
     copy = tmp_path / "copy"
     gr.copy_files(REFERENCE, copy)
     altered_table(copy / "artifacts" / kind / "v1" / "data.parquet", change)
-    comparison = gr.compare(REFERENCE, copy, mode)
+    comparison = gr.compare("stage1", REFERENCE, copy, mode)
     (cell,) = comparison.differences.cells
     assert cell.startswith(f"{kind}.{column} ")
     assert comparison.differences.structure == []
@@ -389,7 +411,7 @@ def test_a_missing_artifact_kind_fails_in_both_modes(
     gr.copy_files(REFERENCE, copy)
     (copy / "artifacts" / kind).rename(tmp_path / "moved")
     for pair in ((REFERENCE, copy), (copy, REFERENCE)):
-        (line,) = gr.compare(*pair, mode).differences.structure
+        (line,) = gr.compare("stage1", *pair, mode).differences.structure
         assert line.startswith("artifact kinds: declared ")
 
 
@@ -401,7 +423,7 @@ def test_an_unknown_artifact_kind_fails_in_both_modes(
     gr.copy_files(REFERENCE, copy)
     gr.copy_files(copy / "artifacts/per_intent_pnl", copy / "artifacts/new_kind")
     for pair in ((REFERENCE, copy), (copy, REFERENCE), (copy, copy)):
-        (line,) = gr.compare(*pair, mode).differences.structure
+        (line,) = gr.compare("stage1", *pair, mode).differences.structure
         assert "new_kind" in line
 
 
@@ -412,7 +434,7 @@ def test_another_artifact_version_fails_in_both_modes(
     copy = tmp_path / "copy"
     gr.copy_files(REFERENCE, copy)
     (copy / "artifacts/per_intent_pnl/v1").rename(copy / "artifacts/per_intent_pnl/v2")
-    assert gr.compare(REFERENCE, copy, mode).differences.structure == [
+    assert gr.compare("stage1", REFERENCE, copy, mode).differences.structure == [
         "per_intent_pnl: version differs: reference 1, actual 2"
     ]
 
@@ -431,7 +453,7 @@ def test_changed_columns_and_tables_fail_in_both_modes(
     cash = copy / "tables/ledger_cash.parquet"
     pq.write_table(pq.read_table(cash).append_column("extra", pa.array([1] * 19)), cash)
     (copy / "tables/fills.parquet").unlink()
-    structure = gr.compare(REFERENCE, copy, mode).differences.structure
+    structure = gr.compare("stage1", REFERENCE, copy, mode).differences.structure
     assert any(line.startswith("result_schema_version: reference ") for line in structure)
     assert any(line.startswith("ledger_cash: columns differ") for line in structure)
     assert any(line.startswith("fills: in the result schema True") for line in structure)
@@ -447,7 +469,7 @@ def test_the_report_names_provenance_fields_deviations_and_first_cells(tmp_path:
     provenance["environment"]["platform"]["cpu_model"] = "another CPU"
     provenance["environment"]["distributions"].pop()
     (copy / "provenance.json").write_text(json.dumps(provenance))
-    report = gr.compare(REFERENCE, copy, TOLERANCE).report().splitlines()
+    report = gr.compare("stage1", REFERENCE, copy, TOLERANCE).report().splitlines()
     assert report[0] == "golden run stage1, tolerance comparison: FAILED in ledger_cash"
     assert "differing provenance fields:" in report
     assert any(
@@ -469,17 +491,17 @@ import sys
 from pathlib import Path
 sys.path[:0] = [sys.argv[1], sys.argv[1] + "/scripts"]
 import golden_run as gr
-files = gr.GoldenFiles(Path(sys.argv[1]))
+files = gr.GoldenFiles(Path(sys.argv[1]), sys.argv[3])
 run_dir = gr.execute(files.run_config, files.snapshots, Path(sys.argv[2]))
 print(gr.read_json(run_dir / "manifest.json")["fingerprint"])
 print(hash("AAA"))
 """
 
 
-def _run_with_hash_seed(seed: str, data_root: Path) -> tuple[str, str]:
+def _run_with_hash_seed(seed: str, data_root: Path, name: str) -> tuple[str, str]:
     data_root.mkdir()
     completed = subprocess.run(
-        [sys.executable, "-c", _RUN_SCRIPT, str(REPO_ROOT), str(data_root)],
+        [sys.executable, "-c", _RUN_SCRIPT, str(REPO_ROOT), str(data_root), name],
         env={**os.environ, "PYTHONHASHSEED": seed},
         capture_output=True,
         text=True,
@@ -490,9 +512,10 @@ def _run_with_hash_seed(seed: str, data_root: Path) -> tuple[str, str]:
     return result, string_hash
 
 
-def test_the_result_does_not_depend_on_the_hash_seed(tmp_path: Path) -> None:
-    first = _run_with_hash_seed("0", tmp_path / "first")
-    second = _run_with_hash_seed("2", tmp_path / "second")
+@pytest.mark.parametrize("name", NAMES)
+def test_the_result_does_not_depend_on_the_hash_seed(tmp_path: Path, name: str) -> None:
+    first = _run_with_hash_seed("0", tmp_path / "first", name)
+    second = _run_with_hash_seed("2", tmp_path / "second", name)
     # Positive control: the seeds took effect (D13 on #67).
     assert first[1] != second[1]
     assert first[0] == second[0]
