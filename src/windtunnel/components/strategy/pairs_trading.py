@@ -6,24 +6,8 @@ space, and the mean and sample standard deviation of the spread s = log index₁
 index₂ over the valid sessions of the last `lookback` calendar sessions (D1 on #18; D2,
 D8 on #161). The index includes the cash dividends and is computed from history start
 (D3 on #19; `total_return`).
-A decision trades on the spread's z-score (D11 on #18): long spread (+1, -β) at
-z ≤ -entry_z, short spread (-1, +β) at z ≥ entry_z, at most one active intent;
-an active intent keeps the fitted state of its entry and closes at z ≥ -exit_z (long) or
-z ≤ exit_z (short) (D8 on #18).
-
-Unwind policy (#162; D9 on #18; D1, D2 on #162): an active intent is being unwound if a
-leg of its `open` did not fill or a `close` of it left a leg nonzero; the strategy then
-sends a `close` at every decision until the intent book shows the intent closed, without
-a valid close and whatever the z-score, since a `close` needs no price. It never retries
-an `open`, and opens nothing while an intent is active.
-
-Exits (#193; D3 to D9 on #189): at a decision with an active intent, an intent being
-unwound gets only the unwind's `close`; otherwise the z-score exit, which needs a valid
-close and has no cooldown; otherwise the exit specs in array order (module `exits`), the
-first that fires closing the intent, also on a session without a valid close. After a
-time stop with cooldown `until_refit` decided on session c, a new `open` needs a fitted
-state whose refit session is after c; a refit that keeps the previous state does not lift
-it, and a `close` sent again by the unwind keeps it.
+The level fit, the z-score, the decisions with the unwind policy and the exits come from
+the pair signal (module `pair_signal`; #194), on the log total-return indices.
 """
 
 from __future__ import annotations
@@ -37,9 +21,10 @@ from typing import Final
 import numpy as np
 from numpy.typing import NDArray
 
-from windtunnel.components.strategy.exits import Cooldown, exit_specs, first_exit
+from windtunnel.components.strategy.exits import exit_specs
 from windtunnel.components.strategy.pair_signal import (
     LevelFit,
+    PairSignal,
     fit_levels,
     pair_param,
     threshold_params,
@@ -54,14 +39,9 @@ from windtunnel.kernel import (
     int_param,
 )
 from windtunnel.strategy_interface import (
-    CloseIntent,
     DataView,
     DecisionContext,
     Intent,
-    IntentBookEntry,
-    IntentStatus,
-    Leg,
-    OpenIntent,
     PriceBasis,
     RefitContext,
 )
@@ -95,15 +75,6 @@ class _FittedState:
         )
 
 
-@dataclass(frozen=True, slots=True)
-class _OpenedSpread:
-    """An intent the strategy opened: long or short spread, and the fitted state of its
-    entry (D8 on #18)."""
-
-    long: bool
-    fitted: _FittedState
-
-
 def _log_index(
     view: DataView, pair: tuple[Instrument, Instrument], lookback: int
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
@@ -120,19 +91,6 @@ def _log_index(
     logs = np.full(index.shape, np.nan)
     np.log(index, out=logs, where=valid[:, None])
     return logs, valid
-
-
-def _unwinding(entry: IntentBookEntry) -> bool:
-    """Whether an active intent is being unwound, from the intent book alone (D2 on #162).
-
-    A strength of None means a `close` was sent and the intent is still active (none is in
-    force after a `close`, ADR 0005, Intent book). A leg with a weight in force and filled
-    quantity 0 means an allocation of the `open` expired: a leg with a nonzero weight
-    never targets zero shares, such an intent is unsizable or vetoed (ADR 0003).
-    """
-    return entry.strength is None or any(
-        leg.weight is not None and leg.filled_quantity == 0 for leg in entry.legs
-    )
 
 
 class PairsTrading:
@@ -193,14 +151,9 @@ class PairsTrading:
         self._pair = (Instrument(str(pair[0])), Instrument(str(pair[1])))
         self._lookback = lookback
         self._min_observations = min_observations
-        self._entry_z = entry_z
-        self._exit_z = exit_z
-        self._exits = exit_specs(normalized["exits"])
-        self._fitted: _FittedState | None = None
-        self._opened: dict[str, _OpenedSpread] = {}
-        # The decision session of the last time stop with cooldown `until_refit`; one
-        # field suffices with at most one active intent (D6 on #189).
-        self._cooldown_session: Session | None = None
+        self._signal = PairSignal[_FittedState](
+            self._pair, entry_z, exit_z, exit_specs(normalized["exits"])
+        )
 
     @property
     def price_basis(self) -> PriceBasis:
@@ -218,61 +171,13 @@ class PairsTrading:
         """Replace the fitted state by a valid fit of the window; otherwise keep it."""
         logs, valid = _log_index(ctx.data_view, self._pair, self._lookback)
         level_fit = fit_levels(logs, valid, self._min_observations)
-        if level_fit is not None:
-            self._fitted = _FittedState(ctx.session, level_fit)
+        self._signal.refit(None if level_fit is None else _FittedState(ctx.session, level_fit))
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
-        active = [e for e in ctx.intent_book.values() if e.status is IntentStatus.ACTIVE]
-        if active:
-            # At most one: no open while an intent is active (D4 on #161).
-            (entry,) = active
-            if _unwinding(entry):
-                return (CloseIntent(entry.intent_id),)
-            return self._exit(ctx, entry)
-        return self._entry(ctx)
+        return self._signal.decide(ctx, lambda fitted: self._z_score(ctx, fitted))
 
-    def _today(self, ctx: DecisionContext) -> NDArray[np.float64] | None:
-        """The decision session's log total-return indices, or None if the session is
-        invalid (D2 on #161)."""
+    def _z_score(self, ctx: DecisionContext, fitted: _FittedState) -> float | None:
+        """The z-score of the decision session's log total-return indices under `fitted`,
+        or None if the session is invalid (D2 on #161)."""
         logs, valid = _log_index(ctx.data_view, self._pair, 1)
-        return logs[-1] if valid[-1] else None
-
-    def _exit(self, ctx: DecisionContext, entry: IntentBookEntry) -> Sequence[Intent]:
-        """The z-score exit, then the exit specs (D9 on #189)."""
-        opened = self._opened[entry.intent_id]
-        today = self._today(ctx)
-        if today is not None:
-            z = z_score(opened.fitted.level_fit, today)
-            # Decimal on the left: Python compares it with a float exactly (D5 on #161).
-            if -self._exit_z <= z if opened.long else self._exit_z >= z:
-                return (CloseIntent(entry.intent_id),)
-        fired = first_exit(self._exits, entry.open_session, ctx.data_view.sessions)
-        if fired is None:
-            return ()
-        if fired.cooldown is Cooldown.UNTIL_REFIT:
-            self._cooldown_session = ctx.session
-        return (CloseIntent(entry.intent_id),)
-
-    def _entry(self, ctx: DecisionContext) -> Sequence[Intent]:
-        fitted = self._fitted
-        if fitted is None:
-            return ()
-        stopped_on = self._cooldown_session
-        if stopped_on is not None and fitted.refit_session <= stopped_on:
-            return ()
-        today = self._today(ctx)
-        if today is None:
-            return ()
-        z = z_score(fitted.level_fit, today)
-        if -self._entry_z >= z:
-            long = True
-        elif self._entry_z <= z:
-            long = False
-        else:
-            return ()
-        intent_id = f"pair-{len(self._opened) + 1}"
-        self._opened[intent_id] = _OpenedSpread(long, fitted)
-        sign = 1.0 if long else -1.0
-        first, second = self._pair
-        legs = (Leg(first, sign), Leg(second, -sign * fitted.level_fit.hedge_ratio))
-        return (OpenIntent(intent_id, legs, 1.0, fitted.strategy_reference()),)
+        return z_score(fitted.level_fit, logs[-1]) if valid[-1] else None
