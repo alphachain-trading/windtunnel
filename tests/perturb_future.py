@@ -1,8 +1,9 @@
 """Perturb the future of a run (test helper, #164, #197; R7 on #164).
 
-The run's snapshot is built again with every value after a cut point changed and the
-caller's added dividends, each after the cut point, and the run config reruns on it with
-only the snapshot ID swapped. The helper knows nothing about the strategy's parameters.
+The run's snapshot is built again with every value after a cut point changed. The copy
+also holds the caller's added dividends, each after the cut point. The run config reruns
+on it with only the snapshot ID swapped. The helper knows nothing about the strategy's
+parameters.
 """
 
 from __future__ import annotations

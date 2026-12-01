@@ -19,15 +19,14 @@ in this module.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 import pytest
 
-from tests.perturb_future import PerturbedRun, run_on_perturbed_future
+from tests.perturb_future import run_on_perturbed_future
 from tests.test_pairs_trading import REL, open_record, open_weights, time_stop
-from tests.test_perturb_future import bars_by_key, opens_between
+from tests.test_perturb_future import Runs, bars_by_key, opens_between
 from tests.test_residual_pairs_trading import (
     AAA,
     BBB,
@@ -48,7 +47,7 @@ from tests.test_residual_pairs_trading import (
     snapshot,
     tables_of,
 )
-from windtunnel.kernel import Instrument, ResultTables, Session
+from windtunnel.kernel import Instrument, Session
 from windtunnel.snapshot import Dividend, read_snapshot
 
 pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
@@ -59,16 +58,6 @@ NEXT_REFIT: Final = day(20)
 LATER_DIVIDENDS: Final = {(AAA, day(17)): 0.3, (MKT, day(18)): 2.0}
 # Only in the perturbed copy (D1 on #197).
 ADDED_DIVIDEND: Final = Dividend(SEC, day(19), 0.2)
-
-
-@dataclass(frozen=True, slots=True)
-class Runs:
-    """The baseline run and the run on the perturbed snapshot."""
-
-    store: Path
-    snapshot_id: str
-    baseline: ResultTables
-    perturbed: PerturbedRun
 
 
 @pytest.fixture(scope="module")
