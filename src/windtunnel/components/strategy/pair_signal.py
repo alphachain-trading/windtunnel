@@ -11,9 +11,38 @@ The z-score of a session is (s - mean) / standard deviation under a fitted state
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 
 import numpy as np
 from numpy.typing import NDArray
+
+from windtunnel.kernel import ParamValue, decimal_param
+
+
+def pair_param(value: ParamValue) -> tuple[str, str]:
+    """The parameter `pair`: an array of two distinct instrument IDs, the first the
+    reference leg with weight 1. Refuses anything else with a `ValueError`."""
+    if not (
+        isinstance(value, tuple) and len(value) == 2 and all(isinstance(i, str) for i in value)
+    ):
+        raise ValueError(f"pair must be an array of two instrument IDs, got {value!r}")
+    first, second = value
+    assert isinstance(first, str) and isinstance(second, str)  # checked above
+    if first == second:
+        raise ValueError(f"pair must hold two distinct instrument IDs, got {value!r}")
+    return first, second
+
+
+def threshold_params(entry_z: ParamValue, exit_z: ParamValue) -> tuple[Decimal, Decimal]:
+    """The parameters `entry_z` > 0 and `exit_z` with 0 <= `exit_z` < `entry_z`, as
+    `Decimal` (a str in TOML). Refuses anything else with a `ValueError`."""
+    entry = decimal_param(entry_z, "entry_z")
+    if not entry > 0:
+        raise ValueError(f"entry_z must be > 0, got {entry_z!r}")
+    exit_ = decimal_param(exit_z, "exit_z")
+    if not 0 <= exit_ < entry:
+        raise ValueError(f"exit_z must satisfy 0 <= exit_z < entry_z ({entry}), got {exit_z!r}")
+    return entry, exit_
 
 
 @dataclass(frozen=True, slots=True)

@@ -38,14 +38,19 @@ import numpy as np
 from numpy.typing import NDArray
 
 from windtunnel.components.strategy.exits import Cooldown, exit_specs, first_exit
-from windtunnel.components.strategy.pair_signal import LevelFit, fit_levels, z_score
+from windtunnel.components.strategy.pair_signal import (
+    LevelFit,
+    fit_levels,
+    pair_param,
+    threshold_params,
+    z_score,
+)
 from windtunnel.components.strategy.total_return import total_return_index
 from windtunnel.kernel import (
     Instrument,
     ParamValue,
     Session,
     check_param_keys,
-    decimal_param,
     int_param,
 )
 from windtunnel.strategy_interface import (
@@ -155,13 +160,7 @@ class PairsTrading:
     @classmethod
     def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
         check_param_keys(params, _KEYS)
-        pair = params["pair"]
-        if not (
-            isinstance(pair, tuple) and len(pair) == 2 and all(isinstance(i, str) for i in pair)
-        ):
-            raise ValueError(f"pair must be an array of two instrument IDs, got {pair!r}")
-        if pair[0] == pair[1]:
-            raise ValueError(f"pair must hold two distinct instrument IDs, got {pair!r}")
+        pair = pair_param(params["pair"])
         lookback = int_param(params["lookback"], "lookback")
         if lookback < _MIN_WINDOW:
             raise ValueError(f"lookback must be >= {_MIN_WINDOW}, got {lookback!r}")
@@ -171,14 +170,7 @@ class PairsTrading:
                 f"min_observations must satisfy {_MIN_WINDOW} <= min_observations <= "
                 f"lookback ({lookback}), got {min_observations!r}"
             )
-        entry_z = decimal_param(params["entry_z"], "entry_z")
-        if not entry_z > 0:
-            raise ValueError(f"entry_z must be > 0, got {params['entry_z']!r}")
-        exit_z = decimal_param(params["exit_z"], "exit_z")
-        if not 0 <= exit_z < entry_z:
-            raise ValueError(
-                f"exit_z must satisfy 0 <= exit_z < entry_z ({entry_z}), got {params['exit_z']!r}"
-            )
+        entry_z, exit_z = threshold_params(params["entry_z"], params["exit_z"])
         exit_specs(params["exits"])
         return {
             "pair": pair,
