@@ -20,7 +20,8 @@ One milestone per step; only the current one has issues (D9 on #19).
 
 1. **M2: one pair on residual returns.** A tracer bullet of the factor model from snapshot to
    report: one pair, its legs' residual returns against a market and a sector factor, total
-   returns, a time stop. Demo: the StatArb pair strategy on V / MA with SPY and XLF from a yfinance
+   returns, a time stop, and configurable estimation steps (factor model, hedge, z-score
+   statistics). Demo: the StatArb pair strategy on V / MA with SPY and XLF from a yfinance
    snapshot, with its report.
 2. **One sector, 10–50 instruments (probably two milestones).** Pairs selected within one sector,
    several spread positions at once with sizing and Risk manager limits. Demo: a run over one
@@ -42,8 +43,10 @@ This section answers [ADR 0008](/docs/adr/0008-architecture.md), "StatArb's modu
 - Shared building blocks, plain library code the strategies call
   ([ADR 0005](/docs/adr/0005-strategy-interface.md)), each a module of
   `windtunnel.components.strategy` without a component path: the total-return index
-  (`total_return`); the pair signal (`pair_signal`: level-space fit, z-score, frozen fit per
-  intent, and the decision flow with the unwind policy and the exits); the exits (`exits`: time
+  (`total_return`); the pair signal (`pair_signal`: level-space fit, z-score with its
+  statistics frozen at the refit, rolling or exponentially weighted, the parameter groups
+  `hedge` and `z_score`, frozen fit per intent, and the decision flow with the unwind policy
+  and the exits); the exits (`exits`: time
   stop with cooldown; a new exit is a new `kind`, D3 on #189).
 - The StatArb pair strategy's own building block: the factor model, module `factor_model`
   without a component path (weighted least squares with decay, log returns of the total-return
@@ -65,8 +68,18 @@ visible there (D10 on #19):
 - The extraction of the shared pair signal from Pairs trading is a behavior-preserving refactor
   of its own, run under the protection of #164 and #166, so that a refactor and a new model are
   reviewed apart.
-- The StatArb pair strategy with the factor model follows; its known answer, perturb-the-future
-  and demo follow it, and the demo closes M2.
+- The StatArb pair strategy with the factor model follows, then its known answer and
+  perturb-the-future.
+- The estimation steps then become configurable
+  ([#212](https://github.com/alphachain-trading/windtunnel/issues/212)): first the parameter
+  groups with today's behaviour as `frozen`
+  ([#213](https://github.com/alphachain-trading/windtunnel/issues/213)), a restatement reviewed
+  apart that keeps every result and the fingerprint of `stage2`; then the hedge's own window
+  ([#214](https://github.com/alphachain-trading/windtunnel/issues/214)); then the rolling and
+  exponentially weighted z-score statistics
+  ([#215](https://github.com/alphachain-trading/windtunnel/issues/215)), which build on the
+  hedge's bounds.
+- The demo follows them, so it shows the intended signal (D11 on #212), and closes M2.
 
 ## Validation (M2)
 
@@ -80,6 +93,9 @@ visible there (D10 on #19):
 | Hand cases through Run: exact loadings, decay by calendar session, gaps, frozen model | factor model (D13 on #19) |
 | Known answer: the residual spread's hedge ratio, tolerance by Monte Carlo ([ADR 0007](/docs/adr/0007-validation-approach.md)) | factor model and signal (D7, D13 on #19) |
 | Perturb the future with factors and dividends | the StatArb pair strategy's fitted state (D7 on #19) |
+| Existing tests, golden run `stage2` fingerprint and demo fingerprint unchanged under parameter groups, with mutation probes | the parameter groups (#212, [#213](https://github.com/alphachain-trading/windtunnel/issues/213)) |
+| Hand cases through Run: a hedge window shorter than the factor window, its minimum observations, the bound D9, minimum history | the hedge's own window (#212, [#214](https://github.com/alphachain-trading/windtunnel/issues/214)) |
+| Hand cases through Run: rolling and exponentially weighted statistics, gaps, too few levels, a constant spread, a window before the factor window; perturb the future per kind | z-score statistics (#212, [#215](https://github.com/alphachain-trading/windtunnel/issues/215)) |
 
 No third golden run in M2 (D7 on #19). A yfinance run is a demo, not a test.
 
@@ -102,6 +118,16 @@ and D8–D10 in the
 exits in M2 (D1), time stop only (D2), `exits` (D3), cooldown (D4), placement (D5), no parallel
 positions (D6), validation (D7), counting (D8), evaluation order (D9), exit reason (D10).
 
+On [#212](https://github.com/alphachain-trading/windtunnel/issues/212): D1–D11 in the
+[decisions](https://github.com/alphachain-trading/windtunnel/issues/212#issuecomment-7314536730)
+and D12–D22 in the
+[proposal decisions](https://github.com/alphachain-trading/windtunnel/issues/212#issuecomment-7315334704):
+structure (D1), names (D2), factor model (D3), hedge (D4), z-score statistics (D5), windows
+(D6), open position (D7), units (D8), constraints (D9), PairsTrading (D10), scope (D11), the
+weighted standard deviation (D12), gaps (D13), levels and minimum history (D14), no z-score
+(D15), strategy reference (D16), `factors` (D17), the restatement of the hedge window (D18),
+bounds (D19), refit validity (D20), the cap on |z| (D21), golden update reason (D22).
+
 ## Out of scope in M2
 
 A comparison with Pairs trading (D2 on #19); risk-free, an expanding window, PCA, a regression
@@ -112,4 +138,5 @@ reports gaps for a leg or a factor in a StatArb run's slice); price returns as a
 parallel positions (D6 on #189); stop-loss
 ([#190](https://github.com/alphachain-trading/windtunnel/issues/190)); the exit reason in the run
 result ([#188](https://github.com/alphachain-trading/windtunnel/issues/188), D10 on #189); a third
-golden run (D7 on #19).
+golden run (D7 on #19); a PCA or weighted hedge (D4 on #212); further z-score kinds, e.g. several
+windows combined as in the legacy (D5 on #212).
