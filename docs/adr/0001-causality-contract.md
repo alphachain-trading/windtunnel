@@ -38,6 +38,9 @@ Amended: 2026-11-29 ([#96](https://github.com/alphachain-trading/windtunnel/issu
 unless the refit schedule is `never`, the Engine also calls the refit at the first session
 of the period; if that session is a refit session, the refit runs once.
 
+Amended: 2026-12-01 ([#195](https://github.com/alphachain-trading/windtunnel/issues/195)):
+the built-in multi-leg strategies share one unwind policy for one-sided spread fills.
+
 ## Context
 
 windtunnel must compare strategies without look-ahead bias, and results must not depend
@@ -180,7 +183,8 @@ contract does not assume batch access to future bars:
   price levels (e.g. a minimum-price filter) until a snapshot with the `raw` price
   basis exists.
 - The Strategy interface reports expired allocations through the same channel as fills,
-  its feedback ([ADR 0005](0005-strategy-interface.md)). StatArb needs an unwind policy for one-sided spread fills (#19).
+  its feedback ([ADR 0005](0005-strategy-interface.md)). The built-in multi-leg
+  strategies share one unwind policy for one-sided spread fills.
 - Until (1, open) is proven (ADR 0009), a NautilusTrader backend supports only
   (0, close) and (1, close).
 - Rules out: same-bar decisions on prices not yet known, orders that live across several

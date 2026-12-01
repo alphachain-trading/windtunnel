@@ -38,18 +38,18 @@ This section answers [ADR 0008](/docs/adr/0008-architecture.md), "StatArb's modu
 (D12 on #19).
 
 - Strategies in `windtunnel.components.strategy`: Pairs trading (module `pairs_trading`) and the
-  StatArb pair strategy `ResidualPairsTrading`.
+  StatArb pair strategy `ResidualPairsTrading` (module `residual_pairs_trading`).
 - Shared building blocks, plain library code the strategies call
   ([ADR 0005](/docs/adr/0005-strategy-interface.md)), each a module of
   `windtunnel.components.strategy` without a component path: the total-return index
   (`total_return`); the pair signal (`pair_signal`: level-space fit, z-score, frozen fit per
   intent, and the decision flow with the unwind policy and the exits); the exits (`exits`: time
   stop with cooldown; a new exit is a new `kind`, D3 on #189).
-- The StatArb pair strategy's own building block: the factor model (weighted least squares with
-  decay, total returns, one validity mask, multi-session returns over gaps). It becomes shared
-  only when a second strategy needs it (D4 on #18; the constraint from
+- The StatArb pair strategy's own building block: the factor model, module `factor_model`
+  without a component path (weighted least squares with decay, log returns of the total-return
+  index, one validity mask, multi-session returns over gaps). It becomes shared only when a
+  second strategy needs it (D4 on #18; the constraint from
   [#4](https://github.com/alphachain-trading/windtunnel/issues/4), quoted on #19).
-- Exact module names: the issue of the StatArb pair strategy adds the factor model's.
 
 ## Order
 
