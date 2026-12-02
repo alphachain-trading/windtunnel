@@ -19,6 +19,7 @@ from datetime import date
 import exchange_calendars  # type: ignore[import-untyped]  # no stubs or py.typed
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 
 TICKER = "WTFX"
 EXCHANGE = "XNYS"
@@ -49,8 +50,16 @@ def response(base: float = 25.0, dates: list[date] | None = None) -> pd.DataFram
     """A response for the sessions `dates` (default: FIRST to LAST) at price level `base`."""
     dates = sessions() if dates is None else dates
     n = len(dates)
-    close = np.round(base + 0.15 * np.arange(n) + 0.4 * np.sin(np.arange(n)), 6)
-    open_ = np.round(np.concatenate(([base - 0.1], close[:-1] + 0.05)), 6)
+    return response_from_closes(
+        np.round(base + 0.15 * np.arange(n) + 0.4 * np.sin(np.arange(n)), 6), dates
+    )
+
+
+def response_from_closes(close: NDArray[np.float64], dates: list[date]) -> pd.DataFrame:
+    """A response for the sessions `dates` with the closes `close`, one per session; open,
+    high, low, volume and the events follow from them as in `response`."""
+    n = len(dates)
+    open_ = np.round(np.concatenate(([close[0] - 0.1], close[:-1] + 0.05)), 6)
     high = np.round(np.maximum(open_, close) + 0.3, 6)
     low = np.round(np.minimum(open_, close) - 0.3, 6)
     volume = (1_000_000 + 25_000 * np.arange(n)).astype(np.int64)
