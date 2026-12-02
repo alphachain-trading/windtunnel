@@ -176,17 +176,16 @@ class ResidualPairsTrading:
 
     The refit schedule is the strategy entry's. `min_history` is
     max(`factor_model.min_observations` + 1, `hedge.min_observations`), under `"rolling"`
-    and `"ewm"` with `z_score.min_observations` in the maximum too: a return needs the
-    close before it, a level only its own session's closes (D14 on #212; D3 on #215); the
-    required
+    and `"ewm"` with `z_score.min_observations` in the maximum too: a return needs the close
+    before it, a level only its own session's closes (D14 on #212; D3 on #215); the required
     instruments are the pair and the factors; the price basis is `split_adjusted`. A refit
-    is valid with at least `factor_model.min_observations` returns in the factor window
-    (D1 on #214), a full-rank leg regression (D2 on #195) and a valid level fit with at
-    least `hedge.min_observations` levels in the hedge window (D8 on #161); otherwise the
-    previous fitted state stays, whatever the `z_score` kind (D20 on #212). A decision
-    without a z-score (a decision session that is not valid, or under `"rolling"` and
-    `"ewm"` too few valid levels in the window or a constant spread there) gives no entry
-    and no z-score exit; the unwind and the exit specs still act (#194).
+    is valid with at least `factor_model.min_observations` returns in the factor window (D1
+    on #214), a full-rank leg regression (D2 on #195) and a valid level fit with at least
+    `hedge.min_observations` levels in the hedge window (D8 on #161); otherwise the previous
+    fitted state stays, whatever the `z_score` kind (D20 on #212). A decision without a
+    z-score (a decision session that is not valid, or under `"rolling"` and `"ewm"` too few
+    valid levels in the window or a constant spread there) gives no entry and no z-score
+    exit; the unwind and the exit specs still act (#194).
     """
 
     @classmethod
