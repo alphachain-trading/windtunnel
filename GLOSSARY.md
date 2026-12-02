@@ -145,8 +145,10 @@ fails before the first step if history start leaves fewer. See also Lookback.
 _Avoid_: warm-up
 
 **Lookback**:
-The window length in sessions a computation uses, e.g. a filter, a refit or the
-lookback argument of the data view's bars(). Distinct from Minimum history.
+The window length a computation uses, counted in observations of its series on the
+session calendar: `lookback` levels span `lookback` sessions, `lookback` returns span
+`lookback` + 1. E.g. a filter, an estimation step of a refit or the lookback argument of
+the data view's bars(). Distinct from Minimum history.
 
 **Refit**:
 The step at which a strategy may recompute its fitted state (e.g. hedge ratios) from the

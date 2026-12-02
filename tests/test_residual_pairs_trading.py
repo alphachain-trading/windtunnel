@@ -7,10 +7,12 @@ D the cash dividend whose ex-session is t, so the total-return index chains exac
 designed returns. Open = close, so a fill takes the session's own value. Refits run at
 the period start, Friday 03-13, and on the last session of each ISO week.
 
-Parameters: `lookback` 6, `min_observations` 4, `half_life` 1, `entry_z` 2, `exit_z` 0.5,
-`return_type` "log". The refit window of 03-13 is 03-05..03-13; one instrument has no bar
-on 03-10, so its returns end on 03-06, 03-09, 03-11 (over the gap), 03-12 and 03-13, with
-ages 5, 4, 2, 1, 0 calendar sessions and weights 1/32, 1/16, 1/4, 1/2, 1.
+Parameters: `factor_model` with `lookback` 6, `min_observations` 4, `half_life` 1 and
+`return_type` "log"; `hedge` the factor window (lookback 7, min_observations 5);
+`z_score` "frozen"; `entry_z` 2, `exit_z` 0.5. The refit window of 03-13 is
+03-05..03-13; one instrument has no bar on 03-10, so its returns end on 03-06, 03-09,
+03-11 (over the gap), 03-12 and 03-13, with ages 5, 4, 2, 1, 0 calendar sessions and
+weights 1/32, 1/16, 1/4, 1/2, 1.
 
 Each leg's window return is its constant plus its loadings times the factor returns plus
 a designed residual e with Σ w·e = 0 and Σ w·f·e = 0 for every factor f (exact in
@@ -213,14 +215,29 @@ def snapshot(data_root: Path, design: Design) -> str:
     return build_snapshot(data_root / "snapshots", sessions, bars, dividends)
 
 
-def params(two_factors: bool = False, **changes: Any) -> dict[str, Any]:
+def factor_model(two_factors: bool = False, **changes: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
-        "pair": ["BBB", "AAA"],
+        "kind": "wls",
         "factors": ["MKT", "SEC"] if two_factors else ["MKT"],
+        "return_type": "log",
         "lookback": 6,
         "min_observations": 4,
         "half_life": 1,
-        "return_type": "log",
+    }
+    return base | changes
+
+
+def hedge(**changes: Any) -> dict[str, Any]:
+    # The factor window (D18 on #212).
+    return {"kind": "ols", "lookback": 7, "min_observations": 5} | changes
+
+
+def params(two_factors: bool = False, **changes: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "pair": ["BBB", "AAA"],
+        "factor_model": factor_model(two_factors),
+        "hedge": hedge(),
+        "z_score": {"kind": "frozen"},
         "entry_z": "2",
         "exit_z": "0.5",
         "exits": [],
@@ -435,11 +452,12 @@ def test_a_decision_session_without_a_factor_close_gives_no_entry_and_no_z_score
 
 # --- Test 5: minimum history, and min_observations counts returns -----------------------
 #
-# Case a; min_history = min_observations + 1 = 5. History from 03-10: [03-10, 03-13] holds
-# 4 sessions and the run fails. From 03-09: 5 sessions pass; the window 03-09..03-13 has 4
-# valid sessions (AAA has no bar on 03-10), 3 returns < min_observations, so no fit and no
-# intent (a level count of min_observations instead of min_observations + 1 fits and
-# opens on 03-16). From 03-06: 4 returns, a valid fit (β -0.556), open 03-16, close 03-18.
+# Case a; min_history = factor_model.min_observations + 1 = 5. History from 03-10:
+# [03-10, 03-13] holds 4 sessions and the run fails. From 03-09: 5 sessions pass; the
+# window 03-09..03-13 has 4 valid sessions (AAA has no bar on 03-10), 3 returns <
+# factor_model.min_observations, so no fit and no intent (a level count of
+# factor_model.min_observations instead of hedge.min_observations fits and opens on
+# 03-16). From 03-06: 4 returns, a valid fit (β -0.556), open 03-16, close 03-18.
 
 
 def test_a_history_of_min_observations_sessions_fails(data_root: Path) -> None:
@@ -535,33 +553,95 @@ def test_a_factor_with_constant_returns_keeps_the_previous_fit(
 
 # --- Test 7: refusals through the run config ---------------------------------------------
 
+FACTOR_MODEL_KEYS: Final = (
+    "factor_model: parameters must be exactly ['factors', 'half_life', 'kind', 'lookback', "
+    "'min_observations', 'return_type']"
+)
+
+
+def without(group: dict[str, Any], key: str) -> dict[str, Any]:
+    return {k: v for k, v in group.items() if k != key}
+
 
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
-        ({"factors": []}, "factors must be a non-empty array of instrument IDs, got ()"),
-        ({"factors": "MKT"}, "factors must be a non-empty array of instrument IDs, got 'MKT'"),
+        ({"factor_model": 3}, "factor_model must be a table, got 3"),
         (
-            {"factors": ["MKT", "BBB"]},
-            "factors must not hold a leg of the pair ('BBB', 'AAA'), got ('MKT', 'BBB')",
+            {"factor_model": factor_model(kind="pca")},
+            "factor_model: kind must be one of ['wls'], got 'pca'",
+        ),
+        # `return_type` is required: the return type is visible in the run config (D1 on
+        # #195).
+        (
+            {"factor_model": without(factor_model(), "return_type")},
+            f"{FACTOR_MODEL_KEYS}, got ['factors', 'half_life', 'kind', 'lookback', "
+            "'min_observations']",
         ),
         (
-            {"factors": ["MKT", "MKT"]},
-            "factors must hold distinct instrument IDs, got ('MKT', 'MKT')",
+            {"factor_model": factor_model(min_history=5)},
+            f"{FACTOR_MODEL_KEYS}, got ['factors', 'half_life', 'kind', 'lookback', "
+            "'min_history', 'min_observations', 'return_type']",
         ),
-        ({"half_life": 0}, "half_life must be >= 1, got 0"),
-        ({"half_life": 1.5}, "half_life must be an int, got 1.5"),
         (
-            {"factors": ["MKT", "SEC"], "min_observations": 3},
-            "min_observations must satisfy max(3, number of factors + 2) = 4 <= "
+            {"factor_model": factor_model(factors=[])},
+            "factor_model: factors must be a non-empty array of instrument IDs, got ()",
+        ),
+        (
+            {"factor_model": factor_model(factors="MKT")},
+            "factor_model: factors must be a non-empty array of instrument IDs, got 'MKT'",
+        ),
+        (
+            {"factor_model": factor_model(factors=["MKT", "BBB"])},
+            "factor_model: factors must not hold a leg of the pair ('BBB', 'AAA'), "
+            "got ('MKT', 'BBB')",
+        ),
+        (
+            {"factor_model": factor_model(factors=["MKT", "MKT"])},
+            "factor_model: factors must hold distinct instrument IDs, got ('MKT', 'MKT')",
+        ),
+        (
+            {"factor_model": factor_model(return_type="simple")},
+            "factor_model: return_type must be one of ['log'], got 'simple'",
+        ),
+        (
+            {"factor_model": factor_model(lookback=1.5)},
+            "factor_model: lookback must be an int, got 1.5",
+        ),
+        (
+            {"factor_model": factor_model(two_factors=True, min_observations=3)},
+            "factor_model: min_observations must satisfy number of factors + 2 = 4 <= "
             "min_observations <= lookback (6), got 3",
         ),
         (
-            {"min_observations": 7},
-            "min_observations must satisfy max(3, number of factors + 2) = 3 <= "
+            {"factor_model": factor_model(min_observations=7)},
+            "factor_model: min_observations must satisfy number of factors + 2 = 3 <= "
             "min_observations <= lookback (6), got 7",
         ),
-        ({"return_type": "simple"}, "return_type must be one of ['log'], got 'simple'"),
+        (
+            {"factor_model": factor_model(half_life=0)},
+            "factor_model: half_life must be >= 1, got 0",
+        ),
+        (
+            {"factor_model": factor_model(half_life=1.5)},
+            "factor_model: half_life must be an int, got 1.5",
+        ),
+        # The shared groups are routed through their parser (module `pair_signal`); their
+        # own rules are tested in test_pairs_trading (D6 on #213).
+        ({"hedge": hedge(kind="pca")}, "hedge: kind must be one of ['ols'], got 'pca'"),
+        (
+            {"z_score": {"kind": "rolling", "lookback": 20, "min_observations": 15}},
+            "z_score: kind must be one of ['frozen'], got 'rolling'",
+        ),
+        # Until the hedge has its own window (#214), it is the factor window (D18 on #212).
+        (
+            {"hedge": hedge(lookback=6)},
+            "hedge: lookback must equal factor_model.lookback + 1 (7), got 6",
+        ),
+        (
+            {"hedge": hedge(min_observations=4)},
+            "hedge: min_observations must equal factor_model.min_observations + 1 (5), got 4",
+        ),
     ],
 )
 def test_invalid_parameters_fail_before_the_run_id(
@@ -576,24 +656,35 @@ def test_invalid_parameters_fail_before_the_run_id(
     assert run_leaves_nothing(data_root)
 
 
-def test_a_missing_return_type_fails_before_the_run_id(data_root: Path) -> None:
-    # `return_type` is required: the return type is visible in the run config (D1 on #195).
+@pytest.mark.parametrize(
+    "strategy_params",
+    [
+        # A group is required: no default group (test 4 of #213).
+        without(params(), "z_score"),
+        # A flat key of the former form beside the groups.
+        params(lookback=6),
+    ],
+)
+def test_parameters_other_than_exactly_the_keys_fail_before_the_run_id(
+    data_root: Path, strategy_params: dict[str, Any]
+) -> None:
     snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
-    without = {k: v for k, v in params().items() if k != "return_type"}
-    keys = sorted(params())
-    message = f"parameters must be exactly {keys}, got {sorted(without)}"
+    message = (
+        "parameters must be exactly ['entry_z', 'exit_z', 'exits', 'factor_model', 'hedge', "
+        f"'pair', 'z_score'], got {sorted(strategy_params)}"
+    )
     with pytest.raises(
         RunConfigError,
         match=f"^{re.escape(f'invalid parameters for {RESIDUAL_PAIRS_TRADING!r}: {message}')}$",
     ):
-        run(config(snapshot_id, day(19), without), data_root=data_root)
+        run(config(snapshot_id, day(19), strategy_params), data_root=data_root)
     assert run_leaves_nothing(data_root)
 
 
 def test_a_factor_outside_the_universe_fails_the_run(data_root: Path) -> None:
     snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
     assert_fails_without_run_result(
-        config(snapshot_id, day(19), params(factors=["MKT", "XLF"])),
+        config(snapshot_id, day(19), params(factor_model=factor_model(factors=["MKT", "XLF"]))),
         data_root,
         RunError,
         re.escape("the strategy requires instruments not in the universe: XLF"),

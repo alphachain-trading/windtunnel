@@ -128,11 +128,15 @@ def snapshot(
     return build_snapshot(data_root / "snapshots", sessions, bars, dividends)
 
 
+def hedge(**changes: Any) -> dict[str, Any]:
+    return {"kind": "ols", "lookback": 4, "min_observations": 3} | changes
+
+
 def params(**changes: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "pair": ["BBB", "AAA"],
-        "lookback": 4,
-        "min_observations": 3,
+        "hedge": hedge(),
+        "z_score": {"kind": "frozen"},
         "entry_z": "2",
         "exit_z": "0.5",
         "exits": [],
@@ -255,7 +259,7 @@ def test_a_runtime_warning_is_an_error_in_this_module() -> None:
 
 # --- Scenario A: entry, exit, refit between them (tests 1, 2, 3, 5; D6, D8 on #18) ----
 #
-# Lookback 4, min_observations 3; history 03-02, period 03-05 to 03-16.
+# Hedge lookback 4, min_observations 3; history 03-02, period 03-05 to 03-16.
 # Refit 03-06 over 03-03..03-06: x = [3.0, 3.2, 3.1, 3.3], y = [2.51, 2.61, 2.53, 2.65];
 #   x̄ = 3.15, Sxx = 0.05, Sxy = 0.025, so β = 0.5; s = y - 0.5x = [1.01, 1.01, 0.98, 1.00],
 #   mean 1.0, sum of squares 0.0006, sd = sqrt(0.0002) = 0.0141421 (ddof 0: 0.0122474).
@@ -492,9 +496,9 @@ def test_after_an_open_whose_allocations_all_expired_a_later_decision_opens_a_ne
 
 # --- Scenario B: missing data (D2 on #161), per kind of invalid close -------------------
 #
-# Lookback 5, min_observations 4 (with 3, a fit below it has 2 points and no residual,
-# so a missing min_observations check could not show); history 03-02, period 03-05 to
-# 03-20. y = 1.2 + 0.4x + e on the valid sessions.
+# Hedge lookback 5, min_observations 4 (with 3, a fit below it has 2 points and no
+# residual, so a missing min_observations check could not show); history 03-02, period
+# 03-05 to 03-20. y = 1.2 + 0.4x + e on the valid sessions.
 # Refit 03-06 over 03-02..03-06, BBB invalid on 03-04 (AAA 2.9 there): 4 valid sessions,
 #   x = [3.0, 3.2, 3.1, 3.3], e = [0.01, 0.01, -0.02, 0]: β = 0.4, mean 1.2,
 #   sd = sqrt(0.0002). NaN propagating, `>` instead of `≥` or a full window leave no fit;
@@ -534,7 +538,13 @@ def test_invalid_closes_are_deleted_pairwise_and_block_a_decision(
     snapshot_id = snapshot(data_root, PATH_B, kind)
     tables = tables_of(
         data_root,
-        config(snapshot_id, day(2), day(5), day(20), params(lookback=5, min_observations=4)),
+        config(
+            snapshot_id,
+            day(2),
+            day(5),
+            day(20),
+            params(hedge=hedge(lookback=5, min_observations=4)),
+        ),
     )
     assert records(tables) == [
         ("pair-1", day(16), OPEN, PASSED),
@@ -546,7 +556,7 @@ def test_invalid_closes_are_deleted_pairwise_and_block_a_decision(
 
 # --- Scenario C: history shorter than the lookback; the min_history boundary (D3) -------
 #
-# Lookback 4, min_observations 3, period 03-06 to 03-10. With history start 03-04 the
+# Hedge lookback 4, min_observations 3, period 03-06 to 03-10. With history start 03-04 the
 # data view at the refit of 03-06 holds 3 sessions: x = [3.0, 3.1, 3.3],
 # y = 0.9 + 0.6x + e with e = [0.01, -0.015, 0.005]: β = 0.6, mean 0.9,
 # sd = sqrt(0.00035 / 2) = 0.0132288. A fit that requires a full window opens nothing;
@@ -565,8 +575,8 @@ PATH_C: Final = (
 
 
 def test_a_refit_on_fewer_sessions_than_the_lookback(data_root: Path) -> None:
-    # [03-04, 03-06] holds exactly min_observations = 3 sessions; an exclusive count or
-    # min_history = lookback would refuse the run.
+    # [03-04, 03-06] holds exactly hedge.min_observations = 3 sessions; an exclusive
+    # count or min_history = hedge.lookback would refuse the run.
     snapshot_id = snapshot(data_root, PATH_C)
     tables = tables_of(data_root, config(snapshot_id, day(4), day(6), day(10), params()))
     assert records(tables) == [("pair-1", day(9), OPEN, PASSED)]
@@ -589,7 +599,7 @@ def test_a_history_of_min_observations_minus_one_sessions_fails(data_root: Path)
 
 # --- Scenario D: an invalid fit gives no fitted state (D8 on #161) ----------------------
 #
-# Lookback 5, min_observations 3; history 03-02, period 03-05 to 03-16. The refit of
+# Hedge lookback 5, min_observations 3; history 03-02, period 03-05 to 03-16. The refit of
 # 03-06 over 03-02..03-06 is degenerate:
 # - "second leg constant": AAA closes 37.13 throughout; the mean of the five equal logs
 #   differs from them, so Σdx² is about 9.9e-31, not 0 (D8);
@@ -627,7 +637,9 @@ DEGENERATE: Final = {
 @pytest.mark.parametrize("variant", sorted(DEGENERATE))
 def test_a_degenerate_window_gives_no_fitted_state(data_root: Path, variant: str) -> None:
     snapshot_id = snapshot(data_root, DEGENERATE[variant] + SECOND_WEEK)
-    tables = tables_of(data_root, config(snapshot_id, day(2), day(5), day(16), params(lookback=5)))
+    tables = tables_of(
+        data_root, config(snapshot_id, day(2), day(5), day(16), params(hedge=hedge(lookback=5)))
+    )
     assert records(tables) == [("pair-1", day(16), OPEN, PASSED)]
     assert open_weights(tables, "pair-1") == {BBB: 1.0, AAA: pytest.approx(-0.5, rel=REL)}
     assert_fit(reference(tables, "pair-1"), day(13), 0.5, 1.0, math.sqrt(0.001 / 4))
@@ -820,7 +832,7 @@ def test_the_time_stop_fires_on_a_session_without_a_valid_close(data_root: Path)
 # Test 3: cooldown, N = 1, period 03-05 to 03-23. LOW = (2.47, 3.0) has z -2.121 under the
 # fit of 03-06. 03-17..03-20 repeat 03-03..03-06, so the refit of 03-20 is the fit of
 # 03-06 again (refit session 03-20); under it 03-20 has z 0 and 03-23 (LOW) -2.121. With
-# lookback 4 the z of a refit session's own close is at most 1.5 in absolute value, so
+# hedge lookback 4 the z of a refit session's own close is at most 1.5 in absolute value, so
 # no open can happen on the refit session itself (D1 on #193).
 # Variant "invalid refit": LOW on 03-10..03-13 and 03-16. pair-1 opens on 03-10 and is
 #   stopped on 03-11 (c). The refit of 03-13 sees both legs constant, so it is invalid and
@@ -999,6 +1011,10 @@ def test_a_z_score_exit_and_a_time_stop_on_one_session_close_once_without_cooldo
 
 
 # --- Parameters (test 6) and required instruments (D1 on #161) --------------------------
+#
+# The groups `hedge` and `z_score` are shared with ResidualPairsTrading (module
+# `pair_signal`); their key rules and bounds are tested here only (D6 on #213).
+HEDGE_KEYS: Final = "hedge: parameters must be exactly ['kind', 'lookback', 'min_observations']"
 
 
 @pytest.mark.parametrize(
@@ -1007,14 +1023,45 @@ def test_a_z_score_exit_and_a_time_stop_on_one_session_close_once_without_cooldo
         ({"exit_z": "2"}, "exit_z must satisfy 0 <= exit_z < entry_z (2), got '2'"),
         ({"exit_z": "-0.1"}, "exit_z must satisfy 0 <= exit_z < entry_z (2), got '-0.1'"),
         ({"entry_z": "0"}, "entry_z must be > 0, got '0'"),
-        ({"lookback": 2, "min_observations": 2}, "lookback must be >= 3, got 2"),
+        ({"hedge": 3}, "hedge must be a table, got 3"),
+        ({"hedge": hedge(kind="pca")}, "hedge: kind must be one of ['ols'], got 'pca'"),
+        # `kind` is checked before the keys.
         (
-            {"min_observations": 2},
-            "min_observations must satisfy 3 <= min_observations <= lookback (4), got 2",
+            {"hedge": {"lookback": 4, "min_observations": 3}},
+            "hedge: kind must be one of ['ols'], got None",
+        ),
+        # A table as `kind` is refused, not a TypeError from an unhashable key.
+        (
+            {"hedge": hedge(kind={"name": "ols"})},
+            "hedge: kind must be one of ['ols'], got mappingproxy({'name': 'ols'})",
         ),
         (
-            {"min_observations": 5},
-            "min_observations must satisfy 3 <= min_observations <= lookback (4), got 5",
+            {"hedge": {"kind": "ols", "lookback": 4}},
+            f"{HEDGE_KEYS}, got ['kind', 'lookback']",
+        ),
+        (
+            {"hedge": hedge(half_life=1)},
+            f"{HEDGE_KEYS}, got ['half_life', 'kind', 'lookback', 'min_observations']",
+        ),
+        ({"hedge": hedge(lookback=2, min_observations=2)}, "hedge: lookback must be >= 3, got 2"),
+        (
+            {"hedge": hedge(min_observations=2)},
+            "hedge: min_observations must satisfy 3 <= min_observations <= lookback (4), got 2",
+        ),
+        (
+            {"hedge": hedge(min_observations=5)},
+            "hedge: min_observations must satisfy 3 <= min_observations <= lookback (4), got 5",
+        ),
+        ({"z_score": 3}, "z_score must be a table, got 3"),
+        ({"z_score": {"kind": "ewma"}}, "z_score: kind must be one of ['frozen'], got 'ewma'"),
+        # Not accepted before it is implemented (#215).
+        (
+            {"z_score": {"kind": "rolling", "lookback": 20, "min_observations": 15}},
+            "z_score: kind must be one of ['frozen'], got 'rolling'",
+        ),
+        (
+            {"z_score": {"kind": "frozen", "lookback": 20}},
+            "z_score: parameters must be exactly ['kind'], got ['kind', 'lookback']",
         ),
         ({"pair": ["AAA"]}, "pair must be an array of two instrument IDs, got ('AAA',)"),
         (
@@ -1085,20 +1132,42 @@ def test_invalid_exits_fail_before_the_run_id(data_root: Path, exits: Any, messa
     assert run_leaves_nothing(data_root)
 
 
-def test_a_missing_exits_parameter_fails_before_the_run_id(data_root: Path) -> None:
-    # `exits` is required: an empty array is an explicit value, not a default (D3 on #189).
+PARAMETER_KEYS: Final = (
+    "parameters must be exactly ['entry_z', 'exit_z', 'exits', 'hedge', 'pair', 'z_score']"
+)
+
+
+@pytest.mark.parametrize(
+    ("strategy_params", "got"),
+    [
+        # A group is required: no default group (test 4 of #213).
+        (
+            {k: v for k, v in params().items() if k != "z_score"},
+            "['entry_z', 'exit_z', 'exits', 'hedge', 'pair']",
+        ),
+        # `exits` is required: an empty array is an explicit value, not a default (D3 on
+        # #189).
+        (
+            {k: v for k, v in params().items() if k != "exits"},
+            "['entry_z', 'exit_z', 'hedge', 'pair', 'z_score']",
+        ),
+        # A flat key of the former form beside the groups.
+        (
+            params(lookback=4),
+            "['entry_z', 'exit_z', 'exits', 'hedge', 'lookback', 'pair', 'z_score']",
+        ),
+    ],
+)
+def test_parameters_other_than_exactly_the_keys_fail_before_the_run_id(
+    data_root: Path, strategy_params: dict[str, Any], got: str
+) -> None:
     snapshot_id = snapshot(data_root, PATH_C)
-    without_exits = {k: v for k, v in params().items() if k != "exits"}
-    message = (
-        "parameters must be exactly ['entry_z', 'exit_z', 'exits', 'lookback', "
-        "'min_observations', 'pair'], got ['entry_z', 'exit_z', 'lookback', "
-        "'min_observations', 'pair']"
-    )
+    message = f"{PARAMETER_KEYS}, got {got}"
     with pytest.raises(
         RunConfigError,
         match=f"^{re.escape(f'invalid parameters for {PAIRS_TRADING!r}: {message}')}$",
     ):
-        run(config(snapshot_id, day(4), day(6), day(10), without_exits), data_root=data_root)
+        run(config(snapshot_id, day(4), day(6), day(10), strategy_params), data_root=data_root)
     assert run_leaves_nothing(data_root)
 
 
