@@ -46,6 +46,7 @@ from datetime import date
 from pathlib import Path
 from types import ModuleType
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
@@ -53,7 +54,9 @@ import yfinance  # type: ignore[import-untyped]  # no stubs or py.typed
 
 from tests import yfinance_responses as yr
 from tests.report_guards import REPORT_WARNING_FILTERS, refuse_network
+from tests.synthetic_factor_pair import synthetic_factor_pair_bars
 from windtunnel.importers import build_yfinance_snapshot
+from windtunnel.kernel import Session
 from windtunnel.persistence import read_run_result
 from windtunnel.run import resolve_data_root
 from windtunnel.snapshot import SnapshotRequest, read_snapshot
@@ -81,6 +84,26 @@ def _prepare_yfinance_snapshot(
     return _build_from_responses(
         request, data_root, monkeypatch, lambda ticker, dates: yr.response(bases[ticker], dates)
     )
+
+
+def _prepare_factor_pair_snapshot(
+    demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> pa.Table:
+    """Fill the demo's download cache from fixture responses with the closes of
+    `synthetic_factor_pair_bars`, so each ticker has its own return path and the factor
+    model's fit is valid (D4 on #198). The request's instruments are, in order, the two
+    legs, the market and the sector."""
+    request = _load(demo).snapshot_request()
+    first, second, market, sector = request.instruments
+
+    def respond(ticker: str, dates: list[date]) -> pd.DataFrame:
+        bars = synthetic_factor_pair_bars(
+            tuple(Session(d) for d in dates), first, second, market, sector, seed=0
+        )
+        closes = [bar.close for bar in bars if bar.instrument == ticker]
+        return yr.response_from_closes(np.array(closes, dtype=np.float64), dates)
+
+    return _build_from_responses(request, data_root, monkeypatch, respond)
 
 
 def _build_from_responses(
@@ -120,6 +143,7 @@ SNAPSHOT_ONLY = frozenset({"yfinance_snapshot"})
 # The demos with their own in-process test below, each with its preparation step.
 REPORT_DEMOS: dict[str, Callable[[Path, Path, pytest.MonkeyPatch], pa.Table]] = {
     "pairs_trading_report": _prepare_yfinance_snapshot,
+    "residual_pairs_trading_report": _prepare_factor_pair_snapshot,
 }
 
 
