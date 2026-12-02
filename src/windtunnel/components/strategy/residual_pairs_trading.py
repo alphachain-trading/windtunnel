@@ -175,7 +175,8 @@ class ResidualPairsTrading:
     max(`factor_model.min_observations` + 1, `hedge.min_observations`): a return needs the
     close before it, a level only its own session's closes (D14 on #212); the required
     instruments are the pair and the factors; the price basis is `split_adjusted`. A refit
-    is valid with a full-rank leg regression (D2 on #195) and a valid level fit with at
+    is valid with at least `factor_model.min_observations` returns in the factor window
+    (D1 on #214), a full-rank leg regression (D2 on #195) and a valid level fit with at
     least `hedge.min_observations` levels in the hedge window (D8 on #161); otherwise the
     previous fitted state stays. A decision session that is not valid gives no entry and no
     z-score exit; the unwind and the exit specs still act (#194).
@@ -231,6 +232,10 @@ class ResidualPairsTrading:
         """The fitted state of a window's total-return index, or None if it is invalid."""
         valid = (index > 0).all(axis=1)
         returns, ends = log_returns(index, valid)
+        # The factor model's own count (D1 on #214); the rank check needs only 1 + number
+        # of factors returns.
+        if len(returns) < self._min_observations:
+            return None
         # Age in calendar sessions from a return's end session to the refit session.
         ages = len(index) - 1 - ends
         leg_fits = fit_factor_model(returns[:, :2], returns[:, 2:], ages, self._half_life)
@@ -251,7 +256,7 @@ class ResidualPairsTrading:
             self._pair,
             self._factors,
             leg_fits,
-            # A valid level fit has at least 3 levels, so the window has returns.
+            # The count check leaves at least factor_model.min_observations >= 3 returns.
             sessions[ends[-1]],
             (float(levels[-1, 0]), float(levels[-1, 1])),
         )

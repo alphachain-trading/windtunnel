@@ -665,6 +665,36 @@ def test_a_history_of_min_history_sessions_runs(data_root: Path) -> None:
     assert records(tables_of(data_root, run_config)) == []
 
 
+# --- #214, test 5: the factor window needs factor_model.min_observations returns ---------
+#
+# Case c with test 1's steps, factor_model min_observations 5, hedge lookback 5 and
+# min_observations 3; the refit of 03-13 is the first (D1, D4 on #214). History from 03-06:
+# the factor window 03-06..03-13 holds 4 returns (ending 03-09, 11, 12, 13), the hedge
+# window 4 valid levels: no fit, no intent. Positive control from 03-05: 5 returns, the fit
+# of test 1, open 03-16, close 03-18. Without the count check the window of 03-06 fits
+# (β -1.107) and opens on 03-16; `>` instead of `>=`, or a count of the returns ending in
+# the hedge window (3) or of its levels minus one (3), refuse the control.
+
+
+@pytest.mark.parametrize(
+    ("history_start", "expected"),
+    [
+        (day(6), []),
+        (day(5), [("pair-1", day(16), OPEN, PASSED), ("pair-1", day(18), CLOSE, PASSED)]),
+    ],
+)
+def test_a_refit_needs_factor_model_min_observations_returns_in_the_factor_window(
+    data_root: Path, history_start: Session, expected: list[Any]
+) -> None:
+    snapshot_id = snapshot(data_root, Design(CASE_C, STEPS_C))
+    strategy_params = params(
+        factor_model=factor_model(min_observations=5),
+        hedge=hedge(lookback=5, min_observations=3),
+    )
+    run_config = config(snapshot_id, day(19), strategy_params, history_start=history_start)
+    assert records(tables_of(data_root, run_config)) == expected
+
+
 # --- Test 7: refusals through the run config ---------------------------------------------
 
 FACTOR_MODEL_KEYS: Final = (
