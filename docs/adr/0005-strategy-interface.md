@@ -349,15 +349,15 @@ computed from its parameters; one without trace records declares none. The field
 `session` and `intent_id` are reserved.
 
 **Selection.** The trace selection, a run option
-([ADR 0004](0004-run-config-and-provenance.md), Run options), names the trace kinds a run
-stores. Run fails before the first step on a kind no component of the run declares. The
-sink checks every record against its kind's schema, selected or not, fails the run on a
-mismatch, and keeps only the selected kinds. A component does not see the selection and
-writes its records whatever it is, so its decisions cannot depend on it.
+([ADR 0004](/docs/adr/0004-run-config-and-provenance.md), Run options), names the trace
+kinds a run stores. Run fails before the first step on a kind no component of the run
+declares. The sink checks every record against its kind's schema, selected or not, fails
+the run on a mismatch, and keeps only the selected kinds. A component does not see the
+selection and writes its records whatever it is, so its decisions cannot depend on it.
 
 Trace records are separate from the audit trail and join it by (strategy ID, intent ID)
 and session. They are stored next to the run result, outside its fingerprint
-([ADR 0006](0006-run-result-contract.md), Trace records).
+([ADR 0006](/docs/adr/0006-run-result-contract.md), Trace records).
 
 ### Boundary to StatArb building blocks
 

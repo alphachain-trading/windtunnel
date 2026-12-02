@@ -156,7 +156,7 @@ although Stage 1 has one fill per order, so partial fills
 **Audit trail.** `audit_records` has one row per strategy record (`open`, `update`,
 `close`) with its fate. `lifecycle` is the record's type; `strength` is null for a
 `close`; `strategy_reference` is set only on the `open` row, `exit_reason` only on the
-`close` row: the strategy's exit reason ([ADR 0005](0005-strategy-interface.md),
+`close` row: the strategy's exit reason ([ADR 0005](/docs/adr/0005-strategy-interface.md),
 Intents), distinct from `reason`, the fate's reason. `fate` is `passed`,
 `scaled`, `vetoed` or `rejected_unsizable`; `factor` is set only for `scaled`, `reason`
 is null only for `passed`. A `close` and a reducing `update` are `passed`. A veto
@@ -407,17 +407,16 @@ ticker a library would download.
 
 ### Trace records
 
-Trace records ([ADR 0005](0005-strategy-interface.md), Trace) are stored in the run
-directory, apart from the run result, one directory per component and trace kind:
+Trace records ([ADR 0005](/docs/adr/0005-strategy-interface.md), Trace) are stored in the
+run directory, apart from the run result, one directory per component and trace kind:
 `<run dir>/trace/strategy/<strategy ID>/<kind>/` for a strategy's. Each holds
 `data.parquet`, one table, and `manifest.json` with exactly `trace_schema_version`,
 `component_kind`, `component` and `kind`, in the canonical JSON of the run result's
 manifest. The table has the columns `session` (`date32`), `intent_id` (string) and the
 kind's fields in declared order, as `bool`, `int64`, `float64`, string or `date32`; every
-column is nullable; rows are in the order the component wrote them.
-`trace_schema_version` versions this layout, and the reader rejects any other. A kind's
-schema has no version of its own: the code and the run config fix it, and the run ID
-covers both.
+column is nullable; rows are in the order the component wrote them. `trace_schema_version`
+versions this layout, and the reader rejects any other. A kind's schema has no version of
+its own: the code and the run config fix it, and the run ID covers both.
 
 Trace records are not part of the run result and not of the fingerprint; a run result is
 complete without them. Run writes the selected kinds after Persistence has stored the run

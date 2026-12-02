@@ -391,15 +391,16 @@ retrieval metadata records each repository's commit.
 
 Run options do not affect the result and are part of neither the run config nor the
 run ID: the trace selection (the trace kinds a run stores, empty by default;
-[ADR 0005](0005-strategy-interface.md), Trace), progress output, parallelism, the per-run
-log file (on by default, can be switched off per call) and `on_existing_run` (`fail`,
-`skip` or `verify`, default `verify`; [ADR 0006](0006-run-result-contract.md), Repeat
-runs). Unlike the run config, a run option may have a default, because it does not affect
-the result. The output location is not an option: Persistence derives it from the run ID
-under the base directory `runs/` of the data root ([ADR 0002](0002-snapshot.md)), which
-the entry point passes to it explicitly. The per-run log file is not part of the run
-result and not an option's location either: Run writes it to `<data root>/logs/<run
-ID>-<started at>.log` and keeps it when the run fails.
+[ADR 0005](/docs/adr/0005-strategy-interface.md), Trace), progress output, parallelism,
+the per-run log file (on by default, can be switched off per call) and `on_existing_run`
+(`fail`, `skip` or `verify`, default
+`verify`; [ADR 0006](0006-run-result-contract.md), Repeat runs). Unlike the run config, a
+run option may have a default, because it does not affect the result. The output location is not an
+option: Persistence derives it from the run ID under the base directory `runs/` of the
+data root ([ADR 0002](0002-snapshot.md)), which the entry point
+passes to it explicitly. The per-run log file is not part of the run result and not an
+option's location either: Run writes it to `<data root>/logs/<run ID>-<started at>.log`
+and keeps it when the run fails.
 
 ### Reproducibility claim
 

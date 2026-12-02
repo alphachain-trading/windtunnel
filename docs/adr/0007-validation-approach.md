@@ -217,10 +217,11 @@ the same causality contract test through Run.
 ### Trace equivalence
 
 A run's result does not depend on its trace selection. The guard is the repeat run
-([ADR 0006](0006-run-result-contract.md)): a test runs a run config without a trace
-selection, then repeats it under `verify` with every trace kind its components declare,
-and expects `reproduced`; and the reverse order. Components do not see the selection
-([ADR 0005](0005-strategy-interface.md), Trace), so the test guards the framework's side.
+([ADR 0006](/docs/adr/0006-run-result-contract.md)): a test runs a run config without a
+trace selection, then repeats it under `verify` with every trace kind its components
+declare, and expects `reproduced`; and the reverse order. Components do not see the
+selection ([ADR 0005](/docs/adr/0005-strategy-interface.md), Trace), so the test guards
+the framework's side.
 
 ### Golden run
 
