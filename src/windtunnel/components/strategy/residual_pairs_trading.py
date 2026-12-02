@@ -10,14 +10,17 @@ weights (module `factor_model`); the residual levels are the cumulative residual
 0 at the factor window's first valid session. The level fit runs on the residual levels in
 the hedge window: the last `hedge.lookback` calendar sessions, ending at the refit session.
 Those levels keep the factor window's origin (D6, D14 on #212; D2 on #214). The level fit,
-the z-score, the decisions with the unwind policy and the exits come from the pair signal
-(module `pair_signal`; #194), on the residual levels.
+the z-score of every `z_score` kind, the decisions with the unwind policy and the exits come
+from the pair signal (module `pair_signal`; #194, #215), on the residual levels.
 
 The fitted state keeps the constants and loadings and the anchor: the factor window's last
-valid session and both legs' residual levels there. At a decision, a leg's residual level is
-the anchor level plus its residual returns from the anchor to the decision session under
-the fitted state's constant and loadings, so an `open` freezes the whole model for its
-intent (D5 on #19; D8 on #18).
+valid session and both legs' residual levels there. At a decision, the residual levels of a
+fitted state are anchored at its anchor over any span, with its constants and loadings,
+also before the factor window (D9, D14 on #212; D4 on #215): at a valid session s at or
+after the anchor, the anchor level plus the residual returns that end after the anchor up
+to s; before the anchor, the anchor level minus the residual returns that end after s up
+to the anchor. The returns run between consecutive valid sessions, so an `open` freezes the
+whole model for its intent (D5 on #19; D8 on #18).
 """
 
 from __future__ import annotations
@@ -44,11 +47,11 @@ from windtunnel.components.strategy.pair_signal import (
     HedgeParams,
     LevelFit,
     PairSignal,
+    ZScoreParams,
     fit_levels,
     hedge_param,
     pair_param,
     threshold_params,
-    z_score,
     z_score_param,
 )
 from windtunnel.components.strategy.total_return import total_return_index
@@ -65,13 +68,12 @@ _KEYS: Final = frozenset({"pair", "factor_model", "hedge", "z_score", "entry_z",
 
 @dataclass(frozen=True, slots=True)
 class _Params:
-    """The parsed parameters; `z_score` is the normalized group, which only the normalized
-    form uses (D2 on #213)."""
+    """The parsed parameters."""
 
     pair: tuple[str, str]
     factor_model: FactorModelParams
     hedge: HedgeParams
-    z_score: Mapping[str, ParamValue]
+    z_score: ZScoreParams
     entry_z: Decimal
     exit_z: Decimal
     exits: tuple[TimeStop, ...]
@@ -89,11 +91,9 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
             "hedge: lookback must be <= factor_model.lookback + 1 "
             f"({factor_model.lookback + 1}), got {hedge.lookback!r}"
         )
-    z_score_group = z_score_param(params["z_score"])
+    z_score = z_score_param(params["z_score"])
     entry_z, exit_z = threshold_params(params["entry_z"], params["exit_z"])
-    return _Params(
-        pair, factor_model, hedge, z_score_group, entry_z, exit_z, exit_specs(params["exits"])
-    )
+    return _Params(pair, factor_model, hedge, z_score, entry_z, exit_z, exit_specs(params["exits"]))
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,9 +110,10 @@ class _FittedState:
     anchor_session: Session
     anchor_levels: tuple[float, float]
 
-    def strategy_reference(self) -> str:
+    def strategy_reference(self, mean: float, standard_deviation: float) -> str:
         """The canonical form recorded with an `open` (D6 on #161; D6 on #195): a JSON
         object with sorted keys, no whitespace, floats in their shortest round-trip form.
+        `mean` and `standard_deviation` are those of the `open`'s decision (D16 on #212).
         The anchor follows from the snapshot, `refit_session` and `factor_model.lookback`."""
         legs = {
             str(leg): {
@@ -125,9 +126,9 @@ class _FittedState:
             {
                 "hedge_ratio": self.level_fit.hedge_ratio,
                 "legs": legs,
-                "mean": self.level_fit.mean,
+                "mean": mean,
                 "refit_session": self.refit_session.isoformat(),
-                "standard_deviation": self.level_fit.standard_deviation,
+                "standard_deviation": standard_deviation,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -165,21 +166,27 @@ class ResidualPairsTrading:
       only kind so far; `lookback` and `min_observations` as in `PairsTrading`, counted in
       levels, and `lookback` ≤ `factor_model.lookback` + 1: the hedge window, the last
       `lookback` calendar sessions, lies inside the factor window (D9 on #212).
-    - `z_score`: a table with `kind` `"frozen"`, the only kind so far and without further
-      keys: the spread's mean and standard deviation over the hedge window at the refit,
-      kept per intent.
+    - `z_score`: a table as in `PairsTrading`, `"frozen"`, `"rolling"` or `"ewm"`, counted
+      in levels; its window is free of the factor window, and outside it the fitted
+      state's constants and loadings apply (D9 on #212). Under `"rolling"` the decision
+      session's |z| is at most (n - 1)/√n for n valid levels in the window, and less under
+      `"ewm"`; an `entry_z` above it never opens (D21 on #212).
     - `entry_z` > 0 and `exit_z` with 0 ≤ `exit_z` < `entry_z`, `Decimal` (a str in TOML).
     - `exits`: an array of exit specs as in the module `exits`; `[]` is an explicit value.
 
     The refit schedule is the strategy entry's. `min_history` is
-    max(`factor_model.min_observations` + 1, `hedge.min_observations`): a return needs the
-    close before it, a level only its own session's closes (D14 on #212); the required
+    max(`factor_model.min_observations` + 1, `hedge.min_observations`), under `"rolling"`
+    and `"ewm"` with `z_score.min_observations` in the maximum too: a return needs the
+    close before it, a level only its own session's closes (D14 on #212; D3 on #215); the
+    required
     instruments are the pair and the factors; the price basis is `split_adjusted`. A refit
     is valid with at least `factor_model.min_observations` returns in the factor window
     (D1 on #214), a full-rank leg regression (D2 on #195) and a valid level fit with at
     least `hedge.min_observations` levels in the hedge window (D8 on #161); otherwise the
-    previous fitted state stays. A decision session that is not valid gives no entry and no
-    z-score exit; the unwind and the exit specs still act (#194).
+    previous fitted state stays, whatever the `z_score` kind (D20 on #212). A decision
+    without a z-score (a decision session that is not valid, or under `"rolling"` and
+    `"ewm"` too few valid levels in the window or a constant spread there) gives no entry
+    and no z-score exit; the unwind and the exit specs still act (#194).
     """
 
     @classmethod
@@ -189,7 +196,7 @@ class ResidualPairsTrading:
             "pair": p.pair,
             "factor_model": p.factor_model.normalized(),
             "hedge": p.hedge.normalized(),
-            "z_score": p.z_score,
+            "z_score": p.z_score.normalized(),
             "entry_z": p.entry_z,
             "exit_z": p.exit_z,
             "exits": params["exits"],
@@ -205,7 +212,10 @@ class ResidualPairsTrading:
         self._half_life = p.factor_model.half_life
         self._hedge_lookback = p.hedge.lookback
         self._hedge_min_observations = p.hedge.min_observations
-        self._signal = PairSignal[_FittedState](self._pair, p.entry_z, p.exit_z, p.exits)
+        self._min_history = max(
+            self._min_observations + 1, self._hedge_min_observations, p.z_score.min_levels
+        )
+        self._signal = PairSignal[_FittedState](self._pair, p.z_score, p.entry_z, p.exit_z, p.exits)
 
     @property
     def price_basis(self) -> PriceBasis:
@@ -213,7 +223,7 @@ class ResidualPairsTrading:
 
     @property
     def min_history(self) -> int:
-        return max(self._min_observations + 1, self._hedge_min_observations)
+        return self._min_history
 
     @property
     def required_instruments(self) -> frozenset[Instrument]:
@@ -262,16 +272,34 @@ class ResidualPairsTrading:
         )
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
-        return self._signal.decide(ctx, lambda fitted: self._z_score(ctx, fitted))
+        return self._signal.decide(
+            ctx, lambda fitted, sessions: self._levels(ctx, fitted, sessions)
+        )
 
-    def _z_score(self, ctx: DecisionContext, fitted: _FittedState) -> float | None:
-        """The z-score of the decision session's residual levels under `fitted`, or None
-        if the session is invalid. The levels run from the fitted state's anchor."""
-        anchor = ctx.data_view.sessions.index(fitted.anchor_session)
-        index = total_return_index(ctx.data_view, self._instruments)[anchor:]
+    def _levels(
+        self, ctx: DecisionContext, fitted: _FittedState, sessions: int
+    ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+        """Both legs' residual levels under `fitted` over the last `sessions` calendar
+        sessions of the data view (rows), NaN where a session is invalid, and the validity
+        mask: a session is valid if both legs and every factor have a close > 0. The levels
+        are anchored at the fitted state's anchor (D14 on #212; D4 on #215)."""
+        view_sessions = ctx.data_view.sessions
+        anchor = view_sessions.index(fitted.anchor_session)
+        first = max(len(view_sessions) - sessions, 0)
+        start = min(anchor, first)
+        index = total_return_index(ctx.data_view, self._instruments)[start:]
         valid = (index > 0).all(axis=1)
-        if not valid[-1]:
-            return None
-        returns, _ = log_returns(index, valid)
-        levels = np.array(fitted.anchor_levels) + _residuals(returns, fitted.leg_fits).sum(axis=0)
-        return z_score(fitted.level_fit, levels)
+        returns, ends = log_returns(index, valid)
+        residuals = _residuals(returns, fitted.leg_fits)
+        anchor_levels = np.array(fitted.anchor_levels)
+        # Rows of `index`; the returns are ordered by the row they end at.
+        anchor_row = anchor - start
+        after_anchor = int(np.searchsorted(ends, anchor_row, side="right"))
+        levels = np.full((len(index), 2), np.nan)
+        for row in np.flatnonzero(valid[first - start :]) + (first - start):
+            through_row = int(np.searchsorted(ends, row, side="right"))
+            if row >= anchor_row:
+                levels[row] = anchor_levels + residuals[after_anchor:through_row].sum(axis=0)
+            else:
+                levels[row] = anchor_levels - residuals[through_row:after_anchor].sum(axis=0)
+        return levels[first - start :], valid[first - start :]

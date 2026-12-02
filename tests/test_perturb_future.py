@@ -8,6 +8,16 @@ complements the causality contract test (ADR 0007), which stays in force.
 Baseline and perturbed run open on different sessions, since a decision's z-score reads the
 perturbed closes, so the runs are compared by what each open carries, not by session.
 
+Every test runs under each `z_score` kind (R8 on #164; D7, D9 on #215). Under "frozen" an
+open carries the whole fitted state of the refit, mean and standard deviation included.
+Under "rolling" and "ewm" mean and standard deviation are those of the open's decision
+(D16 on #212), so an open carries the refit's session, β and leg weights; their run config
+has its own window and thresholds (lookback 4, min_observations 4, ewm half_life 4,
+`entry_z` 1, `exit_z` 0.2), so that each run opens in [03-06, 03-13). An independent scratch
+model (in the PR of #215) gives, under "rolling", baseline opens on 03-10 (z -1.242) and
+03-13, perturbed on 03-09 (z +1.423); under "ewm", baseline on 03-10 (z -1.104) and 03-16,
+perturbed on 03-09 (z +1.212).
+
 The pair is (BBB, AAA); open = close = exp of the log value; AAA, the second leg, pays a
 dividend after the cut point.
 """
@@ -17,7 +27,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import pytest
 
@@ -31,10 +41,12 @@ from tests.test_pairs_trading import (
     assert_fit,
     config,
     day,
+    ewm,
     open_record,
     open_weights,
     params,
     reference,
+    rolling,
     snapshot,
     tables_of,
 )
@@ -68,6 +80,13 @@ PATH: Final = (
     Day(day(18), "2.62", "3.25"),
 )
 DIVIDEND: Final = Dividend(AAA, day(10), 0.2)
+# The strategy parameters per `z_score` kind (D7 on #215).
+WINDOWED: Final = {"entry_z": "1", "exit_z": "0.2"}
+PARAMS_BY_KIND: Final[dict[str, dict[str, Any]]] = {
+    "frozen": params(exits=()),
+    "rolling": params(exits=(), z_score=rolling(lookback=4, min_observations=4), **WINDOWED),
+    "ewm": params(exits=(), z_score=ewm(lookback=4, min_observations=4, half_life=4), **WINDOWED),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,18 +97,21 @@ class Runs:
     snapshot_id: str
     baseline: ResultTables
     perturbed: PerturbedRun
+    kind: str = "frozen"
 
 
-@pytest.fixture(scope="module")
-def runs(tmp_path_factory: pytest.TempPathFactory) -> Runs:
+@pytest.fixture(scope="module", params=list(PARAMS_BY_KIND))
+def runs(tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest) -> Runs:
+    kind: str = request.param
     data_root = tmp_path_factory.mktemp("perturb_future") / "data"
     snapshot_id = snapshot(data_root, PATH, dividends=(DIVIDEND,))
-    run_config = config(snapshot_id, day(2), day(5), day(18), params(exits=()))
+    run_config = config(snapshot_id, day(2), day(5), day(18), PARAMS_BY_KIND[kind])
     return Runs(
         data_root / "snapshots",
         snapshot_id,
         tables_of(data_root, run_config),
         run_on_perturbed_future(run_config, CUT, added_dividends=(), data_root=data_root),
+        kind,
     )
 
 
@@ -124,6 +146,18 @@ def opens_between(tables: ResultTables, first: Session, end: Session | None) -> 
     ]
 
 
+def assert_weights(tables: ResultTables, intent_id: str, refit: Session, beta: float) -> None:
+    """The open weights the second leg -β (long) or +β (short) and references the refit's
+    session and β."""
+    weights = open_weights(tables, intent_id)
+    direction = weights[BBB]  # +1 long spread, -1 short
+    assert direction in (1.0, -1.0)
+    assert weights[AAA] == pytest.approx(-direction * beta, rel=REL)
+    parsed = reference(tables, intent_id)
+    assert parsed["refit_session"] == refit.isoformat()
+    assert parsed["hedge_ratio"] == pytest.approx(beta, rel=REL)
+
+
 def assert_carries(
     tables: ResultTables, intent_id: str, refit: Session, beta: float, mean: float, sd: float
 ) -> None:
@@ -135,6 +169,7 @@ def assert_carries(
     assert_fit(reference(tables, intent_id), refit, beta, mean, sd)
 
 
+@pytest.mark.parametrize("runs", ["frozen"], indirect=True)
 def test_every_open_up_to_the_next_refit_carries_the_state_of_the_refit_at_the_cut(
     runs: Runs,
 ) -> None:
@@ -147,6 +182,30 @@ def test_every_open_up_to_the_next_refit_carries_the_state_of_the_refit_at_the_c
             references.add(open_record(tables, intent_id).strategy_reference)
     # Exactly the same in both runs, not only within the tolerance above.
     assert len(references) == 1
+
+
+@pytest.mark.parametrize("runs", ["rolling", "ewm"], indirect=True)
+def test_every_open_up_to_the_next_refit_carries_the_refit_at_the_cut_and_its_own_statistics(
+    runs: Runs,
+) -> None:
+    # R8 on #164: refit session, β and leg weights of the refit at the cut; mean and
+    # standard deviation are the decision's (D16 on #212).
+    statistics: list[tuple[float, float]] = []
+    for tables in (runs.baseline, runs.perturbed.tables):
+        intents = opens_between(tables, CUT, NEXT_REFIT)
+        assert intents
+        for intent_id in intents:
+            assert_weights(tables, intent_id, CUT, 0.5)
+            parsed = reference(tables, intent_id)
+            statistics.append((parsed["mean"], parsed["standard_deviation"]))
+    # Control: the kind is live; some open records statistics other than the refit's.
+    assert any(
+        not (
+            math.isclose(mean, 1.0, rel_tol=REL)
+            and math.isclose(sd, math.sqrt(0.0002), rel_tol=REL)
+        )
+        for mean, sd in statistics
+    )
 
 
 def test_the_next_refit_changes_the_hedge_ratio(runs: Runs) -> None:
@@ -165,4 +224,8 @@ def test_the_next_refit_changes_the_hedge_ratio(runs: Runs) -> None:
     mean = 2.561 - beta * (3.1375 + math.log1p(0.2 / math.exp(3.1)))
     sd = math.sqrt((0.003492 - beta * 0.00455) / 3)
     for intent_id in later:
-        assert_carries(runs.baseline, intent_id, NEXT_REFIT, beta, mean, sd)
+        if runs.kind == "frozen":
+            assert_carries(runs.baseline, intent_id, NEXT_REFIT, beta, mean, sd)
+        else:
+            # D9 on #215: mean and standard deviation are the decision's.
+            assert_weights(runs.baseline, intent_id, NEXT_REFIT, beta)
