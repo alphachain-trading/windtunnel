@@ -4,10 +4,16 @@ The pair is (BBB, AAA): BBB is the first leg (weight 1), AAA the second, so a st
 that sorts the IDs trades the inverse pair. Every close is exp of a log value chosen by
 hand, written below as y = log close of BBB and x = log close of AAA; open = close, so a
 fill takes the session's own value. Refits run on the last session of each ISO week
-(Fridays); `entry_z` is 2 and `exit_z` 0.5. Each expected hedge ratio β, mean, standard
-deviation (sd, ddof 1) and z-score is derived in the comments; each wrong implementation
-named there changes the audit trail. The strategy works on the log total-return index,
-which equals the log close in a path without dividends.
+(Fridays); `z_score` is "frozen", `entry_z` 2 and `exit_z` 0.5 unless a scenario says
+otherwise. Each expected hedge ratio β, mean, standard deviation (sd, ddof 1) and z-score
+is derived in the comments; each wrong implementation named there changes the audit
+trail. The strategy works on the log total-return index, which equals the log close in a
+path without dividends.
+
+The rolling and exponentially weighted z-score statistics (#215) have their own scenario;
+their expected values come from an independent scratch model (numpy and pandas, without
+windtunnel; the scratch script is in the PR of #215), which also shows each wrong
+implementation named in the comments changing at least one expectation.
 
 A RuntimeWarning is an error in this module, so a log of a close <= 0 or a division by a
 zero variance fails the run; `test_a_runtime_warning_is_an_error_in_this_module` is the
@@ -130,6 +136,17 @@ def snapshot(
 
 def hedge(**changes: Any) -> dict[str, Any]:
     return {"kind": "ols", "lookback": 4, "min_observations": 3} | changes
+
+
+def rolling(**changes: Any) -> dict[str, Any]:
+    """A `z_score` group of kind "rolling"."""
+    return {"kind": "rolling", "lookback": 8, "min_observations": 6} | changes
+
+
+def ewm(**changes: Any) -> dict[str, Any]:
+    """A `z_score` group of kind "ewm"; a change to None drops the key."""
+    group = {"kind": "ewm", "lookback": 8, "min_observations": 6, "half_life": 4} | changes
+    return {k: v for k, v in group.items() if v is not None}
 
 
 def params(**changes: Any) -> dict[str, Any]:
@@ -1010,11 +1027,178 @@ def test_a_z_score_exit_and_a_time_stop_on_one_session_close_once_without_cooldo
     ]
 
 
+# --- Rolling and exponentially weighted z-score statistics (#215; D5-D7, D12-D16 on #212) -
+#
+# The z-score of a decision is recomputed over the last `z_score.lookback` calendar sessions
+# up to and including the decision session, on the valid sessions only (no forward fill),
+# with the β of the fitted state in use: the current one at an entry, the intent's at an
+# exit. The strategy reference records the mean and sd of the open's decision (D16).
+#
+# Test 1, "rolling" (lookback 8, min_observations 6), hedge lookback 4 and min_observations
+# 3, history 03-02, period 03-09 to 03-18; AAA is invalid on 03-04. min_history is
+# max(3, 6) = 6 and [03-02, 03-09] holds exactly 6 sessions; a sum 3 + 6 refuses the run
+# (D3 on #215).
+# Refit 03-09 over 03-04..03-09 (valid 03-05, 06, 09): β 0.4405, frozen mean 1.193 and sd
+#   0.000779. Refit 03-13 over 03-10..03-13 gives another β.
+# z under "rolling": 03-09 none (5 valid levels < 6); 03-10 +0.877; 03-11 +1.564; 03-12
+#   -2.247: open long, window 03-03..03-12 with 7 valid levels, mean 1.1852, sd 0.0216939;
+#   03-13 -1.522; 03-16 -0.303: close.
+# Wrong implementations (scratch model): the kind ignored (frozen statistics) opens on
+#   03-11; ddof 0 records sd 0.0200846; a window that ends on the previous session opens
+#   on 03-11; the last 8 valid levels instead of 8 calendar sessions (03-02 enters) mean
+#   1.1853844, sd 0.0200914; a forward-filled level on 03-04 mean 1.1856125; the exit on
+#   the entry's mean and sd: z -2.415 on 03-13 and -0.802 on 03-16, close on 03-17; the
+#   exit on the refit of 03-13's β: z -0.859 on 03-13 and -1.304 on 03-16, close on 03-17.
+
+PATH_ROLLING: Final = (
+    Day(day(2), "2.6183", "3.25"),
+    Day(day(3), "2.51", "3.0"),
+    Day(day(4), "2.5816", INVALID),
+    Day(day(5), "2.5581", "3.1"),
+    Day(day(6), "2.6462", "3.3"),
+    Day(day(9), "2.6035", "3.2"),
+    Day(day(10), "2.5596", "3.1"),
+    Day(day(11), "2.608", "3.2"),
+    Day(day(12), "2.4139", "2.9"),
+    Day(day(13), "2.4543", "3.0"),
+    Day(day(16), "2.5774", "3.2"),
+    Day(day(17), "2.5592", "3.1"),
+    Day(day(18), "2.5755", "3.15"),
+)
+
+
+def test_a_rolling_z_score_recomputes_mean_and_sd_at_every_decision(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, PATH_ROLLING)
+    tables = tables_of(
+        data_root, config(snapshot_id, day(2), day(9), day(18), params(z_score=rolling()))
+    )
+    assert records(tables) == [
+        ("pair-1", day(12), OPEN, PASSED),
+        ("pair-1", day(16), CLOSE, PASSED),
+    ]
+    assert open_weights(tables, "pair-1") == {BBB: 1.0, AAA: pytest.approx(-0.4405, rel=REL)}
+    assert_fit(reference(tables, "pair-1"), day(9), 0.4405, 1.1852, 0.021693893149916665)
+
+
+# Test 2, "ewm" (lookback 10, min_observations 6, half_life 8), history 03-02, period 03-09
+# to 03-17; AAA is invalid on 03-11. The refit of 03-13 over 03-10..03-13 (valid 03-10,
+# 12, 13) gives β 0.521. 03-16: z -2.141, open long; the window 03-03..03-16 holds 9 valid
+# levels with ages 9, 8, 7, 6, 5, 4, 2, 1, 0 calendar sessions: weighted mean 0.9270177,
+# reliability-weighted sd 0.0194894. 03-17: z +0.350, close.
+# Wrong implementations (scratch model): equal weights mean 0.9296333, sd 0.0166579; ages
+#   in rows (the gap closed) mean 0.9274203, sd 0.0190916; no bias correction sd
+#   0.0182964, smaller by sqrt(V1² / (V1² - V2)) = sqrt(1.1347) = 1.0652; the half-life
+#   applied inverted (weights 2^(age / half_life)) sd 0.0137941; the kind ignored opens
+#   on 03-12. On a window without a gap the weighted mean and sd equal pandas'
+#   ewm(halflife, adjust=True).mean() and .std(bias=False).
+
+PATH_EWM: Final = (
+    Day(day(2), "2.6268", "3.25"),
+    Day(day(3), "2.4997", "3.0"),
+    Day(day(4), "2.6033", "3.2"),
+    Day(day(5), "2.5488", "3.1"),
+    Day(day(6), "2.6557", "3.3"),
+    Day(day(9), "2.6022", "3.2"),
+    Day(day(10), "2.5501", "3.1"),
+    Day(day(11), "2.604", INVALID),
+    Day(day(12), "2.4975", "3.0"),
+    Day(day(13), "2.5491", "3.1"),
+    Day(day(16), "2.5525", "3.2"),
+    Day(day(17), "2.5491", "3.1"),
+)
+
+
+def test_an_ewm_z_score_records_the_reliability_weighted_sd(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, PATH_EWM)
+    z_score = ewm(lookback=10, half_life=8)
+    tables = tables_of(
+        data_root, config(snapshot_id, day(2), day(9), day(17), params(z_score=z_score))
+    )
+    assert records(tables) == [
+        ("pair-1", day(16), OPEN, PASSED),
+        ("pair-1", day(17), CLOSE, PASSED),
+    ]
+    assert_fit(
+        reference(tables, "pair-1"), day(13), 0.521, 0.9270176934349056, 0.019489399335020346
+    )
+
+
+# Test 3: path of test 1, period 03-11 to 03-18 (history 03-02 holds 8 sessions). The refit
+# of 03-11 is valid; the window of 03-12 holds 7 valid levels (03-04 invalid), z -2.242.
+# With min_observations 7 it opens (the positive control); with 8 no decision has a
+# z-score until 03-16, and none reaches entry_z. `>` instead of `>=` leaves the control
+# without an intent; the check ignored opens with 8.
+
+
+@pytest.mark.parametrize(
+    ("min_observations", "expected"),
+    [
+        (7, [("pair-1", day(12), OPEN, PASSED), ("pair-1", day(16), CLOSE, PASSED)]),
+        (8, []),
+    ],
+)
+def test_a_z_score_needs_min_observations_valid_levels_in_the_window(
+    data_root: Path, min_observations: int, expected: list[Any]
+) -> None:
+    snapshot_id = snapshot(data_root, PATH_ROLLING)
+    strategy_params = params(z_score=rolling(min_observations=min_observations))
+    tables = tables_of(data_root, config(snapshot_id, day(2), day(11), day(18), strategy_params))
+    assert records(tables) == expected
+
+
+# Test 4: path A up to 03-06, then both legs flat (2.572, 3.15) on 03-09..03-17; "rolling"
+# with lookback 7 and min_observations 3, period 03-06 to 03-17. The refit of 03-06 is path
+# A's (β 0.5, mean 1); the refit of 03-13 sees both legs constant and keeps it. On 03-17
+# the window holds 7 equal spread values: no z-score. Without the check on the inputs the
+# mean of the 7 equal floats differs from them in the last bit, every deviation is the same
+# d, and z = -sqrt(6/7) = -0.926; `entry_z` 0.9 lets that rounding noise open. Before 03-17
+# |z| <= 0.378. Positive control: BBB 2.562 on 03-17, z -2.268, opens.
+
+PATH_FLAT: Final = (
+    *PATH_A[:5],
+    *(Day(day(d), "2.572", "3.15") for d in (9, 10, 11, 12, 13, 16, 17)),
+)
+
+
+@pytest.mark.parametrize(
+    ("last", "expected"),
+    [("2.572", []), ("2.562", [("pair-1", day(17), OPEN, PASSED)])],
+)
+def test_a_constant_spread_over_the_window_gives_no_z_score(
+    data_root: Path, last: str, expected: list[Any]
+) -> None:
+    path = (*PATH_FLAT[:-1], Day(day(17), last, "3.15"))
+    snapshot_id = snapshot(data_root, path)
+    strategy_params = params(
+        z_score=rolling(lookback=7, min_observations=3), entry_z="0.9", exit_z="0.5"
+    )
+    tables = tables_of(data_root, config(snapshot_id, day(2), day(6), day(17), strategy_params))
+    assert records(tables) == expected
+
+
+# Test 7: min_history = max(hedge.min_observations, z_score.min_observations) = max(3, 6)
+# (D3 on #215). History from 03-03 holds 5 sessions and fails; test 1 runs on exactly 6.
+
+
+def test_min_history_covers_z_score_min_observations(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, PATH_ROLLING)
+    assert_fails_without_run_result(
+        config(snapshot_id, day(3), day(9), day(18), params(z_score=rolling())),
+        data_root,
+        RunError,
+        re.escape(
+            "[history_start, period_start] = [2026-03-03, 2026-03-09] holds 5 sessions, "
+            "the strategy needs min_history 6"
+        ),
+    )
+
+
 # --- Parameters (test 6) and required instruments (D1 on #161) --------------------------
 #
 # The groups `hedge` and `z_score` are shared with ResidualPairsTrading (module
 # `pair_signal`); their key rules and bounds are tested here only (D6 on #213).
 HEDGE_KEYS: Final = "hedge: parameters must be exactly ['kind', 'lookback', 'min_observations']"
+Z_SCORE_KINDS: Final = "z_score: kind must be one of ['frozen', 'rolling', 'ewm']"
 
 
 @pytest.mark.parametrize(
@@ -1053,16 +1237,34 @@ HEDGE_KEYS: Final = "hedge: parameters must be exactly ['kind', 'lookback', 'min
             "hedge: min_observations must satisfy 3 <= min_observations <= lookback (4), got 5",
         ),
         ({"z_score": 3}, "z_score must be a table, got 3"),
-        ({"z_score": {"kind": "ewma"}}, "z_score: kind must be one of ['frozen'], got 'ewma'"),
-        # Not accepted before it is implemented (#215).
-        (
-            {"z_score": {"kind": "rolling", "lookback": 20, "min_observations": 15}},
-            "z_score: kind must be one of ['frozen'], got 'rolling'",
-        ),
+        ({"z_score": {"kind": "ewma"}}, f"{Z_SCORE_KINDS}, got 'ewma'"),
         (
             {"z_score": {"kind": "frozen", "lookback": 20}},
             "z_score: parameters must be exactly ['kind'], got ['kind', 'lookback']",
         ),
+        # Test 9 of #215: the keys and bounds of "rolling" and "ewm" (table on #212).
+        (
+            {"z_score": rolling(half_life=2)},
+            "z_score: parameters must be exactly ['kind', 'lookback', 'min_observations'], "
+            "got ['half_life', 'kind', 'lookback', 'min_observations']",
+        ),
+        (
+            {"z_score": ewm(half_life=None)},
+            "z_score: parameters must be exactly ['half_life', 'kind', 'lookback', "
+            "'min_observations'], got ['kind', 'lookback', 'min_observations']",
+        ),
+        ({"z_score": rolling(lookback=2)}, "z_score: lookback must be >= 3, got 2"),
+        ({"z_score": rolling(lookback=8.5)}, "z_score: lookback must be an int, got 8.5"),
+        (
+            {"z_score": rolling(min_observations=2)},
+            "z_score: min_observations must satisfy 3 <= min_observations <= lookback (8), got 2",
+        ),
+        (
+            {"z_score": ewm(min_observations=9)},
+            "z_score: min_observations must satisfy 3 <= min_observations <= lookback (8), got 9",
+        ),
+        ({"z_score": ewm(half_life=0)}, "z_score: half_life must be >= 1, got 0"),
+        ({"z_score": ewm(half_life=1.5)}, "z_score: half_life must be an int, got 1.5"),
         ({"pair": ["AAA"]}, "pair must be an array of two instrument IDs, got ('AAA',)"),
         (
             {"pair": ["AAA", "BBB", "CCC"]},

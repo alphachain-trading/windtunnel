@@ -6,8 +6,9 @@ space, and the mean and sample standard deviation of the spread s = log index₁
 index₂ over the valid sessions of the last `hedge.lookback` calendar sessions (D1 on #18;
 D2, D8 on #161). The index includes the cash dividends and is computed from history start
 (D3 on #19; `total_return`).
-The level fit, the z-score, the decisions with the unwind policy and the exits come from
-the pair signal (module `pair_signal`; #194), on the log total-return indices.
+The level fit, the z-score of every `z_score` kind, the decisions with the unwind policy
+and the exits come from the pair signal (module `pair_signal`; #194, #215), on the log
+total-return indices.
 """
 
 from __future__ import annotations
@@ -26,11 +27,11 @@ from windtunnel.components.strategy.pair_signal import (
     HedgeParams,
     LevelFit,
     PairSignal,
+    ZScoreParams,
     fit_levels,
     hedge_param,
     pair_param,
     threshold_params,
-    z_score,
     z_score_param,
 )
 from windtunnel.components.strategy.total_return import total_return_index
@@ -48,12 +49,11 @@ _KEYS: Final = frozenset({"pair", "hedge", "z_score", "entry_z", "exit_z", "exit
 
 @dataclass(frozen=True, slots=True)
 class _Params:
-    """The parsed parameters; `z_score` is the normalized group, which only the normalized
-    form uses (D2 on #213)."""
+    """The parsed parameters."""
 
     pair: tuple[str, str]
     hedge: HedgeParams
-    z_score: Mapping[str, ParamValue]
+    z_score: ZScoreParams
     entry_z: Decimal
     exit_z: Decimal
     exits: tuple[TimeStop, ...]
@@ -63,9 +63,9 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
     check_param_keys(params, _KEYS)
     pair = pair_param(params["pair"])
     hedge = hedge_param(params["hedge"])
-    z_score_group = z_score_param(params["z_score"])
+    z_score = z_score_param(params["z_score"])
     entry_z, exit_z = threshold_params(params["entry_z"], params["exit_z"])
-    return _Params(pair, hedge, z_score_group, entry_z, exit_z, exit_specs(params["exits"]))
+    return _Params(pair, hedge, z_score, entry_z, exit_z, exit_specs(params["exits"]))
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,15 +76,16 @@ class _FittedState:
     refit_session: Session
     level_fit: LevelFit
 
-    def strategy_reference(self) -> str:
+    def strategy_reference(self, mean: float, standard_deviation: float) -> str:
         """The canonical form recorded with an `open` (D6 on #161): a JSON object with
-        sorted keys, no whitespace, floats in their shortest round-trip form."""
+        sorted keys, no whitespace, floats in their shortest round-trip form. `mean` and
+        `standard_deviation` are those of the `open`'s decision (D16 on #212)."""
         return json.dumps(
             {
                 "hedge_ratio": self.level_fit.hedge_ratio,
-                "mean": self.level_fit.mean,
+                "mean": mean,
                 "refit_session": self.refit_session.isoformat(),
-                "standard_deviation": self.level_fit.standard_deviation,
+                "standard_deviation": standard_deviation,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -121,19 +122,32 @@ class PairsTrading:
       only kind so far; `lookback`, an int ≥ 3, the hedge window: the last `lookback`
       calendar sessions; `min_observations`, an int with 3 ≤ `min_observations` ≤
       `lookback`, the valid sessions in it a refit needs.
-    - `z_score`: a table with `kind` `"frozen"`, the only kind so far and without further
-      keys: the spread's mean and standard deviation over the hedge window at the refit,
-      kept per intent.
+    - `z_score`: a table, the statistics of the z-score (module `pair_signal`):
+      - `kind` `"frozen"`, without further keys: the spread's mean and standard deviation
+        over the hedge window at the refit, kept per intent;
+      - `kind` `"rolling"`, with `lookback`, an int ≥ 3, the window: the last `lookback`
+        calendar sessions up to and including the decision session, and
+        `min_observations`, an int with 3 ≤ `min_observations` ≤ `lookback`, the valid
+        sessions in it a z-score needs: mean and sample standard deviation recomputed at
+        every decision;
+      - `kind` `"ewm"`, as `"rolling"` with `half_life`, an int ≥ 1 in calendar sessions:
+        exponentially weighted mean and standard deviation.
+      Under `"rolling"` the decision session's |z| is at most (n - 1)/√n for n valid
+      sessions in the window, and less under `"ewm"`; an `entry_z` above it never opens
+      (D21 on #212).
     - `entry_z` > 0 and `exit_z` with 0 ≤ `exit_z` < `entry_z`, `Decimal` (a str in TOML).
     - `exits`: an array of exit specs as in the module `exits`; `[]` is an explicit value.
 
-    The refit schedule is the strategy entry's. `min_history` is `hedge.min_observations`, the
-    required instruments are the pair, the price basis `split_adjusted`. Whether an intent
-    is active comes from the intent book (D4 on #161); intent IDs are `pair-1`, `pair-2`,
-    … in the order of the opens. An active intent that is being unwound gets a `close` at
-    every decision until it is closed, regardless of the closes and the z-score (D1 on
-    #162); a decision session without a valid close of both legs otherwise gives no entry
-    and no z-score exit, but an exit spec may fire.
+    The refit schedule is the strategy entry's. `min_history` is `hedge.min_observations`,
+    or max(`hedge.min_observations`, `z_score.min_observations`) under `"rolling"` and
+    `"ewm"`; the required instruments are the pair, the price basis `split_adjusted`.
+    Whether an intent is active comes from the intent book (D4 on #161); intent IDs are
+    `pair-1`, `pair-2`, … in the order of the opens. An active intent that is being
+    unwound gets a `close` at every decision until it is closed, regardless of the closes
+    and the z-score (D1 on #162); a decision without a z-score (a decision session
+    without a valid close of both legs, or under `"rolling"` and `"ewm"` too few valid
+    sessions in the window or a constant spread there) otherwise gives no entry and no
+    z-score exit, but an exit spec may fire.
     """
 
     @classmethod
@@ -142,7 +156,7 @@ class PairsTrading:
         return {
             "pair": p.pair,
             "hedge": p.hedge.normalized(),
-            "z_score": p.z_score,
+            "z_score": p.z_score.normalized(),
             "entry_z": p.entry_z,
             "exit_z": p.exit_z,
             "exits": params["exits"],
@@ -152,7 +166,8 @@ class PairsTrading:
         p = _parse(params)
         self._pair = (Instrument(p.pair[0]), Instrument(p.pair[1]))
         self._lookback, self._min_observations = p.hedge.lookback, p.hedge.min_observations
-        self._signal = PairSignal[_FittedState](self._pair, p.entry_z, p.exit_z, p.exits)
+        self._min_history = max(p.hedge.min_observations, p.z_score.min_levels)
+        self._signal = PairSignal[_FittedState](self._pair, p.z_score, p.entry_z, p.exit_z, p.exits)
 
     @property
     def price_basis(self) -> PriceBasis:
@@ -160,7 +175,7 @@ class PairsTrading:
 
     @property
     def min_history(self) -> int:
-        return self._min_observations
+        return self._min_history
 
     @property
     def required_instruments(self) -> frozenset[Instrument]:
@@ -173,10 +188,7 @@ class PairsTrading:
         self._signal.refit(None if level_fit is None else _FittedState(ctx.session, level_fit))
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
-        return self._signal.decide(ctx, lambda fitted: self._z_score(ctx, fitted))
-
-    def _z_score(self, ctx: DecisionContext, fitted: _FittedState) -> float | None:
-        """The z-score of the decision session's log total-return indices under `fitted`,
-        or None if the session is invalid (D2 on #161)."""
-        logs, valid = _log_index(ctx.data_view, self._pair, 1)
-        return z_score(fitted.level_fit, logs[-1]) if valid[-1] else None
+        # The log total-return indices do not depend on the fitted state.
+        return self._signal.decide(
+            ctx, lambda _fitted, sessions: _log_index(ctx.data_view, self._pair, sessions)
+        )

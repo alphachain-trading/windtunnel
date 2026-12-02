@@ -5,17 +5,34 @@ its own levels, one series per leg.
 The level fit estimates the hedge ratio β by OLS with intercept of the first leg's level
 on the second's, and the mean and sample standard deviation of the spread
 s = level₁ - β · level₂ over the valid sessions of a window (D1 on #18; D2, D8 on #161).
-The z-score of a session is (s - mean) / standard deviation under a fitted state.
 The parameter groups `hedge` and `z_score` of both pair strategies are parsed here
 (module `param_groups`; #213).
 
-`PairSignal` decides from the z-score its user supplies for the decision session under a
-given fitted state: the frozen one of the active intent at an exit, the current one at an
-entry. The fitted state's type is the user's (`FittedState`).
+The z-score of a decision session is (s - mean) / standard deviation under a fitted state,
+computed here for every kind of `z_score` (D5 on #212; #215). Its user supplies, under a
+given fitted state, both legs' levels over the last n calendar sessions up to and
+including the decision session and their validity; the spread takes the fitted state's β.
+- `"frozen"`: n is 1, mean and standard deviation are the level fit's.
+- `"rolling"`: n is `lookback`; mean and sample standard deviation (ddof 1) of the spread
+  at the valid sessions of the window, recomputed at every decision.
+- `"ewm"`: as `"rolling"`, with weights 0.5^(age / `half_life`), age in calendar sessions
+  to the decision session; the weighted mean and the weighted variance with the
+  reliability-weight correction V1² / (V1² - V2) (D12, D13 on #212).
+A decision has no z-score if its session is invalid, or, under `"rolling"` and `"ewm"`,
+if the window holds fewer than `min_observations` valid levels or all spread values in it
+are equal, detected on the inputs (D15 on #212). Under `"rolling"` the decision session's
+|z| is at most (n - 1)/√n for n valid levels, and less under `"ewm"` (D21 on #212).
+
+`PairSignal` decides from that z-score under a given fitted state: the frozen one of the
+active intent at an exit, the current one at an entry. The fitted state's type is the
+user's (`FittedState`); its strategy reference records the mean and standard deviation of
+the `open`'s decision (D16 on #212).
 A decision trades on the spread's z-score (D11 on #18): long spread (+1, -β) at
 z ≤ -entry_z, short spread (-1, +β) at z ≥ entry_z, at most one active intent;
 an active intent keeps the fitted state of its entry and closes at z ≥ -exit_z (long) or
-z ≤ exit_z (short) (D8 on #18).
+z ≤ exit_z (short) (D8 on #18); under `"rolling"` and `"ewm"` its z-score's mean and
+standard deviation are recomputed at every decision on the levels of that fitted state
+(D7 on #212).
 
 Unwind policy (#162; D9 on #18; D1, D2 on #162): an active intent is being unwound if a
 leg of its `open` did not fill or a `close` of it left a leg nonzero; the strategy then
@@ -58,7 +75,13 @@ from windtunnel.strategy_interface import (
 _OLS: Final = "ols"
 _HEDGE_KEYS: Final = frozenset({"kind", "lookback", "min_observations"})
 _FROZEN: Final = "frozen"
-_FROZEN_KEYS: Final = frozenset({"kind"})
+_ROLLING: Final = "rolling"
+_EWM: Final = "ewm"
+_Z_SCORE_KEYS: Final = {
+    _FROZEN: frozenset({"kind"}),
+    _ROLLING: frozenset({"kind", "lookback", "min_observations"}),
+    _EWM: frozenset({"kind", "lookback", "min_observations", "half_life"}),
+}
 # The smallest window with a nonzero residual after a fit with intercept and slope.
 _MIN_WINDOW: Final = 3
 
@@ -113,7 +136,9 @@ def hedge_param(value: ParamValue) -> HedgeParams:
     return group_param(value, "hedge", {_OLS: _HEDGE_KEYS}, _hedge)
 
 
-def _hedge(group: Mapping[str, ParamValue]) -> HedgeParams:
+def _window(group: Mapping[str, ParamValue]) -> tuple[int, int]:
+    """The keys `lookback`, an int >= 3, and `min_observations`, an int with
+    3 <= `min_observations` <= `lookback`, of a window of levels (`hedge`, `z_score`)."""
     lookback = int_param(group["lookback"], "lookback")
     if lookback < _MIN_WINDOW:
         raise ValueError(f"lookback must be >= {_MIN_WINDOW}, got {lookback!r}")
@@ -123,15 +148,112 @@ def _hedge(group: Mapping[str, ParamValue]) -> HedgeParams:
             f"min_observations must satisfy {_MIN_WINDOW} <= min_observations <= "
             f"lookback ({lookback}), got {min_observations!r}"
         )
-    return HedgeParams(lookback, min_observations)
+    return lookback, min_observations
 
 
-def z_score_param(value: ParamValue) -> Mapping[str, ParamValue]:
-    """The parameter group `z_score` (module `param_groups`) in its normalized form:
-    `kind` `"frozen"`, the only kind so far, with no keys of its own; the mean and standard
-    deviation of the level fit are kept per intent. Refuses anything else with a
-    `ValueError`."""
-    return group_param(value, "z_score", {_FROZEN: _FROZEN_KEYS}, lambda _: {"kind": _FROZEN})
+def _hedge(group: Mapping[str, ParamValue]) -> HedgeParams:
+    return HedgeParams(*_window(group))
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenZScore:
+    """The `z_score` kind `"frozen"`: the level fit's mean and standard deviation, kept per
+    intent with its fitted state (D5 on #212)."""
+
+    @property
+    def sessions(self) -> int:
+        """The calendar sessions of levels a decision needs: its own."""
+        return 1
+
+    @property
+    def min_levels(self) -> int:
+        """The valid levels a z-score needs: the decision session's."""
+        return 1
+
+    def normalized(self) -> Mapping[str, ParamValue]:
+        """The group in its normalized form."""
+        return {"kind": _FROZEN}
+
+
+@dataclass(frozen=True, slots=True)
+class RollingZScore:
+    """The `z_score` kind `"rolling"`: mean and sample standard deviation of the spread at
+    the valid sessions of the last `lookback` calendar sessions up to and including the
+    decision session, with at least `min_observations` of them (D5, D13 on #212)."""
+
+    lookback: int
+    min_observations: int
+
+    @property
+    def sessions(self) -> int:
+        """The calendar sessions of levels a decision needs: the window."""
+        return self.lookback
+
+    @property
+    def min_levels(self) -> int:
+        """The valid levels a z-score needs."""
+        return self.min_observations
+
+    def normalized(self) -> Mapping[str, ParamValue]:
+        """The group in its normalized form, `kind` included."""
+        return {
+            "kind": _ROLLING,
+            "lookback": self.lookback,
+            "min_observations": self.min_observations,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class EwmZScore:
+    """The `z_score` kind `"ewm"`: as `"rolling"`, with weights 0.5^(age / `half_life`),
+    age in calendar sessions to the decision session (D5, D12, D13 on #212)."""
+
+    lookback: int
+    min_observations: int
+    half_life: int
+
+    @property
+    def sessions(self) -> int:
+        """The calendar sessions of levels a decision needs: the window."""
+        return self.lookback
+
+    @property
+    def min_levels(self) -> int:
+        """The valid levels a z-score needs."""
+        return self.min_observations
+
+    def normalized(self) -> Mapping[str, ParamValue]:
+        """The group in its normalized form, `kind` included."""
+        return {
+            "kind": _EWM,
+            "lookback": self.lookback,
+            "min_observations": self.min_observations,
+            "half_life": self.half_life,
+        }
+
+
+type ZScoreParams = FrozenZScore | RollingZScore | EwmZScore
+
+
+def z_score_param(value: ParamValue) -> ZScoreParams:
+    """The parameter group `z_score` (module `param_groups`): `kind` `"frozen"` without
+    further keys; `"rolling"` with `lookback` an int >= 3 and `min_observations` an int with
+    3 <= `min_observations` <= `lookback` (D19 on #212); `"ewm"` with those and `half_life`
+    an int >= 1, in calendar sessions. Refuses anything else with a `ValueError`."""
+    return group_param(value, "z_score", _Z_SCORE_KEYS, _z_score)
+
+
+def _z_score(group: Mapping[str, ParamValue]) -> ZScoreParams:
+    kind = group["kind"]
+    if kind == _FROZEN:
+        return FrozenZScore()
+    lookback, min_observations = _window(group)
+    if kind == _ROLLING:
+        return RollingZScore(lookback, min_observations)
+    half_life = int_param(group["half_life"], "half_life")
+    if half_life < 1:
+        raise ValueError(f"half_life must be >= 1, got {half_life!r}")
+    return EwmZScore(lookback, min_observations, half_life)
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,15 +294,65 @@ def fit_levels(
     return LevelFit(hedge_ratio, float(spread.mean()), standard_deviation)
 
 
-def z_score(fit: LevelFit, levels: NDArray[np.float64]) -> float:
-    """The z-score of the spread of one session's levels (first, second) under `fit`."""
-    spread = levels[0] - fit.hedge_ratio * levels[1]
-    return float((spread - fit.mean) / fit.standard_deviation)
+@dataclass(frozen=True, slots=True)
+class _ZScore:
+    """A decision's z-score and the mean and standard deviation it used."""
+
+    value: float
+    mean: float
+    standard_deviation: float
+
+
+def _moments(
+    params: ZScoreParams, fit: LevelFit, spread: NDArray[np.float64], ages: NDArray[np.float64]
+) -> tuple[float, float] | None:
+    """Mean and standard deviation of the spread values at the valid sessions of the
+    window, or None if they give no z-score (D15 on #212)."""
+    if isinstance(params, FrozenZScore):
+        return fit.mean, fit.standard_deviation
+    if len(spread) < params.min_observations:
+        return None
+    # Detected on the inputs: the mean of equal floats need not equal them (D8 on #161).
+    # Otherwise the standard deviation is positive (D5 on #215).
+    if np.ptp(spread) == 0:
+        return None
+    if isinstance(params, RollingZScore):
+        return float(spread.mean()), float(spread.std(ddof=1))
+    weights = 0.5 ** (ages / params.half_life)
+    v1, v2 = weights.sum(), (weights * weights).sum()
+    mean = float(weights @ spread / v1)
+    deviations = spread - mean
+    # The reliability-weight correction V1² / (V1² - V2) of the variance weights @ d² / V1.
+    variance = float(weights @ (deviations * deviations) * v1 / (v1 * v1 - v2))
+    return mean, float(np.sqrt(variance))
+
+
+def _z_score_of(
+    params: ZScoreParams,
+    fit: LevelFit,
+    levels: NDArray[np.float64],
+    valid: NDArray[np.bool_],
+) -> _ZScore | None:
+    """The z-score of the window's last session under `fit`, or None (D15 on #212).
+
+    `levels` holds one row per calendar session of the window, the last the decision
+    session, and one column per leg (first, second); `valid` the sessions with levels."""
+    if not valid[-1]:
+        return None
+    rows = levels[valid]
+    spread = rows[:, 0] - fit.hedge_ratio * rows[:, 1]
+    ages = (len(valid) - 1 - np.flatnonzero(valid)).astype(np.float64)
+    moments = _moments(params, fit, spread, ages)
+    if moments is None:
+        return None
+    mean, standard_deviation = moments
+    return _ZScore(float((spread[-1] - mean) / standard_deviation), mean, standard_deviation)
 
 
 class FittedState(Protocol):
     """What the pair signal needs from its user's fitted state: the refit session, the
-    level fit and the strategy reference recorded with an `open`."""
+    level fit and the strategy reference recorded with an `open`, given the mean and
+    standard deviation of the `open`'s decision (D16 on #212)."""
 
     @property
     def refit_session(self) -> Session: ...
@@ -188,7 +360,12 @@ class FittedState(Protocol):
     @property
     def level_fit(self) -> LevelFit: ...
 
-    def strategy_reference(self) -> str: ...
+    def strategy_reference(self, mean: float, standard_deviation: float) -> str: ...
+
+
+# Both legs' levels over the last n calendar sessions up to and including the decision
+# session under a fitted state, one row per session, and the validity mask.
+type LevelsOf[F] = Callable[[F, int], tuple[NDArray[np.float64], NDArray[np.bool_]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,11 +416,13 @@ class PairSignal[F: FittedState]:
     def __init__(
         self,
         pair: tuple[Instrument, Instrument],
+        z_score: ZScoreParams,
         entry_z: Decimal,
         exit_z: Decimal,
         exits: Sequence[TimeStop],
     ) -> None:
         self._pair = pair
+        self._z_score = z_score
         self._entry_z = entry_z
         self._exit_z = exit_z
         self._exits = tuple(exits)
@@ -258,31 +437,32 @@ class PairSignal[F: FittedState]:
         if fitted is not None:
             self._fitted = fitted
 
-    def decide(
-        self, ctx: DecisionContext, z_score_of: Callable[[F], float | None]
-    ) -> Sequence[Intent]:
-        """The intents of a decision. `z_score_of` gives the decision session's z-score
-        under a fitted state, or None if the session is invalid; it is called at most
-        once, and only when a rule needs the z-score."""
+    def decide(self, ctx: DecisionContext, levels_of: LevelsOf[F]) -> Sequence[Intent]:
+        """The intents of a decision. `levels_of` gives both legs' levels over the last n
+        calendar sessions up to and including the decision session under a fitted state,
+        and their validity; it is called at most once, and only when a rule needs the
+        z-score."""
         active = [e for e in ctx.intent_book.values() if e.status is IntentStatus.ACTIVE]
         if active:
             # At most one: no open while an intent is active (D4 on #161).
             (entry,) = active
             if _unwinding(entry):
                 return (CloseIntent(entry.intent_id),)
-            return self._exit(ctx, entry, z_score_of)
-        return self._entry(ctx, z_score_of)
+            return self._exit(ctx, entry, levels_of)
+        return self._entry(ctx, levels_of)
+
+    def _z(self, fitted: F, levels_of: LevelsOf[F]) -> _ZScore | None:
+        """The decision session's z-score under `fitted`, or None."""
+        levels, valid = levels_of(fitted, self._z_score.sessions)
+        return _z_score_of(self._z_score, fitted.level_fit, levels, valid)
 
     def _exit(
-        self,
-        ctx: DecisionContext,
-        entry: IntentBookEntry,
-        z_score_of: Callable[[F], float | None],
+        self, ctx: DecisionContext, entry: IntentBookEntry, levels_of: LevelsOf[F]
     ) -> Sequence[Intent]:
         """The z-score exit, then the exit specs (D9 on #189)."""
         opened = self._opened[entry.intent_id]
-        z = z_score_of(opened.fitted)
-        if z is not None and _z_score_exit(z, opened.long, self._exit_z):
+        z = self._z(opened.fitted, levels_of)
+        if z is not None and _z_score_exit(z.value, opened.long, self._exit_z):
             return (CloseIntent(entry.intent_id),)
         fired = first_exit(self._exits, entry.open_session, ctx.data_view.sessions)
         if fired is None:
@@ -291,19 +471,17 @@ class PairSignal[F: FittedState]:
             self._cooldown_session = ctx.session
         return (CloseIntent(entry.intent_id),)
 
-    def _entry(
-        self, ctx: DecisionContext, z_score_of: Callable[[F], float | None]
-    ) -> Sequence[Intent]:
+    def _entry(self, ctx: DecisionContext, levels_of: LevelsOf[F]) -> Sequence[Intent]:
         fitted = self._fitted
         if fitted is None:
             return ()
         stopped_on = self._cooldown_session
         if stopped_on is not None and fitted.refit_session <= stopped_on:
             return ()
-        z = z_score_of(fitted)
+        z = self._z(fitted, levels_of)
         if z is None:
             return ()
-        long = _entry_side(z, self._entry_z)
+        long = _entry_side(z.value, self._entry_z)
         if long is None:
             return ()
         intent_id = f"pair-{len(self._opened) + 1}"
@@ -311,4 +489,5 @@ class PairSignal[F: FittedState]:
         sign = 1.0 if long else -1.0
         first, second = self._pair
         legs = (Leg(first, sign), Leg(second, -sign * fitted.level_fit.hedge_ratio))
-        return (OpenIntent(intent_id, legs, 1.0, fitted.strategy_reference()),)
+        reference = fitted.strategy_reference(z.mean, z.standard_deviation)
+        return (OpenIntent(intent_id, legs, 1.0, reference),)

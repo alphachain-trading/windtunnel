@@ -29,6 +29,12 @@ values and the margins of each wrong implementation come from the same kind of i
 scratch model, which takes the hedge window as the last `hedge.lookback` calendar sessions.
 Test 4 of #214, the bound D9, is a case of the refusals (test 7).
 
+The rolling z-score statistics (#215) have their own hand cases on case a with sessions
+before 03-05 (pre-history, D10 on #215), so that the z-score window reaches before the
+factor window. Their expected values and the margins of each wrong implementation come
+from an independent scratch model (numpy, without windtunnel; the scratch script is in the
+PR of #215) that builds the levels of D14 on #212 forward and backward from the anchor.
+
 A RuntimeWarning is an error in this module (as in `test_pairs_trading`).
 """
 
@@ -159,6 +165,16 @@ STEPS_1: Final = {
 
 
 @dataclass(frozen=True, slots=True)
+class PreHistory:
+    """Sessions before 03-05 (D10 on #215): the first one, and per later session up to and
+    including 03-05 the return ending there, as a Step under the case's model. The closes of
+    03-05 on are those of the design without pre-history, up to float rounding."""
+
+    first: Session
+    steps: Mapping[Session, Step]
+
+
+@dataclass(frozen=True, slots=True)
 class Design:
     model: Mapping[Instrument, LegModel]
     steps: Mapping[Session, Step]
@@ -170,14 +186,16 @@ class Design:
     null_open: tuple[Instrument, Session] | None = None
     # Cash dividends after the designed window, by instrument and ex-session (#197).
     later_dividends: Mapping[tuple[Instrument, Session], float] = field(default_factory=dict)
+    # Sessions before 03-05; `missing` applies to them too (D10 on #215).
+    before: PreHistory | None = None
 
 
 def designed_returns(design: Design) -> dict[Instrument, dict[Session, float | None]]:
     """Each instrument's log return from its previous own bar to each session, None where
-    it has no bar; 03-05 holds the log close."""
-    out: dict[Instrument, dict[Session, float | None]] = {
-        i: {day(5): FIRST_LOG_CLOSE[i]} for i in INSTRUMENTS
-    }
+    it has no bar; the first session (03-05, or the pre-history's first) holds the log
+    close."""
+    out: dict[Instrument, dict[Session, float | None]] = {i: {} for i in INSTRUMENTS}
+    carried: dict[Instrument, float] = {}
 
     def joint(
         factor_returns: Mapping[Instrument, float], residual: Mapping[Instrument, float]
@@ -189,6 +207,25 @@ def designed_returns(design: Design) -> dict[Instrument, dict[Session, float | N
             returns[leg] = m.constant + explained + residual[leg]
         return returns
 
+    def add(session: Session, step: Step) -> None:
+        returns = joint({MKT: step.mkt, SEC: step.sec}, {BBB: step.bbb, AAA: step.aaa})
+        for i in INSTRUMENTS:
+            if i in design.missing.get(session, frozenset()):
+                out[i][session] = None
+                carried[i] = carried.get(i, 0.0) + returns[i]
+            else:
+                out[i][session] = returns[i] + carried.pop(i, 0.0)
+
+    if design.before is None:
+        for i in INSTRUMENTS:
+            out[i][day(5)] = FIRST_LOG_CLOSE[i]
+    else:
+        for session, step in sorted(design.before.steps.items()):
+            add(session, step)
+        for i in INSTRUMENTS:
+            # The first close is chosen so that 03-05's log close is FIRST_LOG_CLOSE.
+            chained = sum(r for r in out[i].values() if r is not None)
+            out[i][design.before.first] = FIRST_LOG_CLOSE[i] - chained
     for k, end in enumerate(WINDOW_ENDS):
         factors = {f: values[k] for f, values in FACTOR_WINDOW.items()}
         returns = joint(factors, {leg: design.model[leg].residuals[k] for leg in LEGS})
@@ -199,15 +236,8 @@ def designed_returns(design: Design) -> dict[Instrument, dict[Session, float | N
                 out[i][GAP], out[i][end] = None, returns[i]
             else:
                 out[i][GAP], out[i][end] = GAP_SPLIT[i], returns[i] - GAP_SPLIT[i]
-    carried: dict[Instrument, float] = {}
     for session, step in sorted(design.steps.items()):
-        returns = joint({MKT: step.mkt, SEC: step.sec}, {BBB: step.bbb, AAA: step.aaa})
-        for i in INSTRUMENTS:
-            if i in design.missing.get(session, frozenset()):
-                out[i][session] = None
-                carried[i] = carried.get(i, 0.0) + returns[i]
-            else:
-                out[i][session] = returns[i] + carried.pop(i, 0.0)
+        add(session, step)
     return out
 
 
@@ -697,6 +727,136 @@ def test_a_refit_needs_factor_model_min_observations_returns_in_the_factor_windo
     assert records(tables_of(data_root, run_config)) == expected
 
 
+# --- #215: rolling z-score statistics on levels before the factor window ----------------
+#
+# Case a with pre-history from 02-26 (D10 on #215); MKT has no bar on 03-03, so one return
+# runs from 03-02 to 03-04. `z_score` "rolling" with lookback 10 > factor_model.lookback +
+# 1 = 7 and min_observations 6. The refit of 03-13 is test 1's (case a). Its levels are
+# anchored at 03-13 and run backward before the factor window with the frozen constants
+# and loadings (D9, D14 on #212; D4 on #215).
+
+PRE_HISTORY: Final = PreHistory(
+    Session(date(2026, 2, 26)),
+    {
+        Session(date(2026, 2, 27)): Step(0.0005, -0.0067, 0.0),
+        day(2): Step(-0.0048, -0.001, -0.029),
+        day(3): Step(-0.0003, 0.002, -0.004),
+        day(4): Step(-0.0003, 0.0025, -0.006),
+        day(5): Step(0.0007, -0.0029, -0.009),
+    },
+)
+NO_MKT_BAR_BEFORE: Final = {day(3): frozenset({MKT})}
+ROLLING_10: Final = {"kind": "rolling", "lookback": 10, "min_observations": 6}
+
+# Test 5: the open of 03-16 has the window 03-03..03-16 with 8 valid levels (03-03 and 03-10
+# invalid); 03-04 lies before the factor window 03-05..03-13. z: 03-13 +0.516; 03-16 -2.320: open
+# long, mean 0.0010316479, sd 0.0027354083; 03-17..03-20 -1.652, -1.341, -1.314, -1.078;
+# 03-23 +0.116: close, after the refit of 03-20.
+# Wrong implementations (scratch model): the window truncated at the anchor or the loadings
+# re-estimated in `decide`: no intent; truncated at the factor window's start: sd
+# 0.0029543 (+8 %); the intent's levels under the refit of 03-20's anchor, constants and
+# loadings: close on 03-20 (z +0.027); a validity mask over the legs only: NaN levels, no
+# intent; the chain filled over MKT's gap (forward fill): z -1.478 on 03-16, no intent; the
+# kind ignored: no close. Re-anchoring with the intent's loadings only shifts the levels'
+# origin, which leaves every z-score unchanged (D14 on #212).
+
+STEPS_5: Final = {
+    day(16): Step(-0.0078, 0.0003, -0.004),
+    day(17): Step(0.0001, 0.0003, 0.002),
+    day(18): Step(-0.0005, 0.0002, -0.001),
+    day(19): Step(-0.0007, -0.0011, 0.0),
+    day(20): Step(-0.0002, 0.0, 0.0),
+    day(23): Step(0.0043, 0.0006, 0.006),
+    day(24): Step(-0.0003, -0.0005, 0.002),
+    day(25): Step(0.0001, -0.0002, 0.0),
+}
+
+
+def test_a_rolling_z_score_reaches_before_the_factor_window_with_the_frozen_model(
+    data_root: Path,
+) -> None:
+    design = Design(CASE_A, STEPS_5, missing=NO_MKT_BAR_BEFORE, before=PRE_HISTORY)
+    snapshot_id = snapshot(data_root, design)
+    run_config = config(
+        snapshot_id, day(25), params(z_score=ROLLING_10), history_start=PRE_HISTORY.first
+    )
+    tables = tables_of(data_root, run_config)
+    assert records(tables) == [
+        ("pair-1", day(16), OPEN, PASSED),
+        ("pair-1", day(23), CLOSE, PASSED),
+    ]
+    parsed = reference(tables, "pair-1")
+    assert_model(parsed, CASE_A)
+    assert_fit(parsed, day(13), CASES["a"][2][0], 0.0010316479475765432, 0.0027354083107203756)
+
+
+# Test 6: the pattern of test 4 under "rolling" with test 5's pre-history and a time stop of
+# 2 sessions. MKT has no bar on 03-16, 03-18 and 03-19: no entry on 03-16, open on 03-17
+# (z -2.356), no z-score exit on 03-18, time stop on 03-19. Positive controls: with MKT's
+# bar on 03-16 the open is on 03-16 (z -2.364); with MKT's bar on 03-18, z there is +0.075
+# and the z-score exit fires. MKT forward-filled: open on 03-16 (z -2.156). The records
+# equal test 4's, derived again under STEPS_6 (scratch model).
+
+ROLLING_GAPS: Final = {
+    "no MKT bar on 16, 18, 19": (
+        (day(16), day(18), day(19)),
+        [("pair-1", day(17), OPEN, PASSED), ("pair-1", day(19), CLOSE, PASSED)],
+    ),
+    "control: MKT bar on 16": (
+        (day(18), day(19)),
+        [("pair-1", day(16), OPEN, PASSED), ("pair-1", day(18), CLOSE, PASSED)],
+    ),
+    "control: MKT bar on 18": (
+        (day(16), day(19)),
+        [("pair-1", day(17), OPEN, PASSED), ("pair-1", day(18), CLOSE, PASSED)],
+    ),
+}
+STEPS_6: Final = {
+    day(16): Step(-0.0089, -0.0002, -0.003),
+    day(17): Step(0.0007, -0.0002, 0.006),
+    day(18): Step(0.0076, -0.0001, -0.004),
+    day(19): Step(-0.0001, 0.0007, 0.0),
+}
+
+
+@pytest.mark.parametrize("variant", list(ROLLING_GAPS))
+def test_a_rolling_z_score_needs_a_valid_decision_session(data_root: Path, variant: str) -> None:
+    sessions, expected = ROLLING_GAPS[variant]
+    missing = NO_MKT_BAR_BEFORE | {s: frozenset({MKT}) for s in sessions}
+    design = Design(CASE_A, STEPS_6, missing=missing, before=PRE_HISTORY)
+    snapshot_id = snapshot(data_root, design)
+    strategy_params = params(z_score=ROLLING_10, exits=[time_stop(2, "none")])
+    run_config = config(snapshot_id, day(19), strategy_params, history_start=PRE_HISTORY.first)
+    assert records(tables_of(data_root, run_config)) == expected
+
+
+# Test 7: min_history = max(factor_model.min_observations + 1, hedge.min_observations,
+# z_score.min_observations) = max(5, 5, 7) = 7 (D3 on #215). History from 03-06 holds 6
+# sessions and fails; from 03-05 the run passes the check (no window holds 7 valid levels,
+# so no intent). Without the z_score term the history of 03-06 runs; a sum refuses 03-05.
+
+ROLLING_7: Final = {"kind": "rolling", "lookback": 7, "min_observations": 7}
+
+
+def test_min_history_covers_z_score_min_observations(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
+    assert_fails_without_run_result(
+        config(snapshot_id, day(19), params(z_score=ROLLING_7), history_start=day(6)),
+        data_root,
+        RunError,
+        re.escape(
+            "[history_start, period_start] = [2026-03-06, 2026-03-13] holds 6 sessions, "
+            "the strategy needs min_history 7"
+        ),
+    )
+
+
+def test_a_history_of_the_z_score_min_history_runs(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
+    run_config = config(snapshot_id, day(19), params(z_score=ROLLING_7), history_start=day(5))
+    assert records(tables_of(data_root, run_config)) == []
+
+
 # --- Test 7: refusals through the run config ---------------------------------------------
 
 FACTOR_MODEL_KEYS: Final = (
@@ -776,8 +936,8 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
         # own rules are tested in test_pairs_trading (D6 on #213).
         ({"hedge": hedge(kind="pca")}, "hedge: kind must be one of ['ols'], got 'pca'"),
         (
-            {"z_score": {"kind": "rolling", "lookback": 20, "min_observations": 15}},
-            "z_score: kind must be one of ['frozen'], got 'rolling'",
+            {"z_score": {"kind": "ewma"}},
+            "z_score: kind must be one of ['frozen', 'rolling', 'ewm'], got 'ewma'",
         ),
         # #214, test 4: the hedge window lies inside the factor window (D9 on #212);
         # lookback 7, the configuration of the tests on cases a and b, is the accepting
