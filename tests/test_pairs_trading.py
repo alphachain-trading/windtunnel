@@ -1030,6 +1030,11 @@ HEDGE_KEYS: Final = "hedge: parameters must be exactly ['kind', 'lookback', 'min
             {"hedge": {"lookback": 4, "min_observations": 3}},
             "hedge: kind must be one of ['ols'], got None",
         ),
+        # A table as `kind` is refused, not a TypeError from an unhashable key.
+        (
+            {"hedge": hedge(kind={"name": "ols"})},
+            "hedge: kind must be one of ['ols'], got mappingproxy({'name': 'ols'})",
+        ),
         (
             {"hedge": {"kind": "ols", "lookback": 4}},
             f"{HEDGE_KEYS}, got ['kind', 'lookback']",
