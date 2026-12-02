@@ -409,9 +409,10 @@ _Avoid_: beta (unqualified), hedge weight
 
 **Z-score**:
 How far a spread's current value lies from its mean, in standard deviations: (value −
-mean) / standard deviation, with mean and standard deviation from the fitted state, e.g.
-estimated over the lookback at a refit. A z-score crossing an entry or exit threshold is
-a signal.
+mean) / standard deviation. Mean and standard deviation are either part of the fitted
+state, estimated at a refit, or recomputed at each decision over a window of the
+spread's recent values, e.g. rolling or exponentially weighted. A z-score crossing an
+entry or exit threshold is a signal.
 _Avoid_: normalized spread, score
 
 **Total return**:
