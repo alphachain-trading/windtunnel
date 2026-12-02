@@ -41,6 +41,9 @@ Amended: 2026-12-01 ([#213](https://github.com/alphachain-trading/windtunnel/iss
 update reason 5 also covers a component's parameters restated in a new form with the same
 behaviour.
 
+Amended: 2026-12-02 ([#220](https://github.com/alphachain-trading/windtunnel/issues/220)):
+the trace equivalence test is a repeat run; golden runs hold no trace records.
+
 ## Context
 
 windtunnel has no oracle: nothing has to match statarb_sim, and no external engine is
@@ -211,6 +214,14 @@ perturbed value without effect on the probe's decisions would pass.
 (e.g. a future Risk manager or Portfolio construction model with data access), passes
 the same causality contract test through Run.
 
+### Trace equivalence
+
+A run's result does not depend on its trace selection. The guard is the repeat run
+([ADR 0006](0006-run-result-contract.md)): a test runs a run config without a trace
+selection, then repeats it under `verify` with every trace kind its components declare,
+and expects `reproduced`; and the reverse order. Components do not see the selection
+([ADR 0005](0005-strategy-interface.md), Trace), so the test guards the framework's side.
+
 ### Golden run
 
 **What it is.** A golden run is a test in the pytest suite. It is not a gate on research
@@ -236,10 +247,11 @@ reference side only.
 **Storage.** `tests/fixtures/golden/<name>/` holds the source `run_config.toml` and, as
 `reference/`, the reference run result directory exactly as Persistence wrote it:
 `manifest.json` with the fingerprint and per-table digests, `run_config.json`,
-`provenance.json`, `run_metadata.json`, `tables/` and `artifacts/`. There is no second
-format. The provenance is needed to choose the comparison mode. The snapshot is committed
-under `tests/fixtures/snapshots/<snapshot-id>/` (ADR 0002); each golden run's snapshot
-request is versioned in `scripts/golden_snapshot.py` under its name.
+`provenance.json`, `run_metadata.json`, `tables/` and `artifacts/`; golden runs run with
+an empty trace selection, so it holds no trace records. There is no second format. The
+provenance is needed to choose the comparison mode. The snapshot is committed under
+`tests/fixtures/snapshots/<snapshot-id>/` (ADR 0002); each golden run's snapshot request
+is versioned in `scripts/golden_snapshot.py` under its name.
 
 **Comparison.** The test decides the mode from the provenance fields OS, libc, CPU
 architecture and model, Python build and installed distributions; the code identity and
@@ -321,4 +333,4 @@ required tests of ADR 0003 and ADR 0004 are referenced there, not restated.
 - Rules out: golden runs as gates on research runs, regeneration by an environment
   switch or from a dirty tree, a reference from an unreproducible run, property-based
   testing in Stage 1, calendar perturbation in the causality test.
-- Open points, not decided here: the trace equivalence test (#41); CI.
+- Open points, not decided here: CI.

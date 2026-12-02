@@ -69,6 +69,10 @@ imports `quantstats`, which is part of the optional extra `report`.
 Amended: 2026-12-01 ([#194](https://github.com/alphachain-trading/windtunnel/issues/194)):
 StatArb's module structure is laid out in the brief of epic #191.
 
+Amended: 2026-12-02 ([#220](https://github.com/alphachain-trading/windtunnel/issues/220)):
+Persistence writes and reads trace records; the refit context has a trace sink, so the
+open point on observing a refit is closed.
+
 ## Context
 
 [#4](https://github.com/alphachain-trading/windtunnel/issues/4) decided windtunnel's
@@ -121,7 +125,7 @@ domain term.
 | Cost model | `windtunnel.cost_model` | Pure module, not a layer: the interfaces for commission, borrow and slippage. | Fills, positions and reference prices in; cost lines and slipped prices out (ADR 0004). |
 | Intent PnL | `windtunnel.intent_pnl` | Pure module, not a layer: the average-cost arithmetic of the intent book and the replay order of an intent's allocations ([ADR 0005](0005-strategy-interface.md), Intent book). Order management uses it for the intent book, Analysis for `per_intent_pnl` (ADR 0006, Per-intent PnL). | Allocation rows in; per leg filled quantity, average entry price, realized PnL and commission out, and unrealized PnL at a mark. |
 | Run | `windtunnel.run` | The Run layer: takes a run config and returns a run result. It wires everything, writes the run metadata and is the process boundary for parallel runs. | Run config in; run result out (ADR 0004, ADR 0006). |
-| Persistence | `windtunnel.persistence` | Own module: writes and reads run results and artifacts, with their layout and atomic writes. | Run result and artifacts (ADR 0006). |
+| Persistence | `windtunnel.persistence` | Own module: writes and reads run results, artifacts and trace records, with their layout and atomic writes. | Run result, artifacts and trace records (ADR 0006). |
 | Analysis | `windtunnel.analysis` | Reads stored run results only; computes artifacts, owns the current version of each kind and applies the stale rule; Persistence stores them. | Stored run results in; artifacts out (ADR 0006). |
 | Report | `windtunnel.report` | Writes reports, derived views of one stored run result, from the current artifacts that Analysis reads. Called by scripts, demos and tests; no framework package imports it. | Run directory in; report file under `<run dir>/reports/` out ([ADR 0006](0006-run-result-contract.md), Reports). |
 | Experiments | `windtunnel.experiments` | On top of the Run layer; never calls the Engine. | Run configs out; run results back. |
@@ -278,8 +282,5 @@ signatures are fixed in code by the walking skeleton
     components of ADR 0004). Trigger: a rule the strategy cannot express inside its
     refit, or a rule that must be swappable independently of the strategy. What such a
     rule may see stays open until then.
-  - Whether a refit adopted new fitted state is not observable, because the refit
-    context has no trace channel (ADR 0005); this belongs to trace
-    ([#41](https://github.com/alphachain-trading/windtunnel/issues/41)).
   - When a Proposed ADR becomes Accepted
     ([#37](https://github.com/alphachain-trading/windtunnel/issues/37)).

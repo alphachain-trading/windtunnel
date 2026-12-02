@@ -30,6 +30,9 @@ the Engine triggers the settlement of internal crosses and supplies the referenc
 crosses settle in the step 1 that settles their decision's net orders; crossed quantities
 and commission lines are apportioned by the largest-remainder method.
 
+Amended: 2026-12-02 ([#220](https://github.com/alphachain-trading/windtunnel/issues/220)):
+a `close` carries an exit reason; the audit trail is kept whatever the trace selection.
+
 ## Context
 
 [#7](https://github.com/alphachain-trading/windtunnel/issues/7) asks where sizing,
@@ -65,7 +68,7 @@ Strategy → intents → Portfolio construction → proposed orders (per intent,
 quantity per leg) → Risk manager (per intent: pass, scale or veto) → netting →
 allocations and orders (at most one order per instrument) → Engine.
 
-Signals stay inside the strategy; the framework never sees them. A strategy emits
+Signals stay inside the strategy; the framework never interprets them. A strategy emits
 intents only, never orders or proposed orders.
 
 **Intents.** An intent is the target state of a bundle of legs (a combo): legs as
@@ -73,14 +76,14 @@ instruments with signed relative weights and no quantity, plus a strength. The s
 emits records of three types, one per lifecycle: an `open` starts an intent and carries
 legs, strength and an optional strategy reference (e.g. a candidate ID) that the
 framework records but does not interpret; an `update` restates its full target (legs,
-weights and strength; legs may be added or dropped); a `close` ends it and carries only
-the intent ID, because the framework derives legs and quantities from the intent's
-filled quantities. Every record carries an intent ID; the framework adds the strategy
-ID. The pair (strategy ID, intent ID) identifies the intent for its whole life.
-Strategies cannot coordinate IDs, so there is no globally unique intent ID. Run fails on
-an `open` whose pair was already used in the run, on an `update` or `close` of an intent
-that is not active, and on more than one record for one intent in one decision. Details
-are in [ADR 0005](0005-strategy-interface.md).
+weights and strength; legs may be added or dropped); a `close` ends it and carries the
+intent ID and an exit reason but no legs, because the framework derives legs and
+quantities from the intent's filled quantities. Every record carries an intent ID; the
+framework adds the strategy ID. The pair (strategy ID, intent ID) identifies the intent
+for its whole life. Strategies cannot coordinate IDs, so there is no globally unique
+intent ID. Run fails on an `open` whose pair was already used in the run, on an `update`
+or `close` of an intent that is not active, and on more than one record for one intent in
+one decision. Details are in [ADR 0005](0005-strategy-interface.md).
 
 **Placement.** Portfolio construction and the Risk manager are pluggable like the
 Strategy: each is an interface in the framework, and implementations live outside it,
@@ -189,18 +192,18 @@ missing. It is not carried forward (ADR 0001). Stage 1 causes: no price at the f
 **Money.** Monetary amounts (price times quantity, commission, cash, commission shares)
 are `Decimal`, not float, so the remainder rules add up exactly.
 
-**Order management.** In normal mode, not only in trace mode, Order management, a module
-outside the Engine like Portfolio accounting, keeps the blotter (all orders with their
-fills and expiries) and the audit trail. The audit trail records explicitly, per strategy
-record (`open`, `update` or `close`) and leg: the record itself (lifecycle, legs, weights,
-strength), the target (Portfolio construction), the proposed order, the fate (factor f and
-reason), the end state, the allocations (crossed or market), the order, and the fill or
-expiry. Reconstructing an intent's history never depends on recomputing targets or end
-states. The pipeline feeds it records, targets, proposed orders, fates, end states,
-allocations, crosses and the decision's marks; the Engine feeds it orders, fills and
-expiries by order ID; per fill, the commission lines Portfolio accounting computed, which
-Order management splits onto the fill's market allocations; and, per decision whose fill
-slot is due, the reference price at that slot, at which Order management settles the
+**Order management.** In every run, whatever its trace selection, Order management, a
+module outside the Engine like Portfolio accounting, keeps the blotter (all orders with
+their fills and expiries) and the audit trail. The audit trail records explicitly, per
+strategy record (`open`, `update` or `close`) and leg: the record itself (lifecycle, legs,
+weights, strength), the target (Portfolio construction), the proposed order, the fate
+(factor f and reason), the end state, the allocations (crossed or market), the order, and
+the fill or expiry. Reconstructing an intent's history never depends on recomputing
+targets or end states. The pipeline feeds it records, targets, proposed orders, fates, end
+states, allocations, crosses and the decision's marks; the Engine feeds it orders, fills
+and expiries by order ID; per fill, the commission lines Portfolio accounting computed,
+which Order management splits onto the fill's market allocations; and, per decision whose
+fill slot is due, the reference price at that slot, at which Order management settles the
 decision's crosses. Portfolio accounting stays the only place that computes commission.
 The mapping order → allocation → intent lives there. It also derives each intent's filled
 quantity per leg and its status from the allocation outcomes; the pipeline and the intent

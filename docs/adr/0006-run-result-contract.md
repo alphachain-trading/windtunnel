@@ -54,6 +54,10 @@ artifact tables may hold `date32` sessions and a ratio at scale 12; the format o
 Amended: 2026-11-29 ([#177](https://github.com/alphachain-trading/windtunnel/issues/177)):
 reports are derived views under `<run dir>/reports/`, not artifacts.
 
+Amended: 2026-12-02 ([#220](https://github.com/alphachain-trading/windtunnel/issues/220)):
+trace records are stored next to the run result, outside the result tables and the
+fingerprint; `audit_records` gains `exit_reason`; `result_schema_version` 5.
+
 ## Context
 
 [#10](https://github.com/alphachain-trading/windtunnel/issues/10) asks what a run result
@@ -96,6 +100,8 @@ PnL, open-trade trajectories, performance metrics, the equity curve, reports and
 is derived data; it is recomputable and never part of the fingerprint. Derived tables
 are **artifacts**: Analysis produces them and stores them apart from the run result.
 Reports and plots are derived views, not artifacts (see Reports).
+Trace records are produced by the run but are diagnostics, not results; they are stored
+next to the run result, not in it (see Trace records).
 
 **Deterministic part and run metadata.** A run result has:
 
@@ -106,8 +112,7 @@ Reports and plots are derived views, not artifacts (see Reports).
   (`platform.release()`, for diagnosis only). It is documentary and not part of any ID,
   of the provenance or of the fingerprint.
 
-Stage 1 delivers the whole deterministic part and the run metadata. Only the trace
-section ([#41](https://github.com/alphachain-trading/windtunnel/issues/41)) is left out.
+Stage 1 delivers the whole deterministic part and the run metadata.
 
 ### Result tables
 
@@ -124,7 +129,7 @@ session. Sessions that span midnight, and several calendars, would need a
 | `dividend_lines` | `session`, `instrument` | `quantity`, `cash_per_share`, `amount` |
 | `orders` | `order_id` | `decision_session`, `instrument`, `quantity`, `fill_session`, `price_field`, `status`, `expiry_reason` |
 | `fills` | `fill_id` | `order_id`, `session`, `instrument`, `quantity`, `reference_price`, `fill_price` |
-| `audit_records` | `strategy_id`, `intent_id`, `session` | `lifecycle`, `strength`, `strategy_reference`, `fate`, `factor`, `reason` |
+| `audit_records` | `strategy_id`, `intent_id`, `session` | `lifecycle`, `strength`, `strategy_reference`, `fate`, `factor`, `reason`, `exit_reason` |
 | `audit_legs` | `strategy_id`, `intent_id`, `session`, `instrument` | `weight`, `target`, `proposed_order`, `end_state` |
 | `allocations` | `strategy_id`, `intent_id`, `session`, `instrument`, `kind` | `quantity`, `order_id`, `fill_session`, `outcome`, `expiry_reason`, `price`, `commission_share` |
 
@@ -150,7 +155,9 @@ although Stage 1 has one fill per order, so partial fills
 
 **Audit trail.** `audit_records` has one row per strategy record (`open`, `update`,
 `close`) with its fate. `lifecycle` is the record's type; `strength` is null for a
-`close`; `strategy_reference` is set only on the `open` row. `fate` is `passed`,
+`close`; `strategy_reference` is set only on the `open` row, `exit_reason` only on the
+`close` row: the strategy's exit reason ([ADR 0005](0005-strategy-interface.md),
+Intents), distinct from `reason`, the fate's reason. `fate` is `passed`,
 `scaled`, `vetoed` or `rejected_unsizable`; `factor` is set only for `scaled`, `reason`
 is null only for `passed`. A `close` and a reducing `update` are `passed`. A veto
 because a leg with a nonzero target rounds to zero is `vetoed` with the fixed reason
@@ -186,7 +193,8 @@ and `factor` are `float64`. `strategy_id` and `intent_id` are strings (the inten
 the strategy's, [ADR 0005](0005-strategy-interface.md)); `order_id` and `fill_id` are
 `int64` assigned in a deterministic creation order. Enumerations (`lifecycle`, `fate`,
 `kind`, `status`, `outcome`, `price_field`) are strings from a closed set per
-`result_schema_version`.
+`result_schema_version`. `strategy_reference` and `exit_reason` are the strategy's
+strings, not closed sets.
 
 **Persistence never rounds.** A `Decimal` that is not exactly representable at its
 column's scale is an error and the run result is not written. Every amount is quantized
@@ -216,6 +224,7 @@ environment configuration (ADR 0004):
 | `tables/<name>.parquet` | one file per result table |
 | `artifacts/<kind>/v<n>/` | written after the run result by Analysis through Persistence (see Artifacts); not part of the fingerprint |
 | `reports/` | written on request by the report module, never by Run (see Reports); not part of the run result or of the fingerprint |
+| `trace/strategy/<strategy ID>/<kind>/` | trace records of one trace kind, written by Run through Persistence after the run result (see Trace records); not part of the run result or of the fingerprint |
 
 JSON holds config, provenance, manifest and metadata; Parquet holds the tables. There is
 no database; later cross-run queries can run DuckDB over the Parquet files.
@@ -227,9 +236,9 @@ mismatch directory and is stored in `run_metadata.json`, so the run metadata lea
 run log.
 
 **No run log in the run directory.** The run directory is deterministic apart from
-`run_metadata.json` and `reports/`; the run log is never copied into it. The run logs of
-a run ID are `<data root>/logs/<run ID>-*.log`, which is also the execution history of
-that run ID.
+`run_metadata.json`, `reports/` and which trace kinds it holds; the run log is never
+copied into it. The run logs of a run ID are `<data root>/logs/<run ID>-*.log`, which is
+also the execution history of that run ID.
 
 **Atomic write.** Persistence writes to `<base>/.tmp-<run ID>-<pid>/` and renames it to
 `<run ID>/` when complete; the manifest is written last. A run that fails leaves no run
@@ -244,11 +253,11 @@ fingerprint is still computed. Runs that are not reproducible never serve as ref
 ### Fingerprint
 
 **Scope.** The fingerprint covers the result tables and the `result_schema_version`. It
-does not cover the run config, any ID, the snapshot ID, provenance, run metadata or
-artifacts. Golden runs compare across commits, where the run IDs differ because the code
-identity differs, so identity cannot be part of it; for a repeat run with an existing run ID
-the identity is equal by construction. A result schema version bump changes every fingerprint on
-purpose.
+does not cover the run config, any ID, the snapshot ID, provenance, run metadata,
+artifacts or trace records. Golden runs compare across commits, where the run IDs differ
+because the code identity differs, so identity cannot be part of it; for a repeat run with
+an existing run ID the identity is equal by construction. A result schema version bump
+changes every fingerprint on purpose.
 
 **Computation.** Parquet bytes are not stable across library versions, so the fingerprint
 is a canonical content hash:
@@ -281,7 +290,8 @@ option `on_existing_run` (ADR 0004, Run options) decides what happens; its defau
 
 - `fail`: Run fails after the run ID is known and before the first step; the failure is
   written to the run log.
-- `skip`: Run returns the stored run result without running.
+- `skip`: Run returns the stored run result without running; a non-empty trace selection
+  is refused (see Trace records).
 - `verify`: Run runs in full and Persistence compares fingerprints; this refines ADR
   0004's "compares results and fails on any difference".
 
@@ -315,7 +325,8 @@ scales and keys, the manifest format and the canonical encoding of the fingerpri
 integer, `result_schema_version`, in the manifest versions it. It is bumped on any change
 to the layout, including an additive column. The run config has its own
 `config_schema_version` (ADR 0004) and the snapshot its `snapshot_schema_version` (ADR
-0002); the three are independent.
+0002), and trace records have `trace_schema_version` (see Trace records); the four are
+independent.
 
 **Reading policy.** Until Stage 3, Analysis reads only the current
 `result_schema_version` and rejects any other. After a bump, old run results are re-run
@@ -394,6 +405,30 @@ cash, and transactions from `fills` (commission joins through `fill_id`). The re
 adapts dates to timestamps. A benchmark is only ever a series from the snapshot, never a
 ticker a library would download.
 
+### Trace records
+
+Trace records ([ADR 0005](0005-strategy-interface.md), Trace) are stored in the run
+directory, apart from the run result, one directory per component and trace kind:
+`<run dir>/trace/strategy/<strategy ID>/<kind>/` for a strategy's. Each holds
+`data.parquet`, one table, and `manifest.json` with exactly `trace_schema_version`,
+`component_kind`, `component` and `kind`, in the canonical JSON of the run result's
+manifest. The table has the columns `session` (`date32`), `intent_id` (string) and the
+kind's fields in declared order, as `bool`, `int64`, `float64`, string or `date32`; every
+column is nullable; rows are in the order the component wrote them.
+`trace_schema_version` versions this layout, and the reader rejects any other. A kind's
+schema has no version of its own: the code and the run config fix it, and the run ID
+covers both.
+
+Trace records are not part of the run result and not of the fingerprint; a run result is
+complete without them. Run writes the selected kinds after Persistence has stored the run
+result with the run outcome `new` or `reproduced`, never after a mismatch. A kind
+directory is written like an artifact version (temporary directory, manifest last,
+rename) and never overwritten: an existing one is reused if its manifest and rows equal
+the new ones, and the run fails otherwise. Stored kinds that are not selected stay
+untouched. A kind missing from a stored run is added by a repeat run under `verify` whose
+selection names it; `skip` with a non-empty selection is refused, because it does not
+run. Persistence has a public reader for one stored kind.
+
 ### Reports
 
 A report is a derived view of one stored run result for people to read, e.g. an HTML file
@@ -430,12 +465,10 @@ or a return of −1 or less (see Equity curve), instead of passing it on.
   - [#38](https://github.com/alphachain-trading/windtunnel/issues/38): a `source` column
     for framework-created exits is added when that decision is made, with a
     `result_schema_version` bump; nothing is reserved now.
-  - [#41](https://github.com/alphachain-trading/windtunnel/issues/41): trace tables join
-    the audit trail by (strategy ID, intent ID); adding them bumps `result_schema_version`
-    and #41 decides whether they enter the fingerprint.
 - Rules out: a database for run results, per-intent PnL in the run result, identity inside
-  the fingerprint, migrations of old result schemas, silent use of stale artifacts.
+  the fingerprint, migrations of old result schemas, silent use of stale artifacts, trace
+  records in the run result or the fingerprint.
 - Open points, not decided here: the list of stored performance metrics and the library
   that computes them (the Experiments epic,
-  [#174](https://github.com/alphachain-trading/windtunnel/issues/174)); trace storage
-  (#41); cross-run queries and a run catalog.
+  [#174](https://github.com/alphachain-trading/windtunnel/issues/174)); cross-run
+  queries and a run catalog.

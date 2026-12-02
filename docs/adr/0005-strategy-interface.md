@@ -42,6 +42,10 @@ period unless the schedule is `never`.
 Amended: 2026-12-01 ([#195](https://github.com/alphachain-trading/windtunnel/issues/195)):
 Pairs trading and the StatArb pair strategy share one unwind policy.
 
+Amended: 2026-12-02 ([#220](https://github.com/alphachain-trading/windtunnel/issues/220)):
+trace records have trace kinds that a component declares with a schema; the refit
+context has a trace sink; `trace_enabled` is dropped; a `close` carries an exit reason.
+
 ## Context
 
 [#9](https://github.com/alphachain-trading/windtunnel/issues/9) asks what a strategy
@@ -93,6 +97,7 @@ class Strategy(Protocol):
     price_basis: PriceBasis  # declared; Run fails on a mismatch (ADR 0002)
     min_history: int         # sessions, computed from the parameters
     required_instruments: frozenset[Instrument]  # computed from the parameters
+    trace_kinds: Mapping[str, TraceSchema]       # computed from the parameters
 
     def refit(self, ctx: RefitContext) -> None: ...
     def decide(self, ctx: DecisionContext) -> list[Intent]: ...
@@ -103,13 +108,14 @@ The sketch shows the contract, not final names or types.
 - `refit(ctx)` runs on the sessions the refit schedule picks within the period and at
   the first session of the period, at most once per session, before that session's
   `decide` (ADR 0001); never when the schedule is `never`. Its context holds the data
-  view, the universe and the session. It has no intent book and no feedback (ADR 0001).
+  view, the universe, the session and the trace sink. It has no intent book and no
+  feedback (ADR 0001).
   A refit never produces intents. Whether the fitted state changes is the strategy's
   decision: a refit may keep the previous fitted state, e.g. when an adopt condition in
   its parameters is not met.
 - `decide(ctx)` runs on every session of the period. Its context holds the data view,
   the universe, the session, the intent book, the feedback since the last decision and
-  the trace channel. It returns a list of intents, each a record of one of three types,
+  the trace sink. It returns a list of intents, each a record of one of three types,
   one per lifecycle (see Intents); an empty list is valid.
 - There is no start, end or event hook. There is no forced liquidation at the period end
   (ADR 0004), so no end hook is needed.
@@ -137,7 +143,9 @@ intent, which is a strategy bug and not a feedback rejection: an object that is 
 the three record types, an empty intent ID, an unknown instrument, empty legs, two legs
 on one instrument, all-zero or non-finite weights, a strength that is not finite or ≤ 0,
 an `open` whose (strategy ID, intent ID) was already used, an `update` or `close` of an
-intent that is not active, or more than one record for one intent in one decision.
+intent that is not active, more than one record for one intent in one decision, or a
+`close` whose exit reason is not a non-empty string. A trace record that does not match
+its trace kind's schema also fails the run (see Trace).
 
 ### Data view
 
@@ -175,8 +183,9 @@ framework has no other top-level type for composite holdings.
   record's type, not a field. An `open` (`OpenIntent`) starts an intent and carries the
   intent ID, legs, strength and the optional strategy reference; an `update`
   (`UpdateIntent`) restates its full target and carries the intent ID, legs and
-  strength; a `close` (`CloseIntent`) ends it and carries only the intent ID, because
-  the framework derives legs and quantities from the intent's filled quantities.
+  strength; a `close` (`CloseIntent`) ends it and carries the intent ID and the exit
+  reason but no legs, because the framework derives legs and quantities from the intent's
+  filled quantities.
   `Intent` is the union of the three.
 - **Identity:** the intent ID is a `str` the strategy chooses. The composite key
   (strategy ID, intent ID) identifies the intent for its whole life; there is no
@@ -185,6 +194,10 @@ framework has no other top-level type for composite holdings.
   stored. The framework sets the strategy ID from the run config entry.
 - **Strategy reference:** optional, carried only by the `open` record and therefore
   immutable, recorded but not interpreted (e.g. a candidate ID shared by several intents when scaling in).
+- **Exit reason:** required on every `close`: a non-empty string saying why the strategy
+  closed the intent, e.g. a z-score exit, a time stop or an unwind. Recorded on the
+  `close` row of the audit trail and not interpreted. Every `close`, including one sent
+  again, states its own.
 
 The target state is per intent, not per instrument. Intents of one strategy may overlap
 on instruments; netting handles that (ADR 0003). Scaling in is either a new intent or an
@@ -323,13 +336,28 @@ triggers on the close and fills per the fill convention, never at the stop level
 
 ### Trace
 
-The decision context carries a trace sink and a `trace_enabled` flag. A trace record
-holds the strategy ID, the session, an optional intent ID and a flat mapping of `str` to
-scalar, with a schema per strategy. Trace records are separate from the audit trail,
-which exists in normal mode, and join it by (strategy ID, intent ID). The flag only lets
-a strategy skip expensive diagnostics; decisions must not depend on it, and the
-equivalence test of #4 guards that. In Stage 1 the sink is a no-op. Storage and schema
-are [#41](https://github.com/alphachain-trading/windtunnel/issues/41).
+A component may write trace records: diagnostic values at decision time, in `decide` and
+in `refit`, through the trace sink of its context. A trace record names its component (a
+strategy by its strategy ID) and its trace kind, and holds the session, an optional intent
+ID and a flat mapping of field names to values; the framework adds the component and the
+session.
+
+**Trace kinds.** A component declares its trace kinds, each with a schema: its fields in
+order, each with a type, `bool`, `int`, `float`, `str` or `session`. A field may be
+missing (`None`); a float is finite. A strategy reports its kinds as `trace_kinds`,
+computed from its parameters; one without trace records declares none. The field names
+`session` and `intent_id` are reserved.
+
+**Selection.** The trace selection, a run option
+([ADR 0004](0004-run-config-and-provenance.md), Run options), names the trace kinds a run
+stores. Run fails before the first step on a kind no component of the run declares. The
+sink checks every record against its kind's schema, selected or not, fails the run on a
+mismatch, and keeps only the selected kinds. A component does not see the selection and
+writes its records whatever it is, so its decisions cannot depend on it.
+
+Trace records are separate from the audit trail and join it by (strategy ID, intent ID)
+and session. They are stored next to the run result, outside its fingerprint
+([ADR 0006](0006-run-result-contract.md), Trace records).
 
 ### Boundary to StatArb building blocks
 
@@ -350,8 +378,8 @@ not assume full execution: the intent book shows filled quantities against the t
 
 - **StatArb:** one intent per spread position with two or more legs; hedge ratios
   refitted in `refit`; a re-hedge is an `update` changing weights; a one-sided fill shows
-  as an expired leg allocation and is handled by its unwind policy; z-score and time
-  stops emit `close`.
+  as an expired leg allocation and is handled by its unwind policy; z-score exits and
+  time stops emit a `close` with their exit reason.
 - **MA crossover:** one intent with one leg; the trailing stop keeps its high-water mark
   in strategy state, starting from the book's average entry price; the stop emits
   `close` at decision time.
@@ -381,14 +409,15 @@ feedback and the intent book outside the backend (ADR 0001, ADR 0008). Nothing i
 - Strategies must handle leg risk and framework-initiated reductions themselves; the
   built-in multi-leg strategies share one unwind policy.
 - Stops act at the close only; intrabar stops are out of the model.
-- Constraints: the run result stores the audit trail per decision and later the trace
-  records (#10, #41); Stage 1 ships the interface, a no-op trace sink and the intent
-  book (#17); the backend adapter buffers fills and expiries until step 1 and Order management builds
-  the feedback from them (#16, #15, #60).
+- Constraints: the run result stores the audit trail per decision, with the exit reason
+  on its `close` rows (#10); trace records are stored next to it (ADR 0006); Stage 1
+  ships the interface and the intent book (#17); the backend adapter buffers fills and
+  expiries until step 1 and Order management builds the feedback from them (#16, #15,
+  #60).
 - Rules out: event handlers on strategies, strategies reading the portfolio view or net
   positions, atomic multi-leg execution, framework retries of expired allocations,
   intrabar stops, and defaults in strategy parameters.
 - Open points, not decided here: exits initiated by the Risk manager or the Engine
   (#38); serializable strategy state (#39); distinguishing halts from delistings (#40);
-  trace storage and schema (#41); allocation of partial fills (#42); when a Proposed ADR
-  becomes Accepted ([#37](https://github.com/alphachain-trading/windtunnel/issues/37)).
+  allocation of partial fills (#42); when a Proposed ADR becomes Accepted
+  ([#37](https://github.com/alphachain-trading/windtunnel/issues/37)).
