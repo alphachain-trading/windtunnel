@@ -97,7 +97,7 @@ class Runs:
     snapshot_id: str
     baseline: ResultTables
     perturbed: PerturbedRun
-    kind: str = "frozen"
+    kind: str
 
 
 @pytest.fixture(scope="module", params=list(PARAMS_BY_KIND))
@@ -162,10 +162,7 @@ def assert_carries(
     tables: ResultTables, intent_id: str, refit: Session, beta: float, mean: float, sd: float
 ) -> None:
     """The open weights the second leg -β (long) or +β (short) and references the fit."""
-    weights = open_weights(tables, intent_id)
-    direction = weights[BBB]  # +1 long spread, -1 short
-    assert direction in (1.0, -1.0)
-    assert weights[AAA] == pytest.approx(-direction * beta, rel=REL)
+    assert_weights(tables, intent_id, refit, beta)
     assert_fit(reference(tables, intent_id), refit, beta, mean, sd)
 
 
@@ -191,13 +188,20 @@ def test_every_open_up_to_the_next_refit_carries_the_refit_at_the_cut_and_its_ow
     # R8 on #164: refit session, β and leg weights of the refit at the cut; mean and
     # standard deviation are the decision's (D16 on #212).
     statistics: list[tuple[float, float]] = []
+    ratios: set[float] = set()
     for tables in (runs.baseline, runs.perturbed.tables):
         intents = opens_between(tables, CUT, NEXT_REFIT)
         assert intents
         for intent_id in intents:
             assert_weights(tables, intent_id, CUT, 0.5)
+            weights = open_weights(tables, intent_id)
+            direction, second = weights[BBB], weights[AAA]
+            assert direction is not None and second is not None
+            ratios.add(second / direction)
             parsed = reference(tables, intent_id)
             statistics.append((parsed["mean"], parsed["standard_deviation"]))
+    # One leg-weight ratio in both runs, exactly (R8 on #164).
+    assert len(ratios) == 1
     # Control: the kind is live; some open records statistics other than the refit's.
     assert any(
         not (

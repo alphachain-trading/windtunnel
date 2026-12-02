@@ -749,7 +749,7 @@ NO_MKT_BAR_BEFORE: Final = {day(3): frozenset({MKT})}
 ROLLING_10: Final = {"kind": "rolling", "lookback": 10, "min_observations": 6}
 
 # Test 5: the open of 03-16 has the window 03-03..03-16 with 8 valid levels (03-03 and 03-10
-# invalid), 03-04 and 03-05 before the factor window. z: 03-13 +0.516; 03-16 -2.320: open
+# invalid); 03-04 lies before the factor window 03-05..03-13. z: 03-13 +0.516; 03-16 -2.320: open
 # long, mean 0.0010316479, sd 0.0027354083; 03-17..03-20 -1.652, -1.341, -1.314, -1.078;
 # 03-23 +0.116: close, after the refit of 03-20.
 # Wrong implementations (scratch model): the window truncated at the anchor or the loadings
@@ -794,8 +794,23 @@ def test_a_rolling_z_score_reaches_before_the_factor_window_with_the_frozen_mode
 # 2 sessions. MKT has no bar on 03-16, 03-18 and 03-19: no entry on 03-16, open on 03-17
 # (z -2.356), no z-score exit on 03-18, time stop on 03-19. Positive controls: with MKT's
 # bar on 03-16 the open is on 03-16 (z -2.364); with MKT's bar on 03-18, z there is +0.075
-# and the z-score exit fires. MKT forward-filled: open on 03-16 (z -2.156).
+# and the z-score exit fires. MKT forward-filled: open on 03-16 (z -2.156). The records
+# equal test 4's, derived again under STEPS_6 (scratch model).
 
+ROLLING_GAPS: Final = {
+    "no MKT bar on 16, 18, 19": (
+        (day(16), day(18), day(19)),
+        [("pair-1", day(17), OPEN, PASSED), ("pair-1", day(19), CLOSE, PASSED)],
+    ),
+    "control: MKT bar on 16": (
+        (day(18), day(19)),
+        [("pair-1", day(16), OPEN, PASSED), ("pair-1", day(18), CLOSE, PASSED)],
+    ),
+    "control: MKT bar on 18": (
+        (day(16), day(19)),
+        [("pair-1", day(17), OPEN, PASSED), ("pair-1", day(18), CLOSE, PASSED)],
+    ),
+}
 STEPS_6: Final = {
     day(16): Step(-0.0089, -0.0002, -0.003),
     day(17): Step(0.0007, -0.0002, 0.006),
@@ -804,9 +819,9 @@ STEPS_6: Final = {
 }
 
 
-@pytest.mark.parametrize("variant", list(FACTOR_GAPS))
+@pytest.mark.parametrize("variant", list(ROLLING_GAPS))
 def test_a_rolling_z_score_needs_a_valid_decision_session(data_root: Path, variant: str) -> None:
-    sessions, expected = FACTOR_GAPS[variant]
+    sessions, expected = ROLLING_GAPS[variant]
     missing = NO_MKT_BAR_BEFORE | {s: frozenset({MKT}) for s in sessions}
     design = Design(CASE_A, STEPS_6, missing=missing, before=PRE_HISTORY)
     snapshot_id = snapshot(data_root, design)
