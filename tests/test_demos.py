@@ -112,7 +112,7 @@ def _build_from_responses(
     monkeypatch: pytest.MonkeyPatch,
     respond: Callable[[str, list[date]], pd.DataFrame],
 ) -> pa.Table:
-    """Fill the download cache of `data_root` with `respond(ticker, sessions)` for every
+    """Fill the download cache of `data_root` with `respond(ticker, dates)` for every
     ticker of `request`, through the real importer, and return the `instruments` table of
     the scratch snapshot it builds."""
 

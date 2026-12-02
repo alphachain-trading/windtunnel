@@ -32,7 +32,9 @@ of its entry, and an error in their constants lets the spread drift; under `"fro
 z-score then drifts with it (#196). Under `"ewm"` the mean and standard deviation follow
 the spread with a half-life of 63 sessions within a window of 126, the time scale of the
 hedge window and the holding period. The legacy demo configurations use an EWM z-score as
-well, over the whole available series (D2 on #198). The time stop of 21 sessions with
+well, over the whole available series (D2 on #198). With at least 100 valid levels in the
+window, the largest |z| the decision session can reach is about 6.7 or more, far above
+`entry_z` 2 (D21 on #212). The time stop of 21 sessions with
 cooldown `until_refit` closes an intent that has not reverted within a trading month and
 waits for the next refit before a new entry.
 
