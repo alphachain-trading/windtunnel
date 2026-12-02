@@ -54,7 +54,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Final, Protocol
+from typing import Final, Protocol, assert_never
 
 import numpy as np
 from numpy.typing import NDArray
@@ -377,6 +377,54 @@ class _OpenedSpread[F: FittedState]:
     fitted: F
 
 
+@dataclass(frozen=True, slots=True)
+class _Unwind:
+    """The active intent is being unwound: its `close` is sent again."""
+
+    intent_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ZScoreExit:
+    """The z-score exit closes the active intent."""
+
+    intent_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ExitSpec:
+    """The first exit spec that fires, `spec`, closes the active intent."""
+
+    intent_id: str
+    spec: TimeStop
+
+
+@dataclass(frozen=True, slots=True)
+class _Entry[F: FittedState]:
+    """The entry rule opens long or short spread under the current fitted state, with the
+    decision's z-score."""
+
+    long: bool
+    fitted: F
+    z: _ZScore
+
+
+@dataclass(frozen=True, slots=True)
+class _CooldownBlock:
+    """The cooldown suppresses an entry, before its z-score is computed."""
+
+
+@dataclass(frozen=True, slots=True)
+class _NoAction:
+    """No rule acts."""
+
+
+# Which rule acted at a decision; its evaluation changes no state (D2 on #225).
+type _Evaluation[F: FittedState] = (
+    _Unwind | _ZScoreExit | _ExitSpec | _Entry[F] | _CooldownBlock | _NoAction
+)
+
+
 def _entry_side(z: float, entry_z: Decimal) -> bool | None:
     """The entry rule: long spread (True) at z <= -entry_z, short spread (False) at
     z >= entry_z, otherwise no entry (None)."""
@@ -442,52 +490,72 @@ class PairSignal[F: FittedState]:
         calendar sessions up to and including the decision session under a fitted state,
         and their validity; it is called at most once, and only when a rule needs the
         z-score."""
+        return self._emit(ctx.session, self._evaluate(ctx, levels_of))
+
+    def _evaluate(self, ctx: DecisionContext, levels_of: LevelsOf[F]) -> _Evaluation[F]:
+        """Which rule acts at the decision; changes no state (D2 on #225)."""
         active = [e for e in ctx.intent_book.values() if e.status is IntentStatus.ACTIVE]
         if active:
             # At most one: no open while an intent is active (D4 on #161).
             (entry,) = active
             if _unwinding(entry):
-                return (CloseIntent(entry.intent_id),)
-            return self._exit(ctx, entry, levels_of)
-        return self._entry(ctx, levels_of)
+                return _Unwind(entry.intent_id)
+            return self._evaluate_exit(ctx, entry, levels_of)
+        return self._evaluate_entry(levels_of)
 
     def _z(self, fitted: F, levels_of: LevelsOf[F]) -> _ZScore | None:
         """The decision session's z-score under `fitted`, or None."""
         levels, valid = levels_of(fitted, self._z_score.sessions)
         return _z_score_of(self._z_score, fitted.level_fit, levels, valid)
 
-    def _exit(
+    def _evaluate_exit(
         self, ctx: DecisionContext, entry: IntentBookEntry, levels_of: LevelsOf[F]
-    ) -> Sequence[Intent]:
+    ) -> _Evaluation[F]:
         """The z-score exit, then the exit specs (D9 on #189)."""
         opened = self._opened[entry.intent_id]
         z = self._z(opened.fitted, levels_of)
         if z is not None and _z_score_exit(z.value, opened.long, self._exit_z):
-            return (CloseIntent(entry.intent_id),)
+            return _ZScoreExit(entry.intent_id)
         fired = first_exit(self._exits, entry.open_session, ctx.data_view.sessions)
         if fired is None:
-            return ()
-        if fired.cooldown is Cooldown.UNTIL_REFIT:
-            self._cooldown_session = ctx.session
-        return (CloseIntent(entry.intent_id),)
+            return _NoAction()
+        return _ExitSpec(entry.intent_id, fired)
 
-    def _entry(self, ctx: DecisionContext, levels_of: LevelsOf[F]) -> Sequence[Intent]:
+    def _evaluate_entry(self, levels_of: LevelsOf[F]) -> _Evaluation[F]:
         fitted = self._fitted
         if fitted is None:
-            return ()
+            return _NoAction()
         stopped_on = self._cooldown_session
         if stopped_on is not None and fitted.refit_session <= stopped_on:
-            return ()
+            return _CooldownBlock()
         z = self._z(fitted, levels_of)
         if z is None:
-            return ()
+            return _NoAction()
         long = _entry_side(z.value, self._entry_z)
         if long is None:
-            return ()
-        intent_id = f"pair-{len(self._opened) + 1}"
-        self._opened[intent_id] = _OpenedSpread(long, fitted)
-        sign = 1.0 if long else -1.0
-        first, second = self._pair
-        legs = (Leg(first, sign), Leg(second, -sign * fitted.level_fit.hedge_ratio))
-        reference = fitted.strategy_reference(z.mean, z.standard_deviation)
-        return (OpenIntent(intent_id, legs, 1.0, reference),)
+            return _NoAction()
+        return _Entry(long, fitted, z)
+
+    def _emit(self, session: Session, evaluation: _Evaluation[F]) -> Sequence[Intent]:
+        """The intents of the rule that acted at the decision on `session`; the only place
+        that changes state: the opened intents with their intent IDs and fitted states,
+        and the cooldown (D2 on #225)."""
+        match evaluation:
+            case _Unwind(intent_id) | _ZScoreExit(intent_id):
+                return (CloseIntent(intent_id),)
+            case _ExitSpec(intent_id, spec):
+                if spec.cooldown is Cooldown.UNTIL_REFIT:
+                    self._cooldown_session = session
+                return (CloseIntent(intent_id),)
+            case _Entry(long, fitted, z):
+                intent_id = f"pair-{len(self._opened) + 1}"
+                self._opened[intent_id] = _OpenedSpread(long, fitted)
+                sign = 1.0 if long else -1.0
+                first, second = self._pair
+                legs = (Leg(first, sign), Leg(second, -sign * fitted.level_fit.hedge_ratio))
+                reference = fitted.strategy_reference(z.mean, z.standard_deviation)
+                return (OpenIntent(intent_id, legs, 1.0, reference),)
+            case _CooldownBlock() | _NoAction():
+                return ()
+            case _:
+                assert_never(evaluation)
