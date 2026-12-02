@@ -27,6 +27,7 @@ loadings with residuals reshaped so that the levels of a hedge window shorter th
 factor window spread (case a's levels in 03-09..03-13 are nearly collinear). Its expected
 values and the margins of each wrong implementation come from the same kind of independent
 scratch model, which takes the hedge window as the last `hedge.lookback` calendar sessions.
+Test 4 of #214, the bound D9, is a case of the refusals (test 7).
 
 A RuntimeWarning is an error in this module (as in `test_pairs_trading`).
 """
@@ -575,7 +576,8 @@ def test_a_factor_with_constant_returns_keeps_the_previous_fit(
 # the factor window 1.259 / -0.000993 / 0.00287, no intent; the last 5 valid levels instead
 # of calendar sessions 0.726 / -0.00512 / 0.00301, no intent; the factor window's first 5
 # sessions 1.159 / -0.0000881 / 0.00188; levels cumulated again from the hedge window's
-# start (D3 on #214) β and sd unchanged, mean +0.0000450 (+42.6 sd), open on 03-13.
+# start (D3 on #214) β and sd unchanged, mean +0.0000450 (+42.6 sd), open on 03-13; the
+# window's first session left out (`>` instead of `>=`) fits 03-11..03-13, β -1.017.
 
 STEPS_C: Final = {
     day(16): Step(-0.002, 0.0, 0.0005),
@@ -777,8 +779,9 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
             {"z_score": {"kind": "rolling", "lookback": 20, "min_observations": 15}},
             "z_score: kind must be one of ['frozen'], got 'rolling'",
         ),
-        # The hedge window lies inside the factor window (D9 on #212); lookback 7 is the
-        # configuration of every other test, the accepting case (D5 on #214).
+        # #214, test 4: the hedge window lies inside the factor window (D9 on #212);
+        # lookback 7, the configuration of the tests on cases a and b, is the accepting
+        # case (D5 on #214).
         (
             {"hedge": hedge(lookback=8)},
             "hedge: lookback must be <= factor_model.lookback + 1 (7), got 8",
