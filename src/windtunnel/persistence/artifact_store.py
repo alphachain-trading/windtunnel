@@ -1,17 +1,14 @@
 """Writing and reading artifacts (ADR 0006, Artifacts; D2, D3 on #65).
 
 A version is `<run dir>/artifacts/<kind>/v<n>/` with `data.parquet` and `manifest.json`
-(kind, version, the fingerprint of the run result). The store knows the layout, the file
-formats and the atomic write; what is current and whether an existing version may be
+(kind, version, the fingerprint of the run result). The store knows the layout and the
+manifest; the file formats and the atomic write are the shared table directory's (module
+`table_dir`, O5 in D11 on #220); what is current and whether an existing version may be
 reused is Analysis's (D2, D10 on #65).
 """
 
 from __future__ import annotations
 
-import errno
-import json
-import shutil
-import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -19,14 +16,10 @@ from pathlib import Path
 from typing import Final
 
 import pyarrow as pa
-import pyarrow.parquet as pq
 
-from windtunnel.persistence.canonical_json import canonical_json
-from windtunnel.persistence.errors import PersistenceError
+from windtunnel.persistence.table_dir import StoredTable, read_table_dir, write_table_dir
 
 ARTIFACTS_DIR: Final = "artifacts"
-ARTIFACT_MANIFEST_FILE: Final = "manifest.json"
-ARTIFACT_DATA_FILE: Final = "data.parquet"
 
 
 class ArtifactColumnType(StrEnum):
@@ -90,57 +83,27 @@ def write_artifact(
     new one is discarded and the existing one is returned as read back, for the caller to
     compare; it is never overwritten.
     """
-    schema = _schema(columns)
-    table = pa.Table.from_pylist([dict(row) for row in rows], schema=schema)
-    final = _version_dir(run_dir, manifest.kind, manifest.version)
-    final.parent.mkdir(parents=True, exist_ok=True)
-    temporary = Path(tempfile.mkdtemp(dir=final.parent, prefix=f".tmp-v{manifest.version}-"))
-    try:
-        # mkdtemp creates 0700; the version gets the mode of its kind directory, which
-        # mkdir created under the umask like the rest of the run directory.
-        temporary.chmod(final.parent.stat().st_mode & 0o777)
-        pq.write_table(table, temporary / ARTIFACT_DATA_FILE)
-        (temporary / ARTIFACT_MANIFEST_FILE).write_bytes(
-            canonical_json(
-                {
-                    "kind": manifest.kind,
-                    "version": manifest.version,
-                    "fingerprint": manifest.fingerprint,
-                }
-            )
-        )
-        try:
-            temporary.rename(final)
-        except OSError as error:
-            if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):
-                raise PersistenceError(f"cannot rename to {final}: {error}") from error
-            existing = _read(final, schema)
-            shutil.rmtree(temporary)
-            return existing
-    except BaseException:
-        shutil.rmtree(temporary, ignore_errors=True)
-        raise
-    return None
+    existing = write_table_dir(
+        _version_dir(run_dir, manifest.kind, manifest.version),
+        {"kind": manifest.kind, "version": manifest.version, "fingerprint": manifest.fingerprint},
+        _schema(columns),
+        rows,
+    )
+    return None if existing is None else _artifact(existing)
 
 
 def read_artifact(
     run_dir: Path, kind: str, version: int, columns: ArtifactColumns
 ) -> StoredArtifact | None:
     """The stored version `v<version>` of `kind` in `run_dir`; None if there is none."""
-    path = _version_dir(run_dir, kind, version)
-    return _read(path, _schema(columns)) if path.is_dir() else None
+    stored = read_table_dir(_version_dir(run_dir, kind, version), _schema(columns))
+    return None if stored is None else _artifact(stored)
 
 
-def _read(path: Path, schema: pa.Schema) -> StoredArtifact:
-    stored = json.loads((path / ARTIFACT_MANIFEST_FILE).read_bytes())
+def _artifact(stored: StoredTable) -> StoredArtifact:
     manifest = ArtifactManifest(
-        kind=stored["kind"], version=stored["version"], fingerprint=stored["fingerprint"]
+        kind=stored.manifest["kind"],
+        version=stored.manifest["version"],
+        fingerprint=stored.manifest["fingerprint"],
     )
-    # Read as stored, not cast to `schema`, so a changed layout cannot pass as equal.
-    table = pq.read_table(path / ARTIFACT_DATA_FILE)
-    if not table.schema.equals(schema):
-        raise PersistenceError(
-            f"{path}: the stored columns ({table.schema.to_string(show_schema_metadata=False)})"
-            f" differ from the current ones ({schema.to_string(show_schema_metadata=False)})"
-        )
-    return StoredArtifact(manifest, tuple(table.to_pylist()))
+    return StoredArtifact(manifest, stored.rows)
