@@ -94,7 +94,7 @@ visible there (D10 on #19):
 | Known answer: the residual spread's hedge ratio, tolerance by Monte Carlo ([ADR 0007](/docs/adr/0007-validation-approach.md)) | factor model and signal (D7, D13 on #19) |
 | Perturb the future with factors and dividends | the StatArb pair strategy's fitted state (D7 on #19) |
 | Existing tests, golden run `stage2` fingerprint and demo fingerprint unchanged under parameter groups, with mutation probes | the parameter groups (#212, [#213](https://github.com/alphachain-trading/windtunnel/issues/213)) |
-| Hand cases through Run: a hedge window shorter than the factor window, its minimum observations, the bound D9, minimum history | the hedge's own window (#212, [#214](https://github.com/alphachain-trading/windtunnel/issues/214)) |
+| Hand cases through Run: a hedge window shorter than the factor window, its minimum observations, the factor model's count of returns, the bound D9, minimum history | the hedge's own window (#212, [#214](https://github.com/alphachain-trading/windtunnel/issues/214)) |
 | Hand cases through Run: rolling and exponentially weighted statistics, gaps, too few levels, a constant spread, a window before the factor window; perturb the future per kind | z-score statistics (#212, [#215](https://github.com/alphachain-trading/windtunnel/issues/215)) |
 
 No third golden run in M2 (D7 on #19). A yfinance run is a demo, not a test.
