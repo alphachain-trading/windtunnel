@@ -244,7 +244,7 @@ _Avoid_: trader, alpha model
 
 **Signal**:
 An indicator event inside a strategy, such as a z-score crossing a threshold. The
-framework never sees signals.
+framework never interprets signals.
 _Avoid_: insight, alpha
 
 **Intent**:
@@ -252,9 +252,9 @@ The target state of a bundle of legs a strategy wants, handed to Portfolio
 construction. The strategy emits it as records of three types, one per lifecycle:
 `open` (legs with signed relative weights, a strength and an optional strategy reference
 that the framework records but does not interpret), `update` (restates the full target:
-legs and strength) and `close` (the intent ID only). Keyed for its whole life by
-(strategy ID, intent ID). Status: active, vetoed, rejected, expired or closed. Industry
-synonym: combo.
+legs and strength) and `close` (the intent ID and an exit reason). Keyed for its whole
+life by (strategy ID, intent ID). Status: active, vetoed, rejected, expired or closed.
+Industry synonym: combo.
 _Avoid_: signal, insight, action, proposal, order
 
 **Leg**:
@@ -312,10 +312,20 @@ allocations, filled or expired.
 _Avoid_: execution report, events, callbacks
 
 **Trace record**:
-A strategy's diagnostic record at decision time (strategy ID, session, optional intent
-ID, scalars), written only in trace mode. It never influences decisions and is separate
-from the audit trail.
+A component's diagnostic record at decision time, in `decide` or in `refit`: its
+component, trace kind, session, optional intent ID and values. Stored next to the run
+result, not in it, and only for the kinds of the run's trace selection. It never
+influences decisions and is separate from the audit trail.
 _Avoid_: log, debug output
+
+**Trace kind**:
+A kind of trace record that a component declares with a schema of named, typed fields,
+e.g. a pair strategy's per-session levels.
+_Avoid_: trace type, channel
+
+**Trace selection**:
+The run option naming the trace kinds a run stores; empty by default.
+_Avoid_: trace mode, trace level
 
 **Portfolio construction**:
 The pluggable step that decides how much: it sizes the targets of `open` and `update`
@@ -378,7 +388,7 @@ _Avoid_: trade log, order book
 **Audit trail**:
 The run's record, per decision, of each `open`, `update` and `close`: its target and
 proposed order, its fate (passed, scaled, vetoed or rejected as unsizable with its
-reason), its end state, and its allocations,
+reason), its end state, for a `close` its exit reason, and its allocations,
 internal crosses, orders, fills and expiries, enough to reconstruct an intent's history
 (e.g. a spread position).
 _Avoid_: trade history, journal
@@ -439,6 +449,12 @@ _Avoid_: residual (unqualified)
 A strategy's rule for closing an intent, e.g. a z-score crossing its exit threshold or a
 time stop; it emits a `close`.
 _Avoid_: stop (for every exit)
+
+**Exit reason**:
+Why a strategy closed an intent, stated with each `close`, e.g. a z-score exit, a time
+stop or an unwind. The framework records it and does not interpret it. Industry usage:
+freqtrade's `exit_reason`, which replaced `sell_reason`.
+_Avoid_: close reason, sell reason
 
 **Time stop**:
 An exit that closes an intent once it has been held a given number of sessions. Industry
@@ -517,9 +533,9 @@ environment; git state is not part of it. Running the same run config again with
 same code and environment gives the same run ID and must give the same result.
 
 **Run options**:
-Settings of a run that do not affect its result, such as trace mode, progress output,
-parallelism, the run log or `on_existing_run`. Part of neither the run config nor the
-run ID; unlike the run config, they may have defaults.
+Settings of a run that do not affect its result, such as the trace selection, progress
+output, parallelism, the run log or `on_existing_run`. Part of neither the run config nor
+the run ID; unlike the run config, they may have defaults.
 _Avoid_: execution options, settings
 
 **Component**:
