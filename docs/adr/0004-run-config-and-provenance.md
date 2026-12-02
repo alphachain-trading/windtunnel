@@ -82,6 +82,10 @@ Amended: 2026-11-29 ([#165](https://github.com/alphachain-trading/windtunnel/iss
 [ADR 0002](0002-snapshot.md)): Run also fails before the first step on data-quality findings
 that ADR 0002 makes fatal, from `history_start` to `period_end`.
 
+Amended: 2026-12-02 ([#220](https://github.com/alphachain-trading/windtunnel/issues/220)):
+the run option trace selection replaces trace mode; it is checked after the run ID; a
+trace selection with `skip` is refused.
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -346,16 +350,18 @@ ID.
 the run ID: its structure, its components (import path and interface members), their
 parameters, the backend and whether the backend supports the fill convention. Such a run
 config is invalid: it has no run config ID and yields no run ID, no run log and no run
-result. Checks that need the state of the data root (the snapshot in the store, the
-history start, the minimum history, an existing run result under `on_existing_run`
-`"fail"`) and component construction, with the check of the strategy's required
-instruments against the universe, run after the run ID; their failures are written to the
-run log. Resolving the data root
-and recording provenance also precede the run ID; they are not checks of the run config.
-Recording provenance fails when a local module's file cannot be read or a component's
-module has no file. After the run and before the run result is written, Run fails if
-local modules were loaded during the run that were not loaded at its start, because the
-code identity does not cover them; the failure is written to the run log.
+result. A non-empty trace selection with `on_existing_run` `"skip"` is refused the same
+way, before the run ID, because `skip` does not run. Checks that need the state of the
+data root (the snapshot in the store, the history start, the minimum history, an existing
+run result under `on_existing_run` `"fail"`) and component construction, with the checks
+of the strategy's required instruments against the universe and of the trace selection
+against the declared trace kinds, run after the run ID; their failures are written to the
+run log. Resolving the data root and recording provenance also precede the run ID; they
+are not checks of the run config. Recording provenance fails when a local module's file
+cannot be read or a component's module has no file. After the run and before the run
+result is written, Run fails if local modules were loaded during the run that were not
+loaded at its start, because the code identity does not cover them; the failure is written
+to the run log.
 
 **Reproducible.** A run is reproducible, i.e. its code is retrievable, when every loaded
 local file is byte-identical to the committed blob in the recorded commit of its
@@ -384,8 +390,10 @@ retrieval metadata records each repository's commit.
 ### Run options
 
 Run options do not affect the result and are part of neither the run config nor the
-run ID: trace mode, progress output, parallelism, the per-run log file (on by default,
-can be switched off per call) and `on_existing_run` (`fail`, `skip` or `verify`, default
+run ID: the trace selection (the trace kinds a run stores, empty by default;
+[ADR 0005](/docs/adr/0005-strategy-interface.md), Trace), progress output, parallelism,
+the per-run log file (on by default, can be switched off per call) and `on_existing_run`
+(`fail`, `skip` or `verify`, default
 `verify`; [ADR 0006](0006-run-result-contract.md), Repeat runs). Unlike the run config, a
 run option may have a default, because it does not affect the result. The output location is not an
 option: Persistence derives it from the run ID under the base directory `runs/` of the
