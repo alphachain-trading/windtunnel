@@ -22,6 +22,12 @@ deviation (ddof 1) of the level fit and the z-scores are derived from those leve
 independent scratch model (numpy WLS by the normal equations) gave the values below and
 shows each wrong implementation named in the comments changing at least one of them.
 
+The hedge's own window (#214) has its own hand cases on case c: case a's constants and
+loadings with residuals reshaped so that the levels of a hedge window shorter than the
+factor window spread (case a's levels in 03-09..03-13 are nearly collinear). Its expected
+values and the margins of each wrong implementation come from the same kind of independent
+scratch model, which takes the hedge window as the last `hedge.lookback` calendar sessions.
+
 A RuntimeWarning is an error in this module (as in `test_pairs_trading`).
 """
 
@@ -118,6 +124,12 @@ CASE_A: Final = {
 CASE_B: Final = {
     BBB: LegModel(0.001, {MKT: 1.2, SEC: 0.5}, (0.004, -0.003, -0.00125, -0.0005, 0.000625)),
     AAA: LegModel(-0.002, {MKT: 0.8, SEC: -0.3}, (-0.002, 0.005, -0.00025, -0.000625, 0.000125)),
+}
+# Case c (#214): case a's constants and loadings; the first three residuals per leg chosen,
+# the last two solved from Σ w·e = 0 and Σ w·MKT·e = 0 (exact in fractions).
+CASE_C: Final = {
+    BBB: LegModel(0.001, {MKT: 1.2}, (-0.005, -0.005, -0.002, -0.0015, 0.00171875)),
+    AAA: LegModel(-0.002, {MKT: 0.8}, (-0.005, -0.005, 0.002, 0.0015, -0.00078125)),
 }
 FIRST_LOG_CLOSE: Final = {BBB: 4.0, AAA: 3.5, MKT: 6.0, SEC: 3.0}
 # An instrument with a bar on 03-10 splits its return over the gap into these two parts.
@@ -228,7 +240,7 @@ def factor_model(two_factors: bool = False, **changes: Any) -> dict[str, Any]:
 
 
 def hedge(**changes: Any) -> dict[str, Any]:
-    # The factor window (D18 on #212).
+    # The factor window: lookback = factor_model.lookback + 1, the bound of D9 on #212.
     return {"kind": "ols", "lookback": 7, "min_observations": 5} | changes
 
 
@@ -551,6 +563,108 @@ def test_a_factor_with_constant_returns_keeps_the_previous_fit(
         assert_model(parsed, CASE_A)
 
 
+# --- #214, test 1: a hedge window shorter than the factor window -------------------------
+#
+# Case c, hedge lookback 5 and min_observations 3: the hedge window of the refit of 03-13 is
+# 03-09..03-13, its valid levels those of 03-09, 11, 12, 13 (AAA has no bar on 03-10) with
+# the factor window's origin: BBB -0.01, -0.012, -0.0135, -0.01178125; AAA -0.01, -0.008,
+# -0.0065, -0.00728125. Level fit: β = -0.9078324358, mean -0.0190333249, sd 0.0004478839
+# (0.31 of the BBB levels' sd). z (BBB steps -0.002, +0.0005, +0.0015): 03-13 +1.433;
+# 03-16 -3.032: open long; 03-17 -1.916; 03-18 +1.433: close.
+# Each wrong hedge window changes the level fit (scratch model, β / mean / sd):
+# the factor window 1.259 / -0.000993 / 0.00287, no intent; the last 5 valid levels instead
+# of calendar sessions 0.726 / -0.00512 / 0.00301, no intent; the factor window's first 5
+# sessions 1.159 / -0.0000881 / 0.00188; levels cumulated again from the hedge window's
+# start (D3 on #214) β and sd unchanged, mean +0.0000450 (+42.6 sd), open on 03-13.
+
+STEPS_C: Final = {
+    day(16): Step(-0.002, 0.0, 0.0005),
+    day(17): Step(0.0005, 0.0, 0.002),
+    day(18): Step(0.0015, 0.0, -0.001),
+    day(19): Step(0.0, 0.0, 0.001),
+}
+FIT_C: Final = (-0.9078324357538695, -0.01903332489970037, 0.00044788390546120866)
+
+
+def test_a_hedge_window_shorter_than_the_factor_window_fits_its_own_levels(
+    data_root: Path,
+) -> None:
+    snapshot_id = snapshot(data_root, Design(CASE_C, STEPS_C))
+    strategy_params = params(hedge=hedge(lookback=5, min_observations=3))
+    tables = tables_of(data_root, config(snapshot_id, day(19), strategy_params))
+    assert records(tables) == [
+        ("pair-1", day(16), OPEN, PASSED),
+        ("pair-1", day(18), CLOSE, PASSED),
+    ]
+    parsed = reference(tables, "pair-1")
+    assert_model(parsed, CASE_C)
+    assert_fit(parsed, day(13), *FIT_C)
+
+
+# --- #214, test 2: the hedge window needs hedge.min_observations valid levels ------------
+#
+# Case c, hedge lookback 4 and min_observations 3. The refit of 03-13 fits the levels of
+# 03-11, 12, 13. MKT has no bar on 03-17 and 03-18: the hedge window of the refit of 03-20
+# (03-17..03-20) holds 2 valid levels and the refit keeps the fit of 03-13, while its factor
+# window holds 4 returns. Positive control: MKT has no bar on 03-17 only, 3 valid levels,
+# and the open records the refit of 03-20. |z| < 2 before 03-23 under either fit; BBB -0.004
+# on 03-23 opens. The factor model's count (4) or count + 1 (5) for the hedge, or `>`
+# instead of `>=`, refuse the refit of 03-13 as well: no intent in either variant.
+
+STEPS_2: Final = {
+    day(16): Step(-0.001, 0.0, 0.002),
+    day(17): Step(0.002, -0.0015, -0.003),
+    day(18): Step(0.0015, -0.001, 0.001),
+    day(19): Step(0.0, 0.001, 0.004),
+    day(20): Step(-0.002, 0.002, -0.002),
+    day(23): Step(-0.004, 0.0, 0.001),
+}
+
+
+@pytest.mark.parametrize(
+    ("no_mkt_bar", "refit"),
+    [((day(17), day(18)), day(13)), ((day(17),), day(20))],
+)
+def test_a_refit_needs_hedge_min_observations_levels_in_the_hedge_window(
+    data_root: Path, no_mkt_bar: tuple[Session, ...], refit: Session
+) -> None:
+    missing = {s: frozenset({MKT}) for s in no_mkt_bar}
+    snapshot_id = snapshot(data_root, Design(CASE_C, STEPS_2, missing=missing))
+    strategy_params = params(hedge=hedge(lookback=4, min_observations=3))
+    tables = tables_of(data_root, config(snapshot_id, day(23), strategy_params))
+    assert records(tables) == [("pair-1", day(23), OPEN, PASSED)]
+    assert reference(tables, "pair-1")["refit_session"] == refit.isoformat()
+
+
+# --- #214, test 3: min_history with hedge.min_observations > factor_model's + 1 ----------
+#
+# Hedge lookback 7 and min_observations 6: min_history = max(4 + 1, 6) = 6. History from
+# 03-09 holds 5 sessions and fails; from 03-06 the run passes the check (6 sessions; its
+# window holds 5 valid levels < 6, so no fit and no intent). min_history from the factor
+# model alone (5) runs from 03-09.
+
+HEDGE_6: Final = hedge(min_observations=6)
+
+
+def test_min_history_covers_hedge_min_observations(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
+    assert_fails_without_run_result(
+        config(snapshot_id, day(19), params(hedge=HEDGE_6), history_start=day(9)),
+        data_root,
+        RunError,
+        re.escape(
+            "[history_start, period_start] = [2026-03-09, 2026-03-13] holds 5 sessions, "
+            "the strategy needs min_history 6"
+        ),
+    )
+
+
+def test_a_history_of_min_history_sessions_runs(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
+    run_config = config(snapshot_id, day(19), params(hedge=HEDGE_6), history_start=day(6))
+    assert records(tables_of(data_root, run_config)) == []
+
+
 # --- Test 7: refusals through the run config ---------------------------------------------
 
 FACTOR_MODEL_KEYS: Final = (
@@ -633,14 +747,11 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
             {"z_score": {"kind": "rolling", "lookback": 20, "min_observations": 15}},
             "z_score: kind must be one of ['frozen'], got 'rolling'",
         ),
-        # Until the hedge has its own window (#214), it is the factor window (D18 on #212).
+        # The hedge window lies inside the factor window (D9 on #212); lookback 7 is the
+        # configuration of every other test, the accepting case (D5 on #214).
         (
-            {"hedge": hedge(lookback=6)},
-            "hedge: lookback must equal factor_model.lookback + 1 (7), got 6",
-        ),
-        (
-            {"hedge": hedge(min_observations=4)},
-            "hedge: min_observations must equal factor_model.min_observations + 1 (5), got 4",
+            {"hedge": hedge(lookback=8)},
+            "hedge: lookback must be <= factor_model.lookback + 1 (7), got 8",
         ),
     ],
 )

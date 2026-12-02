@@ -7,12 +7,14 @@ sessions of the data view; a session is valid if both legs and every factor have
 between consecutive valid sessions, a multi-session return over invalid ones. Per leg one
 weighted least-squares regression on a constant and the factors' returns with decay
 weights (module `factor_model`); the residual levels are the cumulative residual returns,
-0 at the window's first valid session. The level fit, the z-score, the decisions with the
-unwind policy and the exits come from the pair signal (module `pair_signal`; #194), on
-the residual levels.
+0 at the factor window's first valid session. The level fit runs on the residual levels in
+the hedge window: the last `hedge.lookback` calendar sessions, ending at the refit session.
+Those levels keep the factor window's origin (D6, D14 on #212; D2 on #214). The level fit,
+the z-score, the decisions with the unwind policy and the exits come from the pair signal
+(module `pair_signal`; #194), on the residual levels.
 
-The fitted state keeps the constants and loadings and the anchor: the window's last valid
-session and both legs' residual levels there. At a decision, a leg's residual level is
+The fitted state keeps the constants and loadings and the anchor: the factor window's last
+valid session and both legs' residual levels there. At a decision, a leg's residual level is
 the anchor level plus its residual returns from the anchor to the decision session under
 the fitted state's constant and loadings, so an `open` freezes the whole model for its
 intent (D5 on #19; D8 on #18).
@@ -80,17 +82,12 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
     pair = pair_param(params["pair"])
     factor_model = factor_model_param(params["factor_model"], pair)
     hedge = hedge_param(params["hedge"])
-    # Until the hedge has its own window (#214), the level fit runs on the factor window:
-    # its levels are one more than the window's returns (D18 on #212).
-    if hedge.lookback != factor_model.lookback + 1:
+    # The hedge window lies inside the factor window, which spans factor_model.lookback + 1
+    # sessions (D9 on #212).
+    if hedge.lookback > factor_model.lookback + 1:
         raise ValueError(
-            "hedge: lookback must equal factor_model.lookback + 1 "
+            "hedge: lookback must be <= factor_model.lookback + 1 "
             f"({factor_model.lookback + 1}), got {hedge.lookback!r}"
-        )
-    if hedge.min_observations != factor_model.min_observations + 1:
-        raise ValueError(
-            "hedge: min_observations must equal factor_model.min_observations + 1 "
-            f"({factor_model.min_observations + 1}), got {hedge.min_observations!r}"
         )
     z_score_group = z_score_param(params["z_score"])
     entry_z, exit_z = threshold_params(params["entry_z"], params["exit_z"])
@@ -102,8 +99,8 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
 @dataclass(frozen=True, slots=True)
 class _FittedState:
     """A valid refit: its session, the level fit of the residual levels, per leg the
-    constant and loadings, and the anchor (the window's last valid session and both legs'
-    residual levels there). The leg and factor IDs key the strategy reference."""
+    constant and loadings, and the anchor (the factor window's last valid session and both
+    legs' residual levels there). The leg and factor IDs key the strategy reference."""
 
     refit_session: Session
     level_fit: LevelFit
@@ -166,9 +163,8 @@ class ResidualPairsTrading:
       - `half_life`: int ≥ 1, the decay half-life in calendar sessions (D3 on #195).
     - `hedge`: a table with `kind` `"ols"`, OLS with intercept on the residual levels, the
       only kind so far; `lookback` and `min_observations` as in `PairsTrading`, counted in
-      levels. Until the hedge has its own window (#214), the level fit runs on the factor
-      window: `lookback` = `factor_model.lookback` + 1 and `min_observations` =
-      `factor_model.min_observations` + 1 (D18 on #212).
+      levels, and `lookback` ≤ `factor_model.lookback` + 1: the hedge window, the last
+      `lookback` calendar sessions, lies inside the factor window (D9 on #212).
     - `z_score`: a table with `kind` `"frozen"`, the only kind so far and without further
       keys: the spread's mean and standard deviation over the hedge window at the refit,
       kept per intent.
@@ -176,13 +172,13 @@ class ResidualPairsTrading:
     - `exits`: an array of exit specs as in the module `exits`; `[]` is an explicit value.
 
     The refit schedule is the strategy entry's. `min_history` is
-    `factor_model.min_observations` + 1, since a return needs the close before it; the
-    required instruments are the pair and the factors; the price basis is
-    `split_adjusted`. A refit is valid with at least `factor_model.min_observations`
-    returns, a full-rank leg regression (D2 on #195) and a valid level fit with at least
-    `hedge.min_observations` levels (D8 on #161); otherwise the previous fitted state
-    stays. A decision session that is not valid gives no entry and no z-score exit; the
-    unwind and the exit specs still act (#194).
+    max(`factor_model.min_observations` + 1, `hedge.min_observations`): a return needs the
+    close before it, a level only its own session's closes (D14 on #212); the required
+    instruments are the pair and the factors; the price basis is `split_adjusted`. A refit
+    is valid with a full-rank leg regression (D2 on #195) and a valid level fit with at
+    least `hedge.min_observations` levels in the hedge window (D8 on #161); otherwise the
+    previous fitted state stays. A decision session that is not valid gives no entry and no
+    z-score exit; the unwind and the exit specs still act (#194).
     """
 
     @classmethod
@@ -206,6 +202,7 @@ class ResidualPairsTrading:
         self._lookback = p.factor_model.lookback
         self._min_observations = p.factor_model.min_observations
         self._half_life = p.factor_model.half_life
+        self._hedge_lookback = p.hedge.lookback
         self._hedge_min_observations = p.hedge.min_observations
         self._signal = PairSignal[_FittedState](self._pair, p.entry_z, p.exit_z, p.exits)
 
@@ -215,7 +212,7 @@ class ResidualPairsTrading:
 
     @property
     def min_history(self) -> int:
-        return self._min_observations + 1
+        return max(self._min_observations + 1, self._hedge_min_observations)
 
     @property
     def required_instruments(self) -> frozenset[Instrument]:
@@ -241,10 +238,11 @@ class ResidualPairsTrading:
             return None
         cumulative = np.cumsum(_residuals(returns, leg_fits), axis=0)
         levels = np.vstack([np.zeros((1, 2)), cumulative])
-        # One level point more than returns: the 0 at the window's first valid session.
-        level_fit = fit_levels(
-            levels, np.ones(len(levels), dtype=np.bool_), self._hedge_min_observations
-        )
+        # Level 0 belongs to the first valid session, level k to ends[k-1] (D2 on #214). The
+        # hedge window is the last hedge.lookback calendar sessions up to the refit session
+        # (D6 on #212); its levels keep the factor window's origin (D14 on #212).
+        in_hedge_window = np.flatnonzero(valid) >= len(index) - self._hedge_lookback
+        level_fit = fit_levels(levels, in_hedge_window, self._hedge_min_observations)
         if level_fit is None:
             return None
         return _FittedState(
@@ -253,7 +251,7 @@ class ResidualPairsTrading:
             self._pair,
             self._factors,
             leg_fits,
-            # A valid level fit has at least 4 points, so the window has returns.
+            # A valid level fit has at least 3 levels, so the window has returns.
             sessions[ends[-1]],
             (float(levels[-1, 0]), float(levels[-1, 1])),
         )
