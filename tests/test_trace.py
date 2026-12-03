@@ -19,7 +19,8 @@ from tests.components.trace_strategy import DECLARATION_FAULTS, RECORD_FAULTS
 from tests.schema_pins import arrow_columns, canonical_digest, pin_message
 from tests.synthetic_paths import constant
 from tests.synthetic_snapshots import build_snapshot
-from tests.test_walking_skeleton import S1, S2, SESSIONS, make_config
+from tests.test_repeat_runs import files_of, nondeterministic_config
+from tests.test_walking_skeleton import S1, S2, S3, S4, SESSIONS, make_config
 from windtunnel.decision_pipeline import DecisionPipelineError
 from windtunnel.kernel import (
     RefitSchedule,
@@ -35,11 +36,13 @@ from windtunnel.persistence import (
     TraceManifest,
     read_trace,
     store_trace,
+    trace_kind_dir,
 )
-from windtunnel.persistence.trace_store import ARROW_TYPES, FRAMEWORK_COLUMNS, trace_kind_dir
-from windtunnel.run import run
+from windtunnel.persistence.trace_store import ARROW_TYPES, FRAMEWORK_COLUMNS
+from windtunnel.run import OnExistingRun, RunError, run
 
 STRATEGY_ID = "tracer"
+ALL_KINDS = frozenset({"decision", "refit"})
 
 
 @pytest.fixture
@@ -78,13 +81,14 @@ def test_a_run_whose_records_match_their_schemas_succeeds(
     assert not (completed.run_dir / "trace").exists()
 
 
+@pytest.mark.parametrize("selection", [frozenset(), ALL_KINDS], ids=["unselected", "selected"])
 @pytest.mark.parametrize("fault", sorted(RECORD_FAULTS))
 def test_a_record_that_breaks_its_schema_fails_the_run(
-    data_root: Path, snapshot_id: str, fault: str
+    data_root: Path, snapshot_id: str, fault: str, selection: frozenset[str]
 ) -> None:
     kind = {"undeclared_kind": "other", "refit_bool_as_int": "refit"}.get(fault, "decision")
     with pytest.raises(DecisionPipelineError) as caught:
-        run(tracing_config(snapshot_id, fault), data_root=data_root)
+        run(tracing_config(snapshot_id, fault), data_root=data_root, trace=selection)
     message = str(caught.value)
     assert message.startswith(f"strategy '{STRATEGY_ID}', trace kind '{kind}', session {S2}: ")
     assert RECORD_FAULTS[fault] in message
@@ -172,3 +176,165 @@ def test_the_reader_refuses_another_trace_schema_version(tmp_path: Path) -> None
     manifest.write_text(json.dumps({**stored, "trace_schema_version": 2}))
     with pytest.raises(PersistenceError, match=r"trace_schema_version 2, only 1 is read"):
         read_trace(tmp_path, "s", "k")
+
+
+# --- the run option and the repeat-run rules (ADR 0004, ADR 0006; D4, D10 on #41) ------
+
+DECISION_ROWS = (
+    {"session": S1, "intent_id": None, "seen": S1, "count": 1, "ratio": None, "flag": False,
+     "label": None},
+    {"session": S2, "intent_id": "i2", "seen": S2, "count": 2, "ratio": 0.5, "flag": True,
+     "label": "d2"},
+    {"session": S3, "intent_id": None, "seen": S3, "count": 3, "ratio": 0.75, "flag": False,
+     "label": "d3"},
+    {"session": S4, "intent_id": "i4", "seen": S4, "count": 4, "ratio": 1.0, "flag": True,
+     "label": "d4"},
+)  # fmt: skip
+REFIT_ROWS = tuple(
+    {"session": s, "intent_id": None, "refits": n} for n, s in enumerate((S1, S2, S3, S4), 1)
+)
+
+
+def logs(data_root: Path) -> list[Path]:
+    directory = data_root / "logs"
+    return sorted(directory.iterdir()) if directory.exists() else []
+
+
+def test_the_selected_kinds_round_trip_through_the_reader(
+    data_root: Path, snapshot_id: str
+) -> None:
+    completed = run(tracing_config(snapshot_id), data_root=data_root, trace=ALL_KINDS)
+
+    decision = read_trace(completed.run_dir, STRATEGY_ID, "decision")
+    refit = read_trace(completed.run_dir, STRATEGY_ID, "refit")
+    assert decision.manifest == TraceManifest(1, "strategy", STRATEGY_ID, "decision")
+    assert decision.columns == ("session", "intent_id", "seen", "count", "ratio", "flag", "label")
+    assert decision.rows == DECISION_ROWS
+    assert refit.manifest == TraceManifest(1, "strategy", STRATEGY_ID, "refit")
+    assert refit.columns == ("session", "intent_id", "refits")
+    assert refit.rows == REFIT_ROWS
+    assert sorted(p.name for p in (completed.run_dir / "trace" / "strategy").iterdir()) == [
+        STRATEGY_ID
+    ]
+
+
+def test_only_the_selected_kinds_are_stored_and_unselected_stored_kinds_stay(
+    data_root: Path, snapshot_id: str
+) -> None:
+    config = tracing_config(snapshot_id)
+    first = run(config, data_root=data_root, trace=frozenset({"decision"}))
+    kinds = first.run_dir / "trace" / "strategy" / STRATEGY_ID
+    assert sorted(p.name for p in kinds.iterdir()) == ["decision"]
+    before = files_of(kinds / "decision")
+
+    second = run(config, data_root=data_root, trace=frozenset({"refit"}))
+
+    assert second.outcome is RunOutcome.REPRODUCED
+    assert sorted(p.name for p in kinds.iterdir()) == ["decision", "refit"]
+    assert files_of(kinds / "decision") == before
+    assert read_trace(second.run_dir, STRATEGY_ID, "refit").rows == REFIT_ROWS
+
+
+def test_an_equal_stored_kind_is_reused(data_root: Path, snapshot_id: str) -> None:
+    config = tracing_config(snapshot_id)
+    first = run(config, data_root=data_root, trace=ALL_KINDS)
+    before = files_of(first.run_dir)
+
+    second = run(config, data_root=data_root, trace=ALL_KINDS)
+
+    assert second.outcome is RunOutcome.REPRODUCED
+    assert files_of(first.run_dir) == before
+    path = trace_kind_dir(first.run_dir, STRATEGY_ID, "decision")
+    assert f"trace kind decision of strategy {STRATEGY_ID} reused, equal: {path}" in (
+        logs(data_root)[-1].read_text(encoding="utf-8")
+    )
+
+
+def test_a_different_stored_kind_fails_the_run_and_stays(data_root: Path, snapshot_id: str) -> None:
+    entry = StrategyEntry(
+        id="flipper",
+        component="tests.components.trace_strategy:FlipTraceStrategy",
+        refit_schedule=RefitSchedule.NEVER,
+        params={},
+    )
+    config = replace(make_config(snapshot_id, ()), strategies=(entry,))
+    first = run(config, data_root=data_root, trace=frozenset({"flip"}))
+    before = files_of(first.run_dir)
+
+    with pytest.raises(PersistenceError) as caught:
+        run(config, data_root=data_root, trace=frozenset({"flip"}))
+
+    path = trace_kind_dir(first.run_dir, "flipper", "flip")
+    assert str(caught.value) == (
+        f"{path}: the stored trace kind 'flip' of strategy 'flipper' differs from the one of "
+        "this run; it is never overwritten"
+    )
+    assert files_of(first.run_dir) == before
+
+
+def test_no_trace_is_stored_after_a_fingerprint_mismatch(data_root: Path, snapshot_id: str) -> None:
+    config = nondeterministic_config(snapshot_id)
+    first = run(config, data_root=data_root)
+
+    with pytest.raises(RunError, match="non-deterministic"):
+        run(config, data_root=data_root, trace=frozenset({"flip"}))
+
+    (mismatch_dir,) = (data_root / "runs" / ".mismatch").iterdir()
+    assert not (first.run_dir / "trace").exists()
+    assert not (mismatch_dir / "trace").exists()
+
+
+def test_a_selected_kind_no_component_declares_fails_the_run(
+    data_root: Path, snapshot_id: str
+) -> None:
+    with pytest.raises(RunError) as caught:
+        run(
+            tracing_config(snapshot_id),
+            data_root=data_root,
+            trace=frozenset({"decision", "nope"}),
+        )
+    message = str(caught.value)
+    assert message == (
+        "trace selects kinds no component of the run declares: nope; declared: decision, refit"
+    )
+    log = run_log(data_root)
+    assert message in log
+    assert "session " not in log
+    assert not (data_root / "runs").exists() or not any((data_root / "runs").iterdir())
+
+
+@pytest.mark.parametrize("trace", ["decision", frozenset({1}), {"decision"}])
+def test_a_trace_option_that_is_not_a_frozenset_of_str_is_refused_before_the_run_id(
+    data_root: Path, snapshot_id: str, trace: object
+) -> None:
+    with pytest.raises(RunError, match=r"^trace must be a frozenset of str, got "):
+        run(tracing_config(snapshot_id), data_root=data_root, trace=trace)  # type: ignore[arg-type]  # the fault
+    assert logs(data_root) == []
+    assert not (data_root / "runs").exists()
+
+
+def test_skip_with_a_trace_selection_is_refused_before_the_run_id(
+    data_root: Path, snapshot_id: str
+) -> None:
+    config = tracing_config(snapshot_id)
+    first = run(config, data_root=data_root)
+    before, logs_before = files_of(first.run_dir), logs(data_root)
+
+    with pytest.raises(RunError) as caught:
+        run(
+            config,
+            data_root=data_root,
+            on_existing_run=OnExistingRun.SKIP,
+            trace=frozenset({"decision"}),
+        )
+
+    assert str(caught.value) == (
+        "trace ['decision'] with on_existing_run skip: skip does not run, so it cannot store "
+        "trace records; use verify"
+    )
+    assert logs(data_root) == logs_before
+    assert files_of(first.run_dir) == before
+    # Positive control: skip without a selection runs to a log of its own.
+    skipped = run(config, data_root=data_root, on_existing_run=OnExistingRun.SKIP)
+    assert skipped.outcome is RunOutcome.SKIPPED
+    assert len(logs(data_root)) == len(logs_before) + 1

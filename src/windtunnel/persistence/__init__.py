@@ -32,6 +32,7 @@ from windtunnel.persistence.trace_store import (
     TraceTable,
     read_trace,
     store_trace,
+    trace_kind_dir,
 )
 
 __all__ = [
@@ -55,6 +56,7 @@ __all__ = [
     "read_trace",
     "store_trace",
     "stored_run_dir",
+    "trace_kind_dir",
     "write_artifact",
     "write_run_result",
 ]
