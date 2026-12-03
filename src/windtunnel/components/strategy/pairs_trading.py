@@ -24,6 +24,8 @@ from numpy.typing import NDArray
 
 from windtunnel.components.strategy.exits import TimeStop, exit_specs
 from windtunnel.components.strategy.pair_signal import (
+    SIGNAL,
+    SIGNAL_SCHEMA,
     HedgeParams,
     LevelFit,
     PairSignal,
@@ -183,8 +185,7 @@ class PairsTrading:
 
     @property
     def trace_kinds(self) -> Mapping[str, TraceSchema]:
-        """None yet; its trace kinds come with #226."""
-        return {}
+        return {SIGNAL: SIGNAL_SCHEMA}
 
     def refit(self, ctx: RefitContext) -> None:
         """Replace the fitted state by a valid fit of the window; otherwise keep it."""
