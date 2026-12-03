@@ -21,6 +21,8 @@ after the anchor, the anchor level plus the residual returns that end after the 
 to s; before the anchor, the anchor level minus the residual returns that end after s up
 to the anchor. The returns run between consecutive valid sessions, so an `open` freezes the
 whole model for its intent (D5 on #19; D8 on #18).
+
+Its trace kind is the pair signal's `signal` (module `pair_signal`; #226).
 """
 
 from __future__ import annotations
@@ -44,6 +46,8 @@ from windtunnel.components.strategy.factor_model import (
     residual_returns,
 )
 from windtunnel.components.strategy.pair_signal import (
+    SIGNAL,
+    SIGNAL_SCHEMA,
     HedgeParams,
     LevelFit,
     PairSignal,
@@ -230,8 +234,7 @@ class ResidualPairsTrading:
 
     @property
     def trace_kinds(self) -> Mapping[str, TraceSchema]:
-        """None yet; its trace kinds come with #226."""
-        return {}
+        return {SIGNAL: SIGNAL_SCHEMA}
 
     def refit(self, ctx: RefitContext) -> None:
         """Replace the fitted state by a valid fit of the window; otherwise keep it."""

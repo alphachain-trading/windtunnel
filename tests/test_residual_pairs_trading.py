@@ -62,11 +62,14 @@ from tests.test_pairs_trading import (
     PASSED,
     REL,
     allocations,
+    assert_actions_follow_the_audit_trail,
     filled,
     open_record,
     open_weights,
     records,
+    row_at,
     time_stop,
+    traced,
 )
 from tests.test_run_preconditions import assert_fails_without_run_result
 from tests.test_walking_skeleton import run_leaves_nothing
@@ -454,6 +457,24 @@ def test_an_open_intent_keeps_the_model_of_its_entry(data_root: Path) -> None:
         ("pair-1", day(24), CLOSE, PASSED),
     ]
     assert_fit(reference(tables, "pair-1"), day(13), *CASES["a"][2])
+
+
+# The trace kind `signal` of the pair signal (#226): in the path above, the refit of 03-20
+# replaces the current fitted state while pair-1 is held, so from 03-20 the entry z-score
+# under it differs from the exit z-score under the intent's fit of 03-13. Without the kind
+# declared, the selection {signal} fails the run before the first step
+# (`test_a_selected_kind_no_component_declares_fails_the_run` in `tests/test_trace.py`).
+
+
+def test_the_signal_trace_kind_is_stored(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_3))
+    traced_run = traced(data_root, config(snapshot_id, day(25), params()), frozenset({"signal"}))
+    assert_actions_follow_the_audit_trail(traced_run)
+    rows = traced_run.trace["signal"]
+    for session in (day(20), day(23)):
+        row = row_at(rows, session)
+        assert (row["fit_session"], row["intent_id"]) == (day(20), "pair-1")
+        assert row["z_score"] != row["exit_z_score"]
 
 
 # --- Test 4: a decision session without a valid factor close -----------------------------

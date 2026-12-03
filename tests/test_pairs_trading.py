@@ -56,7 +56,7 @@ from windtunnel.kernel import (
     Session,
     StrategyEntry,
 )
-from windtunnel.persistence import read_run_result
+from windtunnel.persistence import read_run_result, read_trace
 from windtunnel.run import RunError, run
 from windtunnel.snapshot import Bar, Dividend
 
@@ -1416,3 +1416,266 @@ def test_a_pair_instrument_outside_the_universe_fails_the_run(data_root: Path) -
         RunError,
         re.escape("the strategy requires instruments not in the universe: CCC"),
     )
+
+
+# --- Trace kinds (#226; D3, D12 on #220) --------------------------------------------------
+#
+# Four fixtures run once with the trace selection TRACE; every case of the trace kinds
+# occurs in one of them (D6 on #226):
+# - "path A" (scenario A): the refit of 03-13 inside the holding period of pair-1 gives
+#   β 0.45, mean 1.133, sd sqrt(103/1500000); under it 03-16 (2.5958, 3.2) has
+#   z = (2.5958 - 1.44 - 1.133) / 0.0082865 = +2.7515 >= entry_z: short, blocked by the
+#   active intent, whose own z there is (2.5958 - 1.6 - 1) / 0.0141421 = -0.2970, the
+#   z-score exit. An entry z under the intent's fit gives -0.297 and no side.
+# - "path B" (scenario B, missing bars): the refits of 03-05 and 03-13 are invalid (3
+#   valid sessions < 4), so the fit of 03-06 is the current one from 03-06 to 03-20; a
+#   fit session taken from the last refit call gives 03-13 from 03-13 on.
+# - "cooldown" (time stop test 3, "invalid refit", `until_refit`): pair-1 opens on 03-10
+#   and is stopped on 03-11; LOW on 03-12, 03-13 and 03-16 has z -2.121 under the fit of
+#   03-06, which the invalid refit of 03-13 keeps: long, blocked by the cooldown; the
+#   valid refit of 03-20 lifts it and LOW opens pair-2 on 03-23.
+# - "unwind" (scenario E, test 3): AAA's open of pair-1 expires on 03-11, where z is
+#   (2.57 - 1.6 - 1) / 0.0141421 = -2.121: long, blocked by the unwind, no exit z-score.
+# The levels are the log closes of the paths (no dividends); a session with one leg's close
+# missing is invalid for the pair, so both legs' levels are None there.
+
+TRACE: Final = frozenset({"fit", "levels", "signal"})
+
+
+@dataclass(frozen=True, slots=True)
+class Traced:
+    """A run's result tables and its stored trace kinds, by kind, rows in emission order."""
+
+    tables: ResultTables
+    trace: dict[str, tuple[dict[str, object], ...]]
+
+
+def traced(data_root: Path, run_config: RunConfig, kinds: frozenset[str] = TRACE) -> Traced:
+    run_dir = run(run_config, data_root=data_root, trace=kinds).run_dir
+    (strategy_id,) = (s.id for s in run_config.strategies)
+    return Traced(
+        read_run_result(run_dir).tables,
+        {k: read_trace(run_dir, strategy_id, k).rows for k in kinds},
+    )
+
+
+PATH_UNWIND: Final = with_days(Day(day(11), "2.57", NullOpen("3.2")), Day(day(12), "2.42", "2.9"))
+TRACED_RUNS: Final = {
+    "path A": (PATH_A, day(16), params()),
+    "path B": (PATH_B, day(20), params(hedge=hedge(lookback=5, min_observations=4))),
+    "cooldown": (COOLDOWN_PATHS["invalid refit"], day(23), with_time_stop(1, "until_refit")),
+    "unwind": (PATH_UNWIND, day(12), params()),
+}
+
+
+@pytest.fixture(scope="module")
+def traced_runs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Traced]:
+    runs = {}
+    for name, (path, period_end, strategy_params) in TRACED_RUNS.items():
+        data_root = tmp_path_factory.mktemp("traced") / "data"
+        snapshot_id = snapshot(data_root, path)
+        runs[name] = traced(
+            data_root, config(snapshot_id, day(2), day(5), period_end, strategy_params)
+        )
+    return runs
+
+
+def row_at(rows: tuple[dict[str, object], ...], session: Session) -> dict[str, object]:
+    (row,) = [r for r in rows if r["session"] == session]
+    return row
+
+
+def assert_actions_follow_the_audit_trail(traced: Traced) -> None:
+    """`signal.action` is the lifecycle of the audit record of its session, else `none`."""
+    lifecycles: dict[object, str] = {
+        r.session: r.lifecycle.value for r in traced.tables.audit_records
+    }
+    rows = traced.trace["signal"]
+    assert [(r["session"], r["action"]) for r in rows] == [
+        (r["session"], lifecycles.get(r["session"], "none")) for r in rows
+    ]
+
+
+# (session, fit_session, side, blocked, action, intent_id) of every decision.
+type SignalRow = tuple[Session, Session | None, str | None, str | None, str, str | None]
+
+P1, P2 = "pair-1", "pair-2"
+LONG, SHORT = "long", "short"
+SIGNAL_ROWS: Final[dict[str, list[SignalRow]]] = {
+    "path A": [
+        (day(5), day(5), None, None, "none", None),
+        (day(6), day(6), None, None, "none", None),
+        (day(9), day(6), None, None, "none", None),
+        (day(10), day(6), LONG, None, "open", P1),
+        (day(11), day(6), None, None, "none", P1),
+        (day(12), day(6), None, None, "none", P1),
+        (day(13), day(13), None, None, "none", P1),
+        (day(16), day(13), SHORT, "active_intent", "close", P1),
+    ],
+    "path B": [
+        (day(5), None, None, None, "none", None),
+        (day(6), day(6), None, None, "none", None),
+        (day(9), day(6), None, None, "none", None),
+        (day(10), day(6), None, None, "none", None),
+        (day(11), day(6), None, None, "none", None),
+        (day(12), day(6), None, None, "none", None),
+        (day(13), day(6), None, None, "none", None),
+        (day(16), day(6), LONG, None, "open", P1),
+        (day(17), day(6), None, None, "none", P1),
+        (day(18), day(6), None, None, "none", P1),
+        (day(19), day(6), None, None, "close", P1),
+        (day(20), day(6), None, None, "none", None),
+    ],
+    "cooldown": [
+        (day(5), day(5), None, None, "none", None),
+        (day(6), day(6), None, None, "none", None),
+        (day(9), day(6), None, None, "none", None),
+        (day(10), day(6), LONG, None, "open", P1),
+        (day(11), day(6), LONG, "active_intent", "close", P1),
+        (day(12), day(6), LONG, "cooldown", "none", None),
+        (day(13), day(6), LONG, "cooldown", "none", None),
+        (day(16), day(6), LONG, "cooldown", "none", None),
+        (day(17), day(6), None, None, "none", None),
+        (day(18), day(6), None, None, "none", None),
+        (day(19), day(6), None, None, "none", None),
+        (day(20), day(20), None, None, "none", None),
+        (day(23), day(20), LONG, None, "open", P2),
+    ],
+    "unwind": [
+        (day(5), day(5), None, None, "none", None),
+        (day(6), day(6), None, None, "none", None),
+        (day(9), day(6), None, None, "none", None),
+        (day(10), day(6), LONG, None, "open", P1),
+        (day(11), day(6), LONG, "unwind", "close", P1),
+        (day(12), day(6), LONG, None, "open", P2),
+    ],
+}
+
+
+@pytest.mark.parametrize("name", list(SIGNAL_ROWS))
+def test_signal_records(traced_runs: dict[str, Traced], name: str) -> None:
+    traced = traced_runs[name]
+    rows = traced.trace["signal"]
+    assert [
+        (r["session"], r["fit_session"], r["side"], r["blocked"], r["action"], r["intent_id"])
+        for r in rows
+    ] == SIGNAL_ROWS[name]
+    assert_actions_follow_the_audit_trail(traced)
+
+
+def test_blocked_is_set_only_where_side_is_set(traced_runs: dict[str, Traced]) -> None:
+    rows = [r for traced in traced_runs.values() for r in traced.trace["signal"]]
+    assert all(r["side"] is not None for r in rows if r["blocked"] is not None)
+    # Positive control: decisions without a side that a reason would block, where a
+    # `blocked` set without a signal would show: an active intent (path A, 03-11) and the
+    # cooldown before the refit of 03-20 (03-17).
+    for name, session in (("path A", day(11)), ("cooldown", day(17))):
+        row = row_at(traced_runs[name].trace["signal"], session)
+        assert (row["side"], row["action"]) == (None, "none")
+
+
+def test_a_refit_inside_a_holding_period_blocks_an_entry_by_the_active_intent(
+    traced_runs: dict[str, Traced],
+) -> None:
+    row = row_at(traced_runs["path A"].trace["signal"], day(16))
+    sd = math.sqrt(103 / 1500000)
+    assert row["fit_session"] == day(13)
+    assert row["mean"] == pytest.approx(1.133, rel=REL)
+    assert row["standard_deviation"] == pytest.approx(sd, rel=REL)
+    assert row["z_score"] == pytest.approx((2.5958 - 0.45 * 3.2 - 1.133) / sd, rel=REL)
+    assert (row["side"], row["blocked"]) == (SHORT, "active_intent")
+    assert row["exit_z_score"] == pytest.approx(-0.0042 / math.sqrt(0.0002), rel=REL)
+
+
+def test_a_cooldown_blocks_an_entry_until_the_next_valid_refit(
+    traced_runs: dict[str, Traced],
+) -> None:
+    traced = traced_runs["cooldown"]
+    assert closes(traced.tables) == [(P1, day(11), "time_stop")]
+    rows = traced.trace["signal"]
+    for session in (day(12), day(13), day(16)):
+        row = row_at(rows, session)
+        assert row["z_score"] == pytest.approx(-0.03 / math.sqrt(0.0002), rel=REL)
+        assert (row["side"], row["blocked"], row["action"]) == (LONG, "cooldown", "none")
+    row = row_at(rows, day(23))
+    assert (row["fit_session"], row["action"], row["intent_id"]) == (day(20), "open", P2)
+
+
+def test_an_unwind_blocks_an_entry(traced_runs: dict[str, Traced]) -> None:
+    row = row_at(traced_runs["unwind"].trace["signal"], day(11))
+    assert row["z_score"] == pytest.approx(-0.03 / math.sqrt(0.0002), rel=REL)
+    assert (row["side"], row["blocked"], row["action"]) == (LONG, "unwind", "close")
+    assert row["exit_z_score"] is None
+    assert row["intent_id"] == P1
+
+
+def test_a_fit_record_per_refit_call_valid_or_not(traced_runs: dict[str, Traced]) -> None:
+    # Path B: refit calls at the first session of the period (03-05) and the last session
+    # of each ISO week (03-06, 03-13; 03-20 is the calendar's last session, never picked).
+    rows = traced_runs["path B"].trace["fit"]
+    assert [(r["session"], r["valid"], r["intent_id"]) for r in rows] == [
+        (day(5), False, None),
+        (day(6), True, None),
+        (day(13), False, None),
+    ]
+    for row in (rows[0], rows[2]):
+        assert (row["hedge_ratio"], row["mean"], row["standard_deviation"]) == (None, None, None)
+    assert rows[1]["hedge_ratio"] == pytest.approx(0.4, rel=REL)
+    assert rows[1]["mean"] == pytest.approx(1.2, rel=REL)
+    assert rows[1]["standard_deviation"] == pytest.approx(math.sqrt(0.0002), rel=REL)
+
+
+@pytest.mark.parametrize("name", list(TRACED_RUNS))
+def test_the_fit_of_each_open_is_its_refit_sessions_fit_record(
+    traced_runs: dict[str, Traced], name: str
+) -> None:
+    traced = traced_runs[name]
+    fits = {r["session"]: r for r in traced.trace["fit"]}
+    opens = [r.intent_id for r in traced.tables.audit_records if r.lifecycle == OPEN]
+    assert opens
+    for intent_id in opens:
+        parsed = reference(traced.tables, intent_id)
+        fit = fits[date.fromisoformat(parsed["refit_session"])]
+        assert fit["valid"] is True
+        assert fit["hedge_ratio"] == parsed["hedge_ratio"]
+
+
+def test_two_levels_records_per_decision_first_leg_first(traced_runs: dict[str, Traced]) -> None:
+    rows = traced_runs["path B"].trace["levels"]
+    expected = []
+    for d in PATH_B:
+        if d.session < day(5):
+            continue
+        valid = INVALID not in (d.first, d.second)
+        for instrument, cell in ((BBB, d.first), (AAA, d.second)):
+            assert isinstance(cell, str)
+            level = pytest.approx(float(cell), rel=REL) if valid else None
+            expected.append((d.session, None, str(instrument), level))
+    assert [(r["session"], r["intent_id"], r["instrument"], r["level"]) for r in rows] == expected
+    # The sessions with one leg's close missing: 03-09 (AAA), 03-11 and 03-18 (BBB).
+    assert [r["session"] for r in rows if r["level"] is None] == [
+        s for s in (day(9), day(11), day(18)) for _ in (BBB, AAA)
+    ]
+
+
+@pytest.mark.parametrize("name", list(TRACED_RUNS))
+def test_the_z_score_at_each_open_follows_from_the_levels_and_the_reference(
+    traced_runs: dict[str, Traced], name: str
+) -> None:
+    traced = traced_runs[name]
+    levels: dict[tuple[object, object], Any] = {
+        (r["session"], r["instrument"]): r["level"] for r in traced.trace["levels"]
+    }
+    opens = [r for r in traced.trace["signal"] if r["action"] == "open"]
+    assert opens
+    for row in opens:
+        assert isinstance(row["intent_id"], str)
+        parsed = reference(traced.tables, row["intent_id"])
+        first, second = levels[(row["session"], "BBB")], levels[(row["session"], "AAA")]
+        spread = first - parsed["hedge_ratio"] * second
+        z = (spread - parsed["mean"]) / parsed["standard_deviation"]
+        assert row["z_score"] == pytest.approx(z, rel=REL)
+        assert (row["mean"], row["standard_deviation"]) == (
+            parsed["mean"],
+            parsed["standard_deviation"],
+        )

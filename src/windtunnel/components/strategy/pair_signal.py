@@ -51,6 +51,19 @@ it, and a `close` sent again by the unwind keeps it.
 Exit reasons (#224): a `close` states `z_score_exit` for the z-score exit, the kind of the
 exit spec that fired (`time_stop`), or `unwind` for every `close` the unwind policy sends,
 including one sent again.
+
+Trace kind `signal` (#226; D12 on #220), declared by every user: one record per decision,
+written after its intents are fixed, with the intent ID of the active intent, or of the
+new intent on an `open`, otherwise None. Its fields: `fit_session`, the refit session of
+the current fitted state (None before the first valid refit); `z_score`, `mean` and
+`standard_deviation`, the z-score of the decision session under the current fitted state
+(the entry rule's) and the mean and standard deviation it used; `side`, `long` or `short`
+if the entry rule fires on that z-score; `blocked`, set exactly when `side` is set and
+the decision opened nothing: `unwind`, `active_intent` or `cooldown`, in that precedence;
+`exit_z_score`, the z-score under the active intent's fitted state, None without an active
+intent, while it is unwound, or without a z-score; `action`, `open`, `close` or `none`.
+The entry z-score is computed also while an intent is active, during the cooldown and
+during an unwind, and never changes a decision there.
 """
 
 from __future__ import annotations
@@ -58,14 +71,22 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Final, Protocol, assert_never
+from typing import Any, Final, Protocol, assert_never
 
 import numpy as np
 from numpy.typing import NDArray
 
 from windtunnel.components.strategy.exits import Cooldown, TimeStop, first_exit
 from windtunnel.components.strategy.param_groups import group_param
-from windtunnel.kernel import Instrument, ParamValue, Session, decimal_param, int_param
+from windtunnel.kernel import (
+    Instrument,
+    ParamValue,
+    Session,
+    TraceFieldType,
+    TraceSchema,
+    decimal_param,
+    int_param,
+)
 from windtunnel.strategy_interface import (
     CloseIntent,
     DecisionContext,
@@ -91,6 +112,19 @@ _Z_SCORE_KEYS: Final = {
 }
 # The smallest window with a nonzero residual after a fit with intercept and slope.
 _MIN_WINDOW: Final = 3
+
+# The trace kind of the pair signal, declared by both pair strategies (D2 on #226).
+SIGNAL: Final = "signal"
+SIGNAL_SCHEMA: Final[TraceSchema] = {
+    "fit_session": TraceFieldType.SESSION,
+    "z_score": TraceFieldType.FLOAT,
+    "mean": TraceFieldType.FLOAT,
+    "standard_deviation": TraceFieldType.FLOAT,
+    "side": TraceFieldType.STR,
+    "blocked": TraceFieldType.STR,
+    "exit_z_score": TraceFieldType.FLOAT,
+    "action": TraceFieldType.STR,
+}
 
 
 def pair_param(value: ParamValue) -> tuple[str, str]:
@@ -418,7 +452,7 @@ class _Entry[F: FittedState]:
 
 @dataclass(frozen=True, slots=True)
 class _CooldownBlock:
-    """The cooldown suppresses an entry, before its z-score is computed."""
+    """The cooldown suppresses an entry."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -495,20 +529,42 @@ class PairSignal[F: FittedState]:
     def decide(self, ctx: DecisionContext, levels_of: LevelsOf[F]) -> Sequence[Intent]:
         """The intents of a decision. `levels_of` gives both legs' levels over the last n
         calendar sessions up to and including the decision session under a fitted state,
-        and their validity; it is called at most once, and only when a rule needs the
-        z-score."""
-        return self._emit(ctx.session, self._evaluate(ctx, levels_of))
-
-    def _evaluate(self, ctx: DecisionContext, levels_of: LevelsOf[F]) -> _Evaluation[F]:
-        """Which rule acts at the decision; changes no state (D2 on #225)."""
+        and their validity; it is called at most twice: under the current fitted state, if
+        there is one, and under the active intent's, unless that intent is being unwound.
+        The decision's two z-scores come first; the rules then decide from them, and the
+        `signal` record is written after the intents are fixed (D1 on #226)."""
         active = [e for e in ctx.intent_book.values() if e.status is IntentStatus.ACTIVE]
+        # At most one: no open while an intent is active (D4 on #161).
+        entry = None
         if active:
-            # At most one: no open while an intent is active (D4 on #161).
             (entry,) = active
-            if _unwinding(entry):
+        unwinding = entry is not None and _unwinding(entry)
+        fitted = self._fitted
+        entry_z = None if fitted is None else self._z(fitted, levels_of)
+        exit_z = None
+        if entry is not None and not unwinding:
+            exit_z = self._z(self._opened[entry.intent_id].fitted, levels_of)
+        evaluation = self._evaluate(ctx, entry, unwinding, entry_z, exit_z)
+        intents = self._emit(ctx.session, evaluation)
+        self._record(ctx, entry, entry_z, exit_z, evaluation, intents)
+        return intents
+
+    def _evaluate(
+        self,
+        ctx: DecisionContext,
+        entry: IntentBookEntry | None,
+        unwinding: bool,
+        entry_z: _ZScore | None,
+        exit_z: _ZScore | None,
+    ) -> _Evaluation[F]:
+        """Which rule acts at the decision, from the active intent, whether it is being
+        unwound, the entry z-score under the current fitted state and the exit z-score
+        under the active intent's; changes no state (D2 on #225)."""
+        if entry is not None:
+            if unwinding:
                 return _Unwind(entry.intent_id)
-            return self._evaluate_exit(ctx, entry, levels_of)
-        return self._evaluate_entry(levels_of)
+            return self._evaluate_exit(ctx, entry, exit_z)
+        return self._evaluate_entry(entry_z)
 
     def _z(self, fitted: F, levels_of: LevelsOf[F]) -> _ZScore | None:
         """The decision session's z-score under `fitted`, or None."""
@@ -516,11 +572,11 @@ class PairSignal[F: FittedState]:
         return _z_score_of(self._z_score, fitted.level_fit, levels, valid)
 
     def _evaluate_exit(
-        self, ctx: DecisionContext, entry: IntentBookEntry, levels_of: LevelsOf[F]
+        self, ctx: DecisionContext, entry: IntentBookEntry, z: _ZScore | None
     ) -> _Evaluation[F]:
-        """The z-score exit, then the exit specs (D9 on #189)."""
+        """The z-score exit on `z`, the z-score under the intent's fitted state, then the
+        exit specs (D9 on #189)."""
         opened = self._opened[entry.intent_id]
-        z = self._z(opened.fitted, levels_of)
         if z is not None and _z_score_exit(z.value, opened.long, self._exit_z):
             return _ZScoreExit(entry.intent_id)
         fired = first_exit(self._exits, entry.open_session, ctx.data_view.sessions)
@@ -528,14 +584,15 @@ class PairSignal[F: FittedState]:
             return _NoAction()
         return _ExitSpec(entry.intent_id, fired)
 
-    def _evaluate_entry(self, levels_of: LevelsOf[F]) -> _Evaluation[F]:
+    def _evaluate_entry(self, z: _ZScore | None) -> _Evaluation[F]:
+        """The cooldown, then the entry rule on `z`, the z-score under the current fitted
+        state."""
         fitted = self._fitted
         if fitted is None:
             return _NoAction()
         stopped_on = self._cooldown_session
         if stopped_on is not None and fitted.refit_session <= stopped_on:
             return _CooldownBlock()
-        z = self._z(fitted, levels_of)
         if z is None:
             return _NoAction()
         long = _entry_side(z.value, self._entry_z)
@@ -568,3 +625,54 @@ class PairSignal[F: FittedState]:
                 return ()
             case _:
                 assert_never(evaluation)
+
+    def _record(
+        self,
+        ctx: DecisionContext,
+        entry: IntentBookEntry | None,
+        entry_z: _ZScore | None,
+        exit_z: _ZScore | None,
+        evaluation: _Evaluation[F],
+        intents: Sequence[Intent],
+    ) -> None:
+        """The `signal` record of the decision, from its z-scores, the rule that acted and
+        the intents it emitted."""
+        long = None if entry_z is None else _entry_side(entry_z.value, self._entry_z)
+        side = None if long is None else "long" if long else "short"
+        opened = [i.intent_id for i in intents if isinstance(i, OpenIntent)]
+        fitted = self._fitted
+        ctx.trace_sink.record(
+            SIGNAL,
+            {
+                "fit_session": None if fitted is None else fitted.refit_session,
+                "z_score": None if entry_z is None else entry_z.value,
+                "mean": None if entry_z is None else entry_z.mean,
+                "standard_deviation": None if entry_z is None else entry_z.standard_deviation,
+                "side": side,
+                "blocked": None if side is None else _blocked(evaluation),
+                "exit_z_score": None if exit_z is None else exit_z.value,
+                "action": "open" if opened else "close" if intents else "none",
+            },
+            opened[0] if opened else None if entry is None else entry.intent_id,
+        )
+
+
+def _blocked(evaluation: _Evaluation[Any]) -> str | None:
+    """Why a decision whose entry rule fires opened nothing, from the rule that acted;
+    None if the entry acted, which always opens.
+
+    With the entry rule firing there is a fitted state and a z-score, so without an active
+    intent and outside the cooldown the entry acts: `_NoAction` then means an active intent
+    that no exit closes. The precedence unwind, active intent, cooldown is `_evaluate`'s
+    order."""
+    match evaluation:
+        case _Entry():
+            return None
+        case _Unwind():
+            return "unwind"
+        case _ZScoreExit() | _ExitSpec() | _NoAction():
+            return "active_intent"
+        case _CooldownBlock():
+            return "cooldown"
+        case _:
+            assert_never(evaluation)

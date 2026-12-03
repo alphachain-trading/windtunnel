@@ -366,6 +366,7 @@ def test_a_golden_run_config_declares_trace_kinds() -> None:
         for n in GOLDEN_NAMES
     }
     assert kinds["stage1"] == {"decision"}
+    assert kinds["stage2"] == {"fit", "levels", "signal"}
 
 
 @pytest.mark.parametrize("all_first", [False, True], ids=["none_first", "all_first"])
