@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Final
 
-from windtunnel.kernel import Instrument, ParamValue
+from windtunnel.kernel import Instrument, ParamValue, TraceSchema
 from windtunnel.strategy_interface import (
     CloseIntent,
     DecisionContext,
@@ -47,6 +47,11 @@ class _NoIntents:
     def required_instruments(self) -> frozenset[Instrument]:
         """None; `NonFiniteStrategy` needs AAA."""
         return frozenset()
+
+    @property
+    def trace_kinds(self) -> Mapping[str, TraceSchema]:
+        """None."""
+        return {}
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
         return ()

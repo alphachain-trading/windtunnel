@@ -46,6 +46,9 @@ Amended: 2026-12-02 ([#220](https://github.com/alphachain-trading/windtunnel/iss
 trace records have trace kinds that a component declares with a schema; the refit
 context has a trace sink; `trace_enabled` is dropped; a `close` carries an exit reason.
 
+Amended: 2026-12-03 ([#41](https://github.com/alphachain-trading/windtunnel/issues/41#issuecomment-7372850747)):
+kind and field names of trace records match the pattern of strategy IDs.
+
 ## Context
 
 [#9](https://github.com/alphachain-trading/windtunnel/issues/9) asks what a strategy
@@ -345,8 +348,9 @@ session.
 **Trace kinds.** A component declares its trace kinds, each with a schema: its fields in
 order, each with a type, `bool`, `int`, `float`, `str` or `session`. A field may be
 missing (`None`); a float is finite. A strategy reports its kinds as `trace_kinds`,
-computed from its parameters; one without trace records declares none. The field names
-`session` and `intent_id` are reserved.
+computed from its parameters; one without trace records declares none. Kind and field
+names match `[a-z][a-z0-9_]*`, like a strategy ID, since a kind names a directory and a
+field a column; the field names `session` and `intent_id` are reserved.
 
 **Selection.** The trace selection, a run option
 ([ADR 0004](/docs/adr/0004-run-config-and-provenance.md), Run options), names the trace

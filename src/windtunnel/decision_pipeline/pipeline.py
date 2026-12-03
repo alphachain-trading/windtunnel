@@ -13,9 +13,11 @@ from dataclasses import replace
 from fractions import Fraction
 from typing import Final
 
+from windtunnel.decision_pipeline.errors import DecisionPipelineError
 from windtunnel.decision_pipeline.netting import cross_split
 from windtunnel.decision_pipeline.portfolio_construction import PortfolioConstruction, Target
 from windtunnel.decision_pipeline.risk_manager import ProposedOrder, RiskManager
+from windtunnel.decision_pipeline.trace_recorder import TraceRecorder, TraceRow
 from windtunnel.kernel import (
     AuditLegRow,
     AuditRecordRow,
@@ -25,6 +27,7 @@ from windtunnel.kernel import (
     Order,
     PortfolioView,
     Session,
+    TraceSchema,
 )
 from windtunnel.order_management import Allocation, OrderManagement
 from windtunnel.strategy_interface import (
@@ -36,7 +39,6 @@ from windtunnel.strategy_interface import (
     Intent,
     IntentKey,
     IntentStatus,
-    NoOpTraceSink,
     OpenIntent,
     Passed,
     RefitContext,
@@ -46,10 +48,6 @@ from windtunnel.strategy_interface import (
     UpdateIntent,
     Vetoed,
 )
-
-
-class DecisionPipelineError(RuntimeError):
-    """A strategy or component broke the pipeline's contract; the run fails."""
 
 
 def _reducing(target: Mapping[Instrument, int], filled: Mapping[Instrument, int]) -> bool:
@@ -103,7 +101,10 @@ class DecisionPipeline:
         portfolio_construction: PortfolioConstruction,
         risk_manager: RiskManager,
         order_management: OrderManagement,
+        trace: frozenset[str],
     ) -> None:
+        # Checks the strategy's trace kinds before the first step (D2 on #41).
+        self._trace = TraceRecorder(strategy_id, strategy.trace_kinds, trace)
         self._strategy_id = strategy_id
         self._strategy = strategy
         self._universe = universe
@@ -114,11 +115,21 @@ class DecisionPipeline:
         self._previous: Session | None = None
 
     def refit(self, session: Session, data_view: DataView) -> None:
-        ctx = RefitContext(session=session, universe=self._universe, data_view=data_view)
+        ctx = RefitContext(
+            session=session,
+            universe=self._universe,
+            data_view=data_view,
+            trace_sink=self._trace.sink(session),
+        )
         # A refit never produces intents (ADR 0005); anything returned is a strategy bug.
         returned = self._strategy.refit(ctx)  # type: ignore[func-returns-value]  # checked
         if returned is not None:
             raise DecisionPipelineError(f"refit must return None, got {returned!r}")
+
+    def trace_records(self) -> Mapping[str, tuple[TraceSchema, Sequence[TraceRow]]]:
+        """The trace records of the selected kinds, sorted by kind, each with its schema
+        and its rows in emission order (ADR 0006, Trace records)."""
+        return self._trace.records()
 
     def decide(
         self,
@@ -136,8 +147,7 @@ class DecisionPipeline:
             data_view=data_view,
             intent_book=self._order_management.intent_book(self._strategy_id, previous, marks),
             feedback=self._order_management.feedback(self._strategy_id, previous),
-            trace_sink=NoOpTraceSink(),
-            trace_enabled=False,
+            trace_sink=self._trace.sink(session),
         )
         records = self._keyed(self._strategy.decide(ctx))
         if not records:

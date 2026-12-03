@@ -58,6 +58,11 @@ from windtunnel.kernel.run_result import (
     RunResult,
 )
 from windtunnel.kernel.session import Session
+from windtunnel.kernel.trace import (
+    TraceFieldType,
+    TraceSchema,
+    check_trace_kinds,
+)
 
 __all__ = [
     "CASH_QUANTUM",
@@ -110,8 +115,11 @@ __all__ = [
     "Session",
     "SourceKind",
     "StrategyEntry",
+    "TraceFieldType",
+    "TraceSchema",
     "canonical_run_config",
     "check_param_keys",
+    "check_trace_kinds",
     "decimal_param",
     "int_param",
     "price_from_float",

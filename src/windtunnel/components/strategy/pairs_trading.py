@@ -35,7 +35,7 @@ from windtunnel.components.strategy.pair_signal import (
     z_score_param,
 )
 from windtunnel.components.strategy.total_return import total_return_index
-from windtunnel.kernel import Instrument, ParamValue, Session, check_param_keys
+from windtunnel.kernel import Instrument, ParamValue, Session, TraceSchema, check_param_keys
 from windtunnel.strategy_interface import (
     DataView,
     DecisionContext,
@@ -180,6 +180,11 @@ class PairsTrading:
     @property
     def required_instruments(self) -> frozenset[Instrument]:
         return frozenset(self._pair)
+
+    @property
+    def trace_kinds(self) -> Mapping[str, TraceSchema]:
+        """None yet; its trace kinds come with #226."""
+        return {}
 
     def refit(self, ctx: RefitContext) -> None:
         """Replace the fitted state by a valid fit of the window; otherwise keep it."""

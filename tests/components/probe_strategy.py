@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
-from windtunnel.kernel import Instrument, ParamValue, Session
+from windtunnel.kernel import Instrument, ParamValue, Session, TraceSchema
 from windtunnel.strategy_interface import (
     BarField,
     DataView,
@@ -168,6 +168,11 @@ class ProbeStrategy:
     def required_instruments(self) -> frozenset[Instrument]:
         """The instruments of its legs, from the parameter `instruments`."""
         return frozenset(self._instruments)
+
+    @property
+    def trace_kinds(self) -> Mapping[str, TraceSchema]:
+        """None."""
+        return {}
 
     def refit(self, ctx: RefitContext) -> None:
         raise NotImplementedError("ProbeStrategy has no refit; use refit schedule never")

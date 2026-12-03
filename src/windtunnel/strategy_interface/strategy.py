@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Protocol
 
-from windtunnel.kernel import Instrument, ParamValue
+from windtunnel.kernel import Instrument, ParamValue, TraceSchema
 from windtunnel.strategy_interface.decision_context import DecisionContext
 from windtunnel.strategy_interface.intent import Intent
 from windtunnel.strategy_interface.price_basis import PriceBasis
@@ -48,6 +48,15 @@ class Strategy(Protocol):
     def required_instruments(self) -> frozenset[Instrument]:
         """The instruments the strategy needs in the universe, computed from the
         parameters; empty if it needs none. Checked by Run (ADR 0005, Universe and session).
+        """
+        ...
+
+    @property
+    def trace_kinds(self) -> Mapping[str, TraceSchema]:
+        """The trace kinds the strategy writes, each with its schema, computed from the
+        parameters; empty if it writes none (ADR 0005, Trace). Names match
+        `[a-z][a-z0-9_]*`; the field names `session` and `intent_id` are reserved. Run
+        checks the declaration before the first step and every record against it.
         """
         ...
 

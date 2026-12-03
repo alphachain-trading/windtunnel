@@ -26,9 +26,18 @@ from windtunnel.persistence.run_result_store import (
     stored_run_dir,
     write_run_result,
 )
+from windtunnel.persistence.trace_store import (
+    TRACE_SCHEMA_VERSION,
+    TraceManifest,
+    TraceTable,
+    read_trace,
+    store_trace,
+    trace_kind_dir,
+)
 
 __all__ = [
     "RESULT_SCHEMA_VERSION",
+    "TRACE_SCHEMA_VERSION",
     "ArtifactColumnType",
     "ArtifactColumns",
     "ArtifactManifest",
@@ -40,9 +49,14 @@ __all__ = [
     "StoredArtifact",
     "StoredRun",
     "StoredRunResult",
+    "TraceManifest",
+    "TraceTable",
     "read_artifact",
     "read_run_result",
+    "read_trace",
+    "store_trace",
     "stored_run_dir",
+    "trace_kind_dir",
     "write_artifact",
     "write_run_result",
 ]

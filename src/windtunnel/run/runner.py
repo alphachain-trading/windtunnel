@@ -42,7 +42,9 @@ from windtunnel.order_management import InMemoryOrderManagement
 from windtunnel.persistence import (
     FingerprintMismatchError,
     read_run_result,
+    store_trace,
     stored_run_dir,
+    trace_kind_dir,
     write_run_result,
 )
 from windtunnel.portfolio_accounting import InMemoryPortfolioAccounting
@@ -146,12 +148,24 @@ def _construct(config: ComponentConfig | StrategyEntry) -> object:
         raise RunError(f"cannot construct {config.component!r}: {error}") from error
 
 
+def _check_trace_option(trace: object, on_existing_run: OnExistingRun) -> None:
+    """Refuse the trace selection before the run ID (ADR 0004; D10 on #41)."""
+    if not isinstance(trace, frozenset) or not all(isinstance(k, str) for k in trace):
+        raise RunError(f"trace must be a frozenset of str, got {trace!r}")
+    if trace and on_existing_run is OnExistingRun.SKIP:
+        raise RunError(
+            f"trace {sorted(trace)} with on_existing_run skip: skip does not run, so it "
+            "cannot store trace records; use verify"
+        )
+
+
 def run(
     config: RunConfig,
     *,
     data_root: Path | None = None,
     log_file: bool = True,
     on_existing_run: OnExistingRun = OnExistingRun.VERIFY,
+    trace: frozenset[str] = frozenset(),
 ) -> CompletedRun:
     """Execute one run config and store its run result under `<data root>/runs/`.
 
@@ -180,7 +194,16 @@ def run(
     and the mismatch directory; `fail` fails before the first step; `skip` returns the
     stored run result with the outcome `skipped`. The run log records the outcome, the
     fingerprint and the run directory.
+
+    `trace` (a run option, the trace selection; ADR 0005, Trace) names the trace kinds the
+    run stores, empty by default. It must be a `frozenset` of `str`, and `skip` with a
+    non-empty selection is refused, both before the run ID, as `RunError`. A selected kind
+    that no component declares fails the run before the first step. After Persistence
+    stored the run result with the outcome `new` or `reproduced`, never after a mismatch,
+    the selected kinds are stored next to it in sorted order; a kind stored already is
+    reused if equal and fails the run otherwise (ADR 0006, Trace records).
     """
+    _check_trace_option(trace, on_existing_run)
     resolved = resolve_data_root(data_root)
     config = normalize_run_config(config)
     # normalize_run_config checked the backend, so the lookup cannot fail.
@@ -216,6 +239,7 @@ def run(
                 _Clock(started_at, started),
                 on_existing_run,
                 log_path,
+                trace,
             )
         except BaseException as error:
             _logger.error("run failed: %s", error, exc_info=True)
@@ -235,6 +259,7 @@ def _execute(
     clock: _Clock,
     on_existing_run: OnExistingRun,
     log_path: Path | None,
+    trace: frozenset[str],
 ) -> CompletedRun:
     base = root.runs_dir
     # Only `fail` and `skip` check up front; `verify` meets an existing run result when
@@ -272,8 +297,9 @@ def _execute(
         portfolio_construction=cast(PortfolioConstruction, portfolio_construction),
         risk_manager=cast(RiskManager, risk_manager),
         order_management=order_management,
+        trace=trace,
     )
-    check_preconditions(config, snapshot, cast(Strategy, strategy))
+    check_preconditions(config, snapshot, cast(Strategy, strategy), trace)
     backend.run(config, snapshot, pipeline, accounting, order_management)
     # The code identity covers only what was loaded at run start (decision 4 on #63).
     loaded_during_run = local_modules_loaded_since(loaded_at_start)
@@ -311,6 +337,15 @@ def _execute(
             f"result: {error.existing}; new result: {error.mismatch_dir}; run log: {log}"
         ) from error
     _log_outcome(stored.outcome, stored.fingerprint, stored.run_dir)
+    for kind, (schema, rows) in pipeline.trace_records().items():
+        written = store_trace(stored.run_dir, entry.id, kind, schema, rows)
+        _logger.info(
+            "trace kind %s of strategy %s %s: %s",
+            kind,
+            entry.id,
+            "written" if written else "reused, equal",
+            trace_kind_dir(stored.run_dir, entry.id, kind),
+        )
     # Analysis reads the stored run result and stores its artifacts, so fresh and stored
     # runs take one path (ADR 0006, Artifacts).
     return CompletedRun(

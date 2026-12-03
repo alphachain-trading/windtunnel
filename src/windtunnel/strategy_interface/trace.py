@@ -1,28 +1,27 @@
-"""Trace sink (ADR 0005, Trace). Stage 1 has the no-op sink only; storage is #41."""
+"""Trace sink (ADR 0005, Trace; D1 on #41)."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import date
 from typing import Protocol
 
-# The scalars a trace record may hold (ADR 0005, Trace: a flat mapping of str to scalar).
-type TraceScalar = bool | int | float | str
+# The values a trace record may hold, one per `TraceFieldType`; a field may also be None.
+type TraceScalar = bool | int | float | str | date
 
 
 class TraceSink(Protocol):
-    """Where a strategy writes its trace records at decision time.
+    """Where a component writes its trace records, in `decide` and in `refit`.
 
-    The framework adds the strategy ID and the session. Decisions must not depend on the
-    sink or on `trace_enabled` (ADR 0005, Trace).
+    The framework adds the component and the session. The sink checks every record
+    against its kind's schema, selected or not, and fails the run on a mismatch; the
+    component does not see the trace selection, so its decisions cannot depend on it
+    (ADR 0005, Trace).
     """
 
-    def record(self, values: Mapping[str, TraceScalar], intent_id: str | None = None) -> None:
-        """Write one trace record, optionally for one intent."""
+    def record(
+        self, kind: str, values: Mapping[str, TraceScalar | None], intent_id: str | None = None
+    ) -> None:
+        """Write one trace record of the declared trace kind `kind`, optionally for one
+        intent; `values` holds exactly the kind's fields."""
         ...
-
-
-class NoOpTraceSink:
-    """Implements `TraceSink` by discarding every record (Stage 1, ADR 0005)."""
-
-    def record(self, values: Mapping[str, TraceScalar], intent_id: str | None = None) -> None:
-        """Discard the record."""

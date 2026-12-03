@@ -1,10 +1,11 @@
 """Run's preconditions on the snapshot (ADR 0002, Validation before the first step).
 
-They run after the components are built, because `min_history` and
-`required_instruments` belong to the strategy instance, and before the backend starts, so
-they hold for every backend. A failed precondition raises `RunError` naming the check
-and the values. Snapshot integrity and the snapshot schema version are verified by the
-reader (ADR 0002, Immutability), and the ordering
+They run after the components are built, because `min_history`, `required_instruments`
+and `trace_kinds` belong to the strategy instance, and before the backend starts, so they
+hold for every backend. The trace selection is checked against the declared trace kinds
+here (ADR 0004, Checks before and after the run ID). A failed precondition raises
+`RunError` naming the check and the values. Snapshot integrity and the snapshot schema
+version are verified by the reader (ADR 0002, Immutability), and the ordering
 `history_start <= period_start <= period_end` by `RunConfig`.
 
 The calendar is the snapshot's sessions, so the dates being sessions of it also puts
@@ -43,8 +44,11 @@ _logger = logging.getLogger(__name__)
 FATAL_CATEGORIES: Final = ("non_positive_price", "negative_volume", "inconsistent_ohlc")
 
 
-def check_preconditions(config: RunConfig, snapshot: Snapshot, strategy: Strategy) -> None:
-    """Fail with `RunError` unless the run config, the snapshot and the strategy fit."""
+def check_preconditions(
+    config: RunConfig, snapshot: Snapshot, strategy: Strategy, trace: frozenset[str]
+) -> None:
+    """Fail with `RunError` unless the run config, the snapshot, the strategy and the
+    trace selection fit."""
     sessions = cast("list[date]", snapshot.calendar.column("session").to_pylist())
     for name in ("history_start", "period_start", "period_end"):
         value = getattr(config, name)
@@ -60,6 +64,14 @@ def check_preconditions(config: RunConfig, snapshot: Snapshot, strategy: Strateg
     if outside:
         raise RunError(
             f"the strategy requires instruments not in the universe: {', '.join(outside)}"
+        )
+
+    # The run's only component with trace kinds is its strategy (ADR 0005, Trace).
+    undeclared = sorted(trace - set(strategy.trace_kinds))
+    if undeclared:
+        raise RunError(
+            f"trace selects kinds no component of the run declares: {', '.join(undeclared)}; "
+            f"declared: {', '.join(sorted(strategy.trace_kinds)) or 'none'}"
         )
 
     if str(strategy.price_basis) != snapshot.manifest.price_basis:

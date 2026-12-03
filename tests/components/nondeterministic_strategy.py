@@ -11,7 +11,7 @@ from __future__ import annotations
 import itertools
 from collections.abc import Mapping, Sequence
 
-from windtunnel.kernel import Instrument, ParamValue
+from windtunnel.kernel import Instrument, ParamValue, TraceFieldType, TraceSchema
 from windtunnel.strategy_interface import (
     DecisionContext,
     Intent,
@@ -51,10 +51,16 @@ class NondeterministicStrategy:
         """AAA, the instrument of its one leg."""
         return frozenset({Instrument("AAA")})
 
+    @property
+    def trace_kinds(self) -> Mapping[str, TraceSchema]:
+        """`flip`: the weight of its intent, written at every decision (#41)."""
+        return {"flip": {"weight": TraceFieldType.FLOAT}}
+
     def refit(self, ctx: RefitContext) -> None:
         """No fitted state."""
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
+        ctx.trace_sink.record("flip", {"weight": self._weight})
         if self._opened:
             return ()
         self._opened = True
