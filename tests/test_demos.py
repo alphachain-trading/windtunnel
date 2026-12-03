@@ -30,36 +30,56 @@ them, which runs each as `__main__` in this process (`runpy`), twice: neither th
 for the report libraries' warnings nor the network guard reaches a subprocess, and a
 refresh there would download from Yahoo (D2 on #167). They have no entry in
 `PREPARATIONS`; `REPORT_DEMOS` names each one's preparation step, which the test calls
-itself, and `yfinance.Ticker` stays replaced during both runs.
+itself, and `yfinance.Ticker` stays replaced during both runs. The caller's matplotlib
+backend is `pdf` and must be unchanged after each run (#186), and every
+`matplotlib.figure.Figure` the demo leaves in its namespace must draw to PNG.
+
+An entry of `REPORT_DEMOS` also names the demo's trace selection (D24 on #220). For a demo
+with one, each selected kind is written on the first run and reused, equal, on the second,
+as its run log states; the demo plots at least one figure; and the run shows what the
+explained demo's cells need: an `open`, a signal blocked by the cooldown, an invalid fit,
+a `z_score_exit` and a `time_stop`, and a level that differs from the log close after a
+dividend.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import io
 import logging
+import math
 import os
 import runpy
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from types import ModuleType
+from typing import Final
 
+import matplotlib
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
 import yfinance  # type: ignore[import-untyped]  # no stubs or py.typed
+from matplotlib.figure import Figure
+from numpy.typing import NDArray
 
 from tests import yfinance_responses as yr
-from tests.report_guards import REPORT_WARNING_FILTERS, refuse_network
+from tests.report_guards import (
+    REPORT_WARNING_FILTERS,
+    pdf_backend,  # noqa: F401  # a fixture, requested by name
+    refuse_network,
+)
 from tests.synthetic_factor_pair import synthetic_factor_pair_bars
 from windtunnel.importers import build_yfinance_snapshot
-from windtunnel.kernel import Session
-from windtunnel.persistence import read_run_result
+from windtunnel.kernel import Instrument, Session
+from windtunnel.persistence import read_run_result, read_trace, trace_kind_dir
 from windtunnel.run import resolve_data_root
-from windtunnel.snapshot import SnapshotRequest, read_snapshot
+from windtunnel.snapshot import SnapshotRequest, YfinanceParameters, read_snapshot
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEMOS = sorted(p for p in (REPO_ROOT / "demos").glob("*.py") if p.name != "__init__.py")
@@ -106,6 +126,58 @@ def _prepare_factor_pair_snapshot(
     return _build_from_responses(request, data_root, monkeypatch, respond)
 
 
+# The second leg has no bars in this range, so the refits whose hedge window holds fewer
+# than `hedge.min_observations` valid sessions are invalid (D20 on #220).
+_OU_PAIR_GAP: Final = (date(2019, 3, 1), date(2019, 4, 15))
+
+
+def _ou_pair_closes(count: int) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """The closes of both legs over `count` sessions (D20 on #220): the second leg's log
+    close a driftless random walk from log 60, the spread an Ornstein-Uhlenbeck process with
+    a half-life of 10 sessions and a stationary standard deviation of 0.02, sampled as an
+    AR(1), and the first leg's log close 0.1 + 0.8 · the second's + the spread. Seed 0."""
+    rng = np.random.default_rng(0)
+    log_second = np.log(60.0) + np.cumsum(np.r_[0, 0.01 * rng.standard_normal(count - 1)])
+    phi = 0.5 ** (1 / 10)
+    innovation_sd = 0.02 * np.sqrt(1 - phi**2)
+    spread = np.empty(count)
+    spread[0] = 0.02 * rng.standard_normal()
+    for t in range(1, count):
+        spread[t] = phi * spread[t - 1] + innovation_sd * rng.standard_normal()
+    log_first = 0.1 + 0.8 * log_second + spread
+    return np.round(np.exp(log_first), 6), np.round(np.exp(log_second), 6)
+
+
+def _prepare_ou_pair_snapshot(
+    _demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> pa.Table:
+    """Fill the download cache of `demos/pairs_trading_explained.py` from fixture responses
+    with the closes of `_ou_pair_closes`, the second leg without bars in `_OU_PAIR_GAP`.
+    Each leg also has the dividend and the split of `tests/yfinance_responses.py` (D20 on
+    #220).
+
+    The notebook's request is top-level code that runs the whole demo when loaded, so the
+    request of its default pair is stated here. If the two differ, the demo misses the
+    prepared cache and its download fails on the refused network."""
+    first, second = Instrument("KO"), Instrument("PEP")
+    request = SnapshotRequest(
+        instruments=(first, second),
+        period_start=Session(date(2014, 10, 1)),
+        period_end=Session(date(2025, 12, 31)),
+        exchange="XNYS",
+        source_parameters=YfinanceParameters(),
+    )
+
+    def respond(ticker: str, dates: list[date]) -> pd.DataFrame:
+        first_closes, second_closes = _ou_pair_closes(len(dates))
+        if ticker == first:
+            return yr.response_from_closes(first_closes, dates)
+        kept = [i for i, d in enumerate(dates) if not _OU_PAIR_GAP[0] <= d <= _OU_PAIR_GAP[1]]
+        return yr.response_from_closes(second_closes[kept], [dates[i] for i in kept])
+
+    return _build_from_responses(request, data_root, monkeypatch, respond)
+
+
 def _build_from_responses(
     request: SnapshotRequest,
     data_root: Path,
@@ -140,10 +212,23 @@ PREPARATIONS: dict[str, Callable[[Path, Path, pytest.MonkeyPatch], pa.Table]] = 
 # Demos that build a snapshot and execute no run.
 SNAPSHOT_ONLY = frozenset({"yfinance_snapshot"})
 
-# The demos with their own in-process test below, each with its preparation step.
-REPORT_DEMOS: dict[str, Callable[[Path, Path, pytest.MonkeyPatch], pa.Table]] = {
-    "pairs_trading_report": _prepare_yfinance_snapshot,
-    "residual_pairs_trading_report": _prepare_factor_pair_snapshot,
+
+@dataclass(frozen=True, slots=True)
+class ReportDemo:
+    """A demo with its own in-process test: its preparation step and its trace selection,
+    empty for a demo that traces nothing (D24 on #220)."""
+
+    prepare: Callable[[Path, Path, pytest.MonkeyPatch], pa.Table]
+    trace: frozenset[str]
+
+
+# The demos with their own in-process test below.
+REPORT_DEMOS: dict[str, ReportDemo] = {
+    "pairs_trading_explained": ReportDemo(
+        _prepare_ou_pair_snapshot, frozenset({"fit", "levels", "signal"})
+    ),
+    "pairs_trading_report": ReportDemo(_prepare_yfinance_snapshot, frozenset()),
+    "residual_pairs_trading_report": ReportDemo(_prepare_factor_pair_snapshot, frozenset()),
 }
 
 
@@ -224,25 +309,89 @@ def _with_report_filters[F: Callable[..., None]](test: F) -> F:
     return test
 
 
+def _strategy_id(run_dir: Path) -> str:
+    """The ID of the one strategy of the stored run config."""
+    strategies = read_run_result(run_dir).run_config["strategies"]
+    assert isinstance(strategies, list)
+    (strategy,) = strategies
+    assert isinstance(strategy, dict)
+    strategy_id = strategy["id"]
+    assert isinstance(strategy_id, str)
+    return strategy_id
+
+
+def _assert_trace_logged(data_root: Path, run_dir: Path, kinds: frozenset[str], how: str) -> None:
+    """The newest run log has, for each kind, the line Run logs after storing it: `written`
+    or `reused, equal`."""
+    log = sorted((data_root / "logs").iterdir())[-1]
+    lines = log.read_text(encoding="utf-8").splitlines()
+    strategy_id = _strategy_id(run_dir)
+    for kind in sorted(kinds):
+        path = trace_kind_dir(run_dir, strategy_id, kind)
+        expected = f"trace kind {kind} of strategy {strategy_id} {how}: {path}"
+        assert [line for line in lines if line.endswith(expected)], (log, expected)
+
+
+def _assert_the_trace_shows_the_cells(
+    snapshot_store: Path, snapshot_id: str, run_dir: Path
+) -> None:
+    """What the explained demo's cells need (D24 on #220): an `open`, a signal blocked by
+    the cooldown, an invalid fit, the exit reasons `z_score_exit` and `time_stop`, and per
+    leg a level that differs from the log close after a dividend, which the total-return
+    index credits."""
+    strategy_id = _strategy_id(run_dir)
+    signal = read_trace(run_dir, strategy_id, "signal").rows
+    assert [r for r in signal if r["action"] == "open"]
+    assert [r for r in signal if r["blocked"] == "cooldown"]
+    assert [r for r in read_trace(run_dir, strategy_id, "fit").rows if r["valid"] is False]
+    reasons = {r.exit_reason for r in read_run_result(run_dir).tables.audit_records}
+    assert {"z_score_exit", "time_stop"} <= reasons
+    snapshot = read_snapshot(snapshot_store, snapshot_id)
+    closes = {(r["instrument"], r["session"]): r["close"] for r in snapshot.bars.to_pylist()}
+    levels = read_trace(run_dir, strategy_id, "levels").rows
+    for leg in sorted({str(r["instrument"]) for r in levels}):
+        ex_sessions = [
+            r["ex_session"] for r in snapshot.dividends.to_pylist() if r["instrument"] == leg
+        ]
+        assert ex_sessions, leg
+        after = [
+            (r["level"], closes[(leg, r["session"])])
+            for r in levels
+            if r["instrument"] == leg
+            and r["level"] is not None
+            and r["session"] >= min(ex_sessions)
+        ]
+        # A dividend of the fixture moves the log index by ~1e-3; float rounding by ~1e-15.
+        assert [
+            1
+            for level, close in after
+            # `level` is a float here (not None, above); isinstance narrows it for mypy.
+            if isinstance(level, float) and abs(level - math.log(close)) > 1e-6
+        ], leg
+
+
 @_with_report_filters
-@pytest.mark.usefixtures("restore_windtunnel_logger")
+@pytest.mark.usefixtures("restore_windtunnel_logger", "pdf_backend")
 @pytest.mark.parametrize("name", sorted(REPORT_DEMOS))
 def test_a_report_demo_writes_its_report(
     name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     demo = REPO_ROOT / "demos" / f"{name}.py"
+    spec = REPORT_DEMOS[name]
     refuse_network(monkeypatch)
     data_root = tmp_path / "data"
     data_root.mkdir()
-    prepared = REPORT_DEMOS[name](demo, data_root, monkeypatch)
+    prepared = spec.prepare(demo, data_root, monkeypatch)
     monkeypatch.setenv("WINDTUNNEL_DATA", str(data_root))
     monkeypatch.chdir(tmp_path)
     snapshot_store = data_root / "snapshots"
     listings: list[list[str]] = []
 
-    for outcome in ("new", "reproduced"):
-        runpy.run_path(str(demo), run_name="__main__")
+    for outcome, how in (("new", "written"), ("reproduced", "reused, equal")):
+        namespace = runpy.run_path(str(demo), run_name="__main__")
         output = capsys.readouterr().out
+        # The pdf_backend fixture made `pdf` the caller's backend (#186).
+        assert matplotlib.get_backend().lower() == "pdf"
         listings.append(sorted(p.name for p in snapshot_store.iterdir()))
         # Before the outcome, which a rebuilt snapshot would change as well.
         assert listings[-1] == listings[0]
@@ -251,6 +400,13 @@ def test_a_report_demo_writes_its_report(
         report = Path(_printed(output, "report"))
         assert report.parent == run_dir / "reports"
         assert report.is_file()
+        _assert_trace_logged(data_root, run_dir, spec.trace, how)
+        figures = [value for value in namespace.values() if isinstance(value, Figure)]
+        for figure in figures:
+            # Drawn on the figure's own canvas; the global backend stays as it is.
+            figure.savefig(io.BytesIO(), format="png")
+        # A demo that traces explains its run with figures (D24 on #220).
+        assert figures or not spec.trace
 
     (snapshot_id,) = listings[0]
     assert read_snapshot(snapshot_store, snapshot_id).instruments == prepared
@@ -259,3 +415,5 @@ def test_a_report_demo_writes_its_report(
     assert not (runs / ".mismatch").exists()
     # The report is built from trades, not from a run that stayed flat.
     assert read_run_result(run_dir).tables.fills
+    if spec.trace:
+        _assert_the_trace_shows_the_cells(snapshot_store, snapshot_id, run_dir)
