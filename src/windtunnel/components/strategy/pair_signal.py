@@ -535,7 +535,9 @@ class PairSignal[F: FittedState]:
         `signal` record is written after the intents are fixed (D1 on #226)."""
         active = [e for e in ctx.intent_book.values() if e.status is IntentStatus.ACTIVE]
         # At most one: no open while an intent is active (D4 on #161).
-        entry = active[0] if active else None
+        entry = None
+        if active:
+            (entry,) = active
         unwinding = entry is not None and _unwinding(entry)
         fitted = self._fitted
         entry_z = None if fitted is None else self._z(fitted, levels_of)
