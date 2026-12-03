@@ -1853,6 +1853,7 @@ dependencies = [
 
 [package.optional-dependencies]
 report = [
+    { name = "matplotlib" },
     { name = "pandas" },
     { name = "quantstats" },
 ]
@@ -1877,6 +1878,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "exchange-calendars", marker = "extra == 'yfinance'", specifier = ">=4.13" },
+    { name = "matplotlib", marker = "extra == 'report'", specifier = ">=3.11" },
     { name = "numpy", specifier = ">=2.4" },
     { name = "pandas", marker = "extra == 'report'", specifier = ">=3.1" },
     { name = "pandas", marker = "extra == 'yfinance'", specifier = ">=3.1" },

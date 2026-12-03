@@ -13,6 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Final
 
+import matplotlib
 import pandas as pd
 import quantstats
 
@@ -36,6 +37,10 @@ def write_report(run_dir: Path) -> Path:
     fingerprint, and its bytes are not deterministic. The report never runs on the run
     path.
 
+    The report is drawn with matplotlib's non-interactive Agg backend, so no GUI toolkit is
+    involved; the caller's matplotlib backend is active again afterwards, also when
+    QuantStats raises.
+
     The QuantStats template links a favicon on `qtpylib.io`, which a browser fetches when
     the report is opened; writing the report opens no network connection.
     """
@@ -46,13 +51,18 @@ def write_report(run_dir: Path) -> Path:
     reports.mkdir(exist_ok=True)
     target = reports / REPORT_FILE
     temporary = reports / f".tmp-{uuid.uuid4().hex}.html"
-    quantstats.reports.html(  # type: ignore[no-untyped-call]  # html has no annotations
-        _float_series(rows, returns),
-        benchmark=None,
-        rf=0.0,
-        title=f"Run {stored.run_id}",
-        output=str(temporary),
-    )
+    previous = matplotlib.get_backend()
+    matplotlib.use("Agg")
+    try:
+        quantstats.reports.html(  # type: ignore[no-untyped-call]  # html has no annotations
+            _float_series(rows, returns),
+            benchmark=None,
+            rf=0.0,
+            title=f"Run {stored.run_id}",
+            output=str(temporary),
+        )
+    finally:
+        matplotlib.use(previous)
     temporary.replace(target)  # os.replace: atomic within reports/
     return target
 

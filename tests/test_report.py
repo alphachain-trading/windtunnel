@@ -19,6 +19,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
 
+import matplotlib
 import pandas as pd
 import pytest
 import quantstats
@@ -355,3 +356,54 @@ def test_a_null_return_in_the_first_session_names_the_initial_capital(
         write_report(run_dir)
     assert str(refused.value) == f"{run_dir}: {REFUSAL}: session {S1}, initial capital 0"
     assert html_calls == []
+
+
+# --- the matplotlib backend (#186) --------------------------------------------------------
+
+
+@pytest.fixture
+def pdf_backend() -> Iterator[None]:
+    """The caller's matplotlib backend is `pdf`, which needs no display; the backend from
+    before the test is restored afterwards."""
+    previous = matplotlib.get_backend()
+    matplotlib.use("pdf")
+    try:
+        yield
+    finally:
+        matplotlib.use(previous)
+
+
+def stub_html(monkeypatch: pytest.MonkeyPatch, *, fail: bool = False) -> list[str]:
+    """Replace `quantstats.reports.html` by a stub that records the active matplotlib
+    backend, then writes a minimal output file or, with `fail`, raises."""
+    seen: list[str] = []
+
+    def stub(*_args: Any, **kwargs: Any) -> None:
+        seen.append(matplotlib.get_backend().lower())
+        if fail:
+            raise RuntimeError("QuantStats failed")
+        Path(kwargs["output"]).write_text("<html></html>", "utf-8")
+
+    monkeypatch.setattr(quantstats.reports, "html", stub)
+    return seen
+
+
+@pytest.mark.usefixtures("pdf_backend")
+def test_the_report_is_drawn_with_agg_and_the_callers_matplotlib_backend_is_restored(
+    shared: SharedRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = stub_html(monkeypatch)
+    write_report(copy_of(shared, tmp_path))
+    assert seen == ["agg"]
+    assert matplotlib.get_backend().lower() == "pdf"
+
+
+@pytest.mark.usefixtures("pdf_backend")
+def test_the_callers_matplotlib_backend_is_restored_when_quantstats_raises(
+    shared: SharedRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = stub_html(monkeypatch, fail=True)
+    with pytest.raises(RuntimeError, match="QuantStats failed"):
+        write_report(copy_of(shared, tmp_path))
+    assert seen == ["agg"]
+    assert matplotlib.get_backend().lower() == "pdf"

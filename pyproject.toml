@@ -13,7 +13,7 @@ dependencies = ["numpy>=2.4", "platformdirs>=4", "pyarrow>=26.0"]
 # The yfinance importer (windtunnel.importers.yfinance, #68).
 yfinance = ["exchange_calendars>=4.13", "pandas>=3.1", "yfinance>=1.8"]
 # The report module (windtunnel.report, #177).
-report = ["pandas>=3.1", "quantstats>=0.0.86"]
+report = ["matplotlib>=3.11", "pandas>=3.1", "quantstats>=0.0.86"]
 
 [dependency-groups]
 dev = [
