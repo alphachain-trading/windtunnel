@@ -418,7 +418,7 @@ class _Entry[F: FittedState]:
 
 @dataclass(frozen=True, slots=True)
 class _CooldownBlock:
-    """The cooldown suppresses an entry, before its z-score is computed."""
+    """The cooldown suppresses an entry."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -495,20 +495,37 @@ class PairSignal[F: FittedState]:
     def decide(self, ctx: DecisionContext, levels_of: LevelsOf[F]) -> Sequence[Intent]:
         """The intents of a decision. `levels_of` gives both legs' levels over the last n
         calendar sessions up to and including the decision session under a fitted state,
-        and their validity; it is called at most once, and only when a rule needs the
-        z-score."""
-        return self._emit(ctx.session, self._evaluate(ctx, levels_of))
-
-    def _evaluate(self, ctx: DecisionContext, levels_of: LevelsOf[F]) -> _Evaluation[F]:
-        """Which rule acts at the decision; changes no state (D2 on #225)."""
+        and their validity; it is called at most twice: under the current fitted state, if
+        there is one, and under the active intent's, unless that intent is being unwound.
+        The decision's two z-scores come first; the rules then decide from them (D1 on
+        #226)."""
         active = [e for e in ctx.intent_book.values() if e.status is IntentStatus.ACTIVE]
-        if active:
-            # At most one: no open while an intent is active (D4 on #161).
-            (entry,) = active
-            if _unwinding(entry):
+        # At most one: no open while an intent is active (D4 on #161).
+        entry = active[0] if active else None
+        unwinding = entry is not None and _unwinding(entry)
+        fitted = self._fitted
+        entry_z = None if fitted is None else self._z(fitted, levels_of)
+        exit_z = None
+        if entry is not None and not unwinding:
+            exit_z = self._z(self._opened[entry.intent_id].fitted, levels_of)
+        return self._emit(ctx.session, self._evaluate(ctx, entry, unwinding, entry_z, exit_z))
+
+    def _evaluate(
+        self,
+        ctx: DecisionContext,
+        entry: IntentBookEntry | None,
+        unwinding: bool,
+        entry_z: _ZScore | None,
+        exit_z: _ZScore | None,
+    ) -> _Evaluation[F]:
+        """Which rule acts at the decision, from the active intent, whether it is being
+        unwound, the entry z-score under the current fitted state and the exit z-score
+        under the active intent's; changes no state (D2 on #225)."""
+        if entry is not None:
+            if unwinding:
                 return _Unwind(entry.intent_id)
-            return self._evaluate_exit(ctx, entry, levels_of)
-        return self._evaluate_entry(levels_of)
+            return self._evaluate_exit(ctx, entry, exit_z)
+        return self._evaluate_entry(entry_z)
 
     def _z(self, fitted: F, levels_of: LevelsOf[F]) -> _ZScore | None:
         """The decision session's z-score under `fitted`, or None."""
@@ -516,11 +533,11 @@ class PairSignal[F: FittedState]:
         return _z_score_of(self._z_score, fitted.level_fit, levels, valid)
 
     def _evaluate_exit(
-        self, ctx: DecisionContext, entry: IntentBookEntry, levels_of: LevelsOf[F]
+        self, ctx: DecisionContext, entry: IntentBookEntry, z: _ZScore | None
     ) -> _Evaluation[F]:
-        """The z-score exit, then the exit specs (D9 on #189)."""
+        """The z-score exit on `z`, the z-score under the intent's fitted state, then the
+        exit specs (D9 on #189)."""
         opened = self._opened[entry.intent_id]
-        z = self._z(opened.fitted, levels_of)
         if z is not None and _z_score_exit(z.value, opened.long, self._exit_z):
             return _ZScoreExit(entry.intent_id)
         fired = first_exit(self._exits, entry.open_session, ctx.data_view.sessions)
@@ -528,14 +545,15 @@ class PairSignal[F: FittedState]:
             return _NoAction()
         return _ExitSpec(entry.intent_id, fired)
 
-    def _evaluate_entry(self, levels_of: LevelsOf[F]) -> _Evaluation[F]:
+    def _evaluate_entry(self, z: _ZScore | None) -> _Evaluation[F]:
+        """The cooldown, then the entry rule on `z`, the z-score under the current fitted
+        state."""
         fitted = self._fitted
         if fitted is None:
             return _NoAction()
         stopped_on = self._cooldown_session
         if stopped_on is not None and fitted.refit_session <= stopped_on:
             return _CooldownBlock()
-        z = self._z(fitted, levels_of)
         if z is None:
             return _NoAction()
         long = _entry_side(z.value, self._entry_z)
