@@ -18,8 +18,7 @@ class DecisionContext:
     `intent_book` holds the strategy's own intents, settled (ADR 0005, Intent book);
     `feedback` the fates and allocation outcomes of its previous decision.
 
-    `trace_sink` takes the strategy's trace records; `trace_enabled` only lets a strategy
-    skip expensive diagnostics. In Stage 1 the sink is a no-op and the flag is false.
+    `trace_sink` takes the strategy's trace records of this session (ADR 0005, Trace).
     """
 
     session: Session
@@ -28,4 +27,3 @@ class DecisionContext:
     intent_book: IntentBook
     feedback: Feedback
     trace_sink: TraceSink
-    trace_enabled: bool

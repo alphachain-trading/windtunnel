@@ -36,6 +36,7 @@ from windtunnel.kernel import (
     RunConfig,
     Session,
     StrategyEntry,
+    TraceSchema,
 )
 from windtunnel.persistence import read_run_result
 from windtunnel.run import configure_console_logging, resolve_data_root, run
@@ -100,6 +101,11 @@ class LongShortStrategy:
     def required_instruments(self) -> frozenset[Instrument]:
         """AAA and BBB, the instruments of its two intents; Run checks them against the universe."""
         return frozenset({AAA, BBB})
+
+    @property
+    def trace_kinds(self) -> Mapping[str, TraceSchema]:
+        """None: it writes no trace records."""
+        return {}
 
     def refit(self, ctx: RefitContext) -> None:
         """No fitted state, so nothing to refit; the run config states `never`."""

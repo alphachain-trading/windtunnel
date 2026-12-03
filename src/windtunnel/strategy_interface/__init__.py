@@ -33,7 +33,7 @@ from windtunnel.strategy_interface.price_basis import PriceBasis
 from windtunnel.strategy_interface.refit_context import RefitContext
 from windtunnel.strategy_interface.status import IntentStatus
 from windtunnel.strategy_interface.strategy import Strategy
-from windtunnel.strategy_interface.trace import NoOpTraceSink, TraceScalar, TraceSink
+from windtunnel.strategy_interface.trace import TraceScalar, TraceSink
 
 __all__ = [
     "INTENT_TYPES",
@@ -56,7 +56,6 @@ __all__ = [
     "IntentStatus",
     "Leg",
     "Lifecycle",
-    "NoOpTraceSink",
     "OpenIntent",
     "Passed",
     "PriceBasis",

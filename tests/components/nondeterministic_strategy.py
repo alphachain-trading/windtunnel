@@ -11,7 +11,7 @@ from __future__ import annotations
 import itertools
 from collections.abc import Mapping, Sequence
 
-from windtunnel.kernel import Instrument, ParamValue
+from windtunnel.kernel import Instrument, ParamValue, TraceSchema
 from windtunnel.strategy_interface import (
     DecisionContext,
     Intent,
@@ -50,6 +50,11 @@ class NondeterministicStrategy:
     def required_instruments(self) -> frozenset[Instrument]:
         """AAA, the instrument of its one leg."""
         return frozenset({Instrument("AAA")})
+
+    @property
+    def trace_kinds(self) -> Mapping[str, TraceSchema]:
+        """None."""
+        return {}
 
     def refit(self, ctx: RefitContext) -> None:
         """No fitted state."""

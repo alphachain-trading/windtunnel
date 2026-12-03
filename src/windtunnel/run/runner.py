@@ -272,6 +272,7 @@ def _execute(
         portfolio_construction=cast(PortfolioConstruction, portfolio_construction),
         risk_manager=cast(RiskManager, risk_manager),
         order_management=order_management,
+        trace=frozenset(),
     )
     check_preconditions(config, snapshot, cast(Strategy, strategy))
     backend.run(config, snapshot, pipeline, accounting, order_management)

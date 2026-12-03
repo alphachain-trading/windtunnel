@@ -16,6 +16,8 @@ from windtunnel.kernel import (
     Instrument,
     ParamValue,
     Session,
+    TraceFieldType,
+    TraceSchema,
     decimal_param,
     int_param,
 )
@@ -135,9 +137,9 @@ class ScriptedStrategy:
     Normalization sorts the schedule by session and writes weights and strengths as
     floats. The price basis is `split_adjusted`, the only one a snapshot has today.
     Intents are emitted as scheduled, valid or not, so tests can drive the pipeline's
-    checks. Its `refit` checks nothing; `RefitCheckingStrategy` does. Every `decide`
-    writes one trace record and raises `ScriptedExpectationError` unless `trace_enabled`
-    is false, as in Stage 1 (ADR 0005, Trace).
+    checks. Its `refit` checks nothing; `RefitCheckingStrategy` does. It declares one
+    trace kind, `decision`, with the field `intents` (`int`), and every `decide` writes
+    one record of it: the number of intents it emits (D6 on #41).
     """
 
     KEYS: ClassVar[frozenset[str]] = frozenset({"min_history", "schedule"})
@@ -173,16 +175,16 @@ class ScriptedStrategy:
         """None: the schedule may name any instrument, so tests can drive the pipeline's checks."""
         return frozenset()
 
+    @property
+    def trace_kinds(self) -> Mapping[str, TraceSchema]:
+        return {"decision": {"intents": TraceFieldType.INT}}
+
     def refit(self, ctx: RefitContext) -> None:
         """Nothing to refit."""
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
-        if ctx.trace_enabled is not False:
-            raise ScriptedExpectationError(
-                f"decide on {ctx.session}: trace_enabled is {ctx.trace_enabled!r}, expected False"
-            )
         intents = self._schedule.get(ctx.session, ())
-        ctx.trace_sink.record({"intents": len(intents)})
+        ctx.trace_sink.record("decision", {"intents": len(intents)})
         return intents
 
 
