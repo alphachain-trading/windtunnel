@@ -1,10 +1,13 @@
 """What every test that writes a report needs: the filters for the third-party warnings of
-the report libraries, and the network guard (#177, #167)."""
+the report libraries, the network guard (#177, #167), and the fixture that sets the
+caller's matplotlib backend (#186)."""
 
 from __future__ import annotations
 
 import socket
+from collections.abc import Iterator
 
+import matplotlib
 import pytest
 
 # Third-party warnings raised while QuantStats builds the report (D9 on #174); applied to
@@ -31,3 +34,15 @@ def refuse_network(patch: pytest.MonkeyPatch) -> None:
 
     patch.setattr(socket.socket, "connect", refuse)
     patch.setattr(socket, "getaddrinfo", refuse)
+
+
+@pytest.fixture
+def pdf_backend() -> Iterator[None]:
+    """The caller's matplotlib backend is `pdf`, which needs no display; the backend from
+    before the test is restored afterwards."""
+    previous = matplotlib.get_backend()
+    matplotlib.use("pdf")
+    try:
+        yield
+    finally:
+        matplotlib.use(previous)

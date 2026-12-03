@@ -25,7 +25,11 @@ import pytest
 import quantstats
 
 from tests.cost_configs import commission
-from tests.report_guards import REPORT_WARNING_FILTERS, refuse_network
+from tests.report_guards import (
+    REPORT_WARNING_FILTERS,
+    pdf_backend,  # noqa: F401  # a fixture, requested by name
+    refuse_network,
+)
 from tests.synthetic_snapshots import build_snapshot
 from tests.test_intent_book_feedback import S1, S2, S6, SESSIONS, bar
 from tests.test_walking_skeleton import make_config, open_intent
@@ -359,18 +363,6 @@ def test_a_null_return_in_the_first_session_names_the_initial_capital(
 
 
 # --- the matplotlib backend (#186) --------------------------------------------------------
-
-
-@pytest.fixture
-def pdf_backend() -> Iterator[None]:
-    """The caller's matplotlib backend is `pdf`, which needs no display; the backend from
-    before the test is restored afterwards."""
-    previous = matplotlib.get_backend()
-    matplotlib.use("pdf")
-    try:
-        yield
-    finally:
-        matplotlib.use(previous)
 
 
 def stub_html(monkeypatch: pytest.MonkeyPatch, *, fail: bool = False) -> list[str]:
