@@ -8,10 +8,12 @@ construction, before the first step (D2 on #41).
 
 from __future__ import annotations
 
+import importlib
 import json
 from dataclasses import asdict, fields, replace
 from pathlib import Path
 
+import golden_run as gr
 import pyarrow as pa
 import pytest
 
@@ -39,7 +41,7 @@ from windtunnel.persistence import (
     trace_kind_dir,
 )
 from windtunnel.persistence.trace_store import ARROW_TYPES, FRAMEWORK_COLUMNS
-from windtunnel.run import OnExistingRun, RunError, run
+from windtunnel.run import OnExistingRun, RunError, load_run_config, run
 
 STRATEGY_ID = "tracer"
 ALL_KINDS = frozenset({"decision", "refit"})
@@ -338,3 +340,54 @@ def test_skip_with_a_trace_selection_is_refused_before_the_run_id(
     skipped = run(config, data_root=data_root, on_existing_run=OnExistingRun.SKIP)
     assert skipped.outcome is RunOutcome.SKIPPED
     assert len(logs(data_root)) == len(logs_before) + 1
+
+
+# --- trace equivalence (ADR 0007, Trace equivalence; D7 on #41) -------------------------
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+GOLDEN_NAMES = gr.golden_names(REPO_ROOT)
+
+
+def declared_kinds(config: RunConfig) -> frozenset[str]:
+    """Every trace kind the run config's components declare: its strategies' today."""
+    kinds: set[str] = set()
+    for entry in config.strategies:
+        module, _, name = entry.component.partition(":")
+        strategy_class = getattr(importlib.import_module(module), name)
+        kinds |= set(strategy_class(strategy_class.normalize_params(entry.params)).trace_kinds)
+    return frozenset(kinds)
+
+
+def test_a_golden_run_config_declares_trace_kinds() -> None:
+    # Positive control: the equivalence test below stores trace records for at least one
+    # golden run config, so it compares runs with and without them.
+    kinds = {
+        n: declared_kinds(load_run_config(gr.GoldenFiles(REPO_ROOT, n).run_config))
+        for n in GOLDEN_NAMES
+    }
+    assert kinds["stage1"] == {"decision"}
+
+
+@pytest.mark.parametrize("all_first", [False, True], ids=["none_first", "all_first"])
+@pytest.mark.parametrize("name", GOLDEN_NAMES)
+def test_the_result_does_not_depend_on_the_trace_selection(
+    tmp_path: Path, name: str, all_first: bool
+) -> None:
+    files = gr.GoldenFiles(REPO_ROOT, name)
+    config = load_run_config(files.run_config)
+    gr.copy_files(files.snapshots / config.snapshot_id, tmp_path / "snapshots" / config.snapshot_id)
+    kinds = declared_kinds(config)
+    selections = (kinds, frozenset()) if all_first else (frozenset(), kinds)
+
+    first, second = (
+        run(config, data_root=tmp_path, log_file=False, trace=selection) for selection in selections
+    )
+
+    assert (first.outcome, second.outcome) == (RunOutcome.NEW, RunOutcome.REPRODUCED)
+    assert second.run_dir == first.run_dir
+    stored = {
+        p.name
+        for strategy in (first.run_dir / "trace" / "strategy").glob("*")
+        for p in strategy.iterdir()
+    }
+    assert stored == kinds
