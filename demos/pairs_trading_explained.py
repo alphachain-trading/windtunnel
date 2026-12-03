@@ -235,9 +235,10 @@ fig_total_return  # noqa: B018  # the cell's output in Jupyter
 #
 # At the last session of every ISO week the strategy refits the hedge ratio β by OLS of
 # the first leg's level on the second's over the last `hedge.lookback` sessions, and the
-# spread's mean and standard deviation over the same window (trace `fit`). A refit with
-# fewer than `hedge.min_observations` valid sessions is invalid and keeps the previous
-# fit; the red marks show them.
+# spread's mean and standard deviation over the same window (trace `fit`). A refit is
+# invalid, and keeps the previous fit, if its window holds fewer than
+# `hedge.min_observations` valid sessions, a leg is constant in it, or the spread's
+# standard deviation is 0; the red marks show the invalid refits.
 
 # %%
 valid_fits = fit[fit["valid"]]
@@ -266,9 +267,10 @@ fig_refit  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 5. Spread
 #
-# The spread s = level₁ - β · level₂ under the fit in force, the last valid refit before
-# the decision (`signal.fit_session`). It jumps where a refit changes β. The band is
-# mean ± `ENTRY_Z` · standard deviation of that fit.
+# The spread s = level₁ - β · level₂ under the fit in force, that of the last valid
+# refit at or before the decision's session (`signal.fit_session`); a refit runs before
+# the decision of its session. It jumps where a refit changes β. The band is mean ±
+# `ENTRY_Z` · standard deviation of that fit.
 
 # %%
 in_force = (
@@ -504,12 +506,12 @@ fig_equity  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 10. Consistency
 #
-# The z-score at every `open` follows from the run result alone: the `open`'s strategy
-# reference (hedge ratio, mean and standard deviation of its decision) and that session's
-# levels. The cell recomputes it and compares it with the traced one. The relative
-# tolerance 1e-9 allows another order of the same float operations; a real error (swapped
-# legs, the wrong hedge ratio, a stale mean or standard deviation) moves z by far more
-# (D23 on #220).
+# The z-score at every `open` follows from the `open`'s strategy reference in the run
+# result (hedge ratio, mean and standard deviation of its decision) and that session's
+# levels in the trace. The cell recomputes it and compares it with the traced one. The
+# relative tolerance 1e-9 allows another order of the same float operations; a real error
+# (swapped legs, the wrong hedge ratio, a stale mean or standard deviation) moves z by far
+# more (D23 on #220).
 
 # %%
 references = {
@@ -537,7 +539,7 @@ print(f"z-score consistent at {len(checked)} opens, largest relative difference 
 # %% [markdown]
 # ## 11. Experiment
 #
-# Change a parameter in cell 0 and run cells 2 to 9 again, from cell 1 if the pair or the
+# Change a parameter in cell 0 and run cells 2 to 10 again, from cell 1 if the pair or the
 # period changes. A new parameter gives a new run ID and a new run; the snapshot is reused
 # unless the pair or the period changes. Ideas:
 #
