@@ -8,17 +8,35 @@ construction, before the first step (D2 on #41).
 
 from __future__ import annotations
 
-from dataclasses import replace
+import json
+from dataclasses import asdict, fields, replace
 from pathlib import Path
 
+import pyarrow as pa
 import pytest
 
 from tests.components.trace_strategy import DECLARATION_FAULTS, RECORD_FAULTS
+from tests.schema_pins import arrow_columns, canonical_digest, pin_message
 from tests.synthetic_paths import constant
 from tests.synthetic_snapshots import build_snapshot
 from tests.test_walking_skeleton import S1, S2, SESSIONS, make_config
 from windtunnel.decision_pipeline import DecisionPipelineError
-from windtunnel.kernel import RefitSchedule, RunConfig, RunOutcome, StrategyEntry
+from windtunnel.kernel import (
+    RefitSchedule,
+    RunConfig,
+    RunOutcome,
+    StrategyEntry,
+    TraceFieldType,
+    TraceSchema,
+)
+from windtunnel.persistence import (
+    TRACE_SCHEMA_VERSION,
+    PersistenceError,
+    TraceManifest,
+    read_trace,
+    store_trace,
+)
+from windtunnel.persistence.trace_store import ARROW_TYPES, FRAMEWORK_COLUMNS, trace_kind_dir
 from windtunnel.run import run
 
 STRATEGY_ID = "tracer"
@@ -86,3 +104,71 @@ def test_an_invalid_declaration_fails_the_run_before_the_first_step(
     assert repr(DECLARATION_FAULTS[fault]) in message
     assert ("reserved" in message) is fault.startswith("reserved")
     assert "session " not in run_log(data_root)
+
+
+# --- storage and reader (ADR 0006, Trace records; D5 on #41) ----------------------------
+
+# Every field type, with a non-null and a null value.
+REFERENCE_SCHEMA: TraceSchema = {
+    "seen": TraceFieldType.SESSION,
+    "count": TraceFieldType.INT,
+    "ratio": TraceFieldType.FLOAT,
+    "flag": TraceFieldType.BOOL,
+    "label": TraceFieldType.STR,
+}
+REFERENCE_ROWS = (
+    {"session": S1, "intent_id": None, "seen": S1, "count": -3, "ratio": 0.1, "flag": True,
+     "label": "a"},
+    {"session": S2, "intent_id": "x", "seen": None, "count": None, "ratio": None, "flag": None,
+     "label": None},
+    {"session": S1, "intent_id": "y", "seen": S2, "count": 2**63 - 1, "ratio": -1e300,
+     "flag": False, "label": ""},
+)  # fmt: skip
+
+
+def trace_layout_digest() -> str:
+    """SHA-256 of the declarative trace layout: path, framework columns, column types per
+    field type, manifest keys."""
+    return canonical_digest(
+        {
+            "path": str(trace_kind_dir(Path("<run dir>"), "<strategy ID>", "<kind>")),
+            "framework_columns": arrow_columns(pa.schema(FRAMEWORK_COLUMNS)),
+            "arrow_types": {str(t): str(a) for t, a in ARROW_TYPES.items()},
+            "manifest_keys": sorted(f.name for f in fields(TraceManifest)),
+        }
+    )
+
+
+def test_the_trace_layout_is_pinned_to_its_version(tmp_path: Path) -> None:
+    store_trace(tmp_path, "s", "k", REFERENCE_SCHEMA, REFERENCE_ROWS)
+    table = read_trace(tmp_path, "s", "k")
+
+    assert table.columns == ("session", "intent_id", *REFERENCE_SCHEMA)
+    assert table.rows == REFERENCE_ROWS
+    stored = {"manifest": asdict(table.manifest), "columns": table.columns, "rows": table.rows}
+    assert (TRACE_SCHEMA_VERSION, trace_layout_digest(), canonical_digest(stored)) == (
+        1,
+        "eb5bcc82dac80961273aed23b2ee21748de9f96c28f2fb0b051dcfc78714f782",
+        "c09aaac172262c24c3eef8dc7e1237afdab76eca923c33898f6abbef8d3b187e",
+    ), pin_message("trace layout", "TRACE_SCHEMA_VERSION", "ADR 0006, Trace records")
+
+
+def test_the_reader_names_the_remedy_for_a_kind_that_is_not_stored(tmp_path: Path) -> None:
+    store_trace(tmp_path, "s", "k", REFERENCE_SCHEMA, REFERENCE_ROWS)
+    with pytest.raises(PersistenceError) as caught:
+        read_trace(tmp_path, "s", "other")
+    assert str(caught.value) == (
+        f"{trace_kind_dir(tmp_path, 's', 'other')}: trace kind 'other' of strategy 's' is not "
+        "stored; add it with a repeat run under on_existing_run 'verify' with 'other' in trace"
+    )
+
+
+def test_the_reader_refuses_another_trace_schema_version(tmp_path: Path) -> None:
+    store_trace(tmp_path, "s", "k", REFERENCE_SCHEMA, REFERENCE_ROWS)
+    manifest = trace_kind_dir(tmp_path, "s", "k") / "manifest.json"
+    stored = json.loads(manifest.read_bytes())
+    assert stored["trace_schema_version"] == TRACE_SCHEMA_VERSION  # positive control
+    manifest.chmod(0o644)
+    manifest.write_text(json.dumps({**stored, "trace_schema_version": 2}))
+    with pytest.raises(PersistenceError, match=r"trace_schema_version 2, only 1 is read"):
+        read_trace(tmp_path, "s", "k")
