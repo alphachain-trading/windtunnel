@@ -1436,8 +1436,10 @@ def test_a_pair_instrument_outside_the_universe_fails_the_run(data_root: Path) -
 #   valid refit of 03-20 lifts it and LOW opens pair-2 on 03-23.
 # - "unwind" (scenario E, test 3): AAA's open of pair-1 expires on 03-11, where z is
 #   (2.57 - 1.6 - 1) / 0.0141421 = -2.121: long, blocked by the unwind, no exit z-score.
+# The levels are the log closes of the paths (no dividends); a session with one leg's close
+# missing is invalid for the pair, so both legs' levels are None there.
 
-TRACE: Final = frozenset({"signal"})
+TRACE: Final = frozenset({"fit", "levels", "signal"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -1605,3 +1607,75 @@ def test_an_unwind_blocks_an_entry(traced_runs: dict[str, Traced]) -> None:
     assert (row["side"], row["blocked"], row["action"]) == (LONG, "unwind", "close")
     assert row["exit_z_score"] is None
     assert row["intent_id"] == P1
+
+
+def test_a_fit_record_per_refit_call_valid_or_not(traced_runs: dict[str, Traced]) -> None:
+    # Path B: refit calls at the first session of the period (03-05) and the last session
+    # of each ISO week (03-06, 03-13; 03-20 is the calendar's last session, never picked).
+    rows = traced_runs["path B"].trace["fit"]
+    assert [(r["session"], r["valid"], r["intent_id"]) for r in rows] == [
+        (day(5), False, None),
+        (day(6), True, None),
+        (day(13), False, None),
+    ]
+    for row in (rows[0], rows[2]):
+        assert (row["hedge_ratio"], row["mean"], row["standard_deviation"]) == (None, None, None)
+    assert rows[1]["hedge_ratio"] == pytest.approx(0.4, rel=REL)
+    assert rows[1]["mean"] == pytest.approx(1.2, rel=REL)
+    assert rows[1]["standard_deviation"] == pytest.approx(math.sqrt(0.0002), rel=REL)
+
+
+@pytest.mark.parametrize("name", list(TRACED_RUNS))
+def test_the_fit_of_each_open_is_its_refit_sessions_fit_record(
+    traced_runs: dict[str, Traced], name: str
+) -> None:
+    traced = traced_runs[name]
+    fits = {r["session"]: r for r in traced.trace["fit"]}
+    opens = [r.intent_id for r in traced.tables.audit_records if r.lifecycle == OPEN]
+    assert opens
+    for intent_id in opens:
+        parsed = reference(traced.tables, intent_id)
+        fit = fits[date.fromisoformat(parsed["refit_session"])]
+        assert fit["valid"] is True
+        assert fit["hedge_ratio"] == parsed["hedge_ratio"]
+
+
+def test_two_levels_records_per_decision_first_leg_first(traced_runs: dict[str, Traced]) -> None:
+    rows = traced_runs["path B"].trace["levels"]
+    expected = []
+    for d in PATH_B:
+        if d.session < day(5):
+            continue
+        valid = INVALID not in (d.first, d.second)
+        for instrument, cell in ((BBB, d.first), (AAA, d.second)):
+            assert isinstance(cell, str)
+            level = pytest.approx(float(cell), rel=REL) if valid else None
+            expected.append((d.session, None, str(instrument), level))
+    assert [(r["session"], r["intent_id"], r["instrument"], r["level"]) for r in rows] == expected
+    # The sessions with one leg's close missing: 03-09 (AAA), 03-11 and 03-18 (BBB).
+    assert [r["session"] for r in rows if r["level"] is None] == [
+        s for s in (day(9), day(11), day(18)) for _ in (BBB, AAA)
+    ]
+
+
+@pytest.mark.parametrize("name", list(TRACED_RUNS))
+def test_the_z_score_at_each_open_follows_from_the_levels_and_the_reference(
+    traced_runs: dict[str, Traced], name: str
+) -> None:
+    traced = traced_runs[name]
+    levels: dict[tuple[object, object], Any] = {
+        (r["session"], r["instrument"]): r["level"] for r in traced.trace["levels"]
+    }
+    opens = [r for r in traced.trace["signal"] if r["action"] == "open"]
+    assert opens
+    for row in opens:
+        assert isinstance(row["intent_id"], str)
+        parsed = reference(traced.tables, row["intent_id"])
+        first, second = levels[(row["session"], "BBB")], levels[(row["session"], "AAA")]
+        spread = first - parsed["hedge_ratio"] * second
+        z = (spread - parsed["mean"]) / parsed["standard_deviation"]
+        assert row["z_score"] == pytest.approx(z, rel=REL)
+        assert (row["mean"], row["standard_deviation"]) == (
+            parsed["mean"],
+            parsed["standard_deviation"],
+        )

@@ -9,6 +9,12 @@ D2, D8 on #161). The index includes the cash dividends and is computed from hist
 The level fit, the z-score of every `z_score` kind, the decisions with the unwind policy
 and the exits come from the pair signal (module `pair_signal`; #194, #215), on the log
 total-return indices.
+
+Trace kinds (#226; D3 on #220): `fit`, one record per refit call, valid or not, with the
+hedge ratio, mean and standard deviation of the level fit (None if it is invalid; valid
+means adopted); `levels`, two records per decision, first leg then second, with the log
+total-return index of the decision session as seen at that decision, None where the
+session is invalid for the pair; and the pair signal's `signal`.
 """
 
 from __future__ import annotations
@@ -37,7 +43,14 @@ from windtunnel.components.strategy.pair_signal import (
     z_score_param,
 )
 from windtunnel.components.strategy.total_return import total_return_index
-from windtunnel.kernel import Instrument, ParamValue, Session, TraceSchema, check_param_keys
+from windtunnel.kernel import (
+    Instrument,
+    ParamValue,
+    Session,
+    TraceFieldType,
+    TraceSchema,
+    check_param_keys,
+)
 from windtunnel.strategy_interface import (
     DataView,
     DecisionContext,
@@ -47,6 +60,18 @@ from windtunnel.strategy_interface import (
 )
 
 _KEYS: Final = frozenset({"pair", "hedge", "z_score", "entry_z", "exit_z", "exits"})
+_FIT: Final = "fit"
+_LEVELS: Final = "levels"
+_TRACE_KINDS: Final[Mapping[str, TraceSchema]] = {
+    _FIT: {
+        "valid": TraceFieldType.BOOL,
+        "hedge_ratio": TraceFieldType.FLOAT,
+        "mean": TraceFieldType.FLOAT,
+        "standard_deviation": TraceFieldType.FLOAT,
+    },
+    _LEVELS: {"instrument": TraceFieldType.STR, "level": TraceFieldType.FLOAT},
+    SIGNAL: SIGNAL_SCHEMA,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +194,7 @@ class PairsTrading:
         self._pair = (Instrument(p.pair[0]), Instrument(p.pair[1]))
         self._lookback, self._min_observations = p.hedge.lookback, p.hedge.min_observations
         self._min_history = max(p.hedge.min_observations, p.z_score.min_levels)
+        self._z_score_sessions = p.z_score.sessions
         self._signal = PairSignal[_FittedState](self._pair, p.z_score, p.entry_z, p.exit_z, p.exits)
 
     @property
@@ -185,16 +211,35 @@ class PairsTrading:
 
     @property
     def trace_kinds(self) -> Mapping[str, TraceSchema]:
-        return {SIGNAL: SIGNAL_SCHEMA}
+        return _TRACE_KINDS
 
     def refit(self, ctx: RefitContext) -> None:
-        """Replace the fitted state by a valid fit of the window; otherwise keep it."""
+        """Replace the fitted state by a valid fit of the window; otherwise keep it. Writes
+        the `fit` record of the call."""
         logs, valid = _log_index(ctx.data_view, self._pair, self._lookback)
         level_fit = fit_levels(logs, valid, self._min_observations)
+        ctx.trace_sink.record(
+            _FIT,
+            {
+                "valid": level_fit is not None,
+                "hedge_ratio": None if level_fit is None else level_fit.hedge_ratio,
+                "mean": None if level_fit is None else level_fit.mean,
+                "standard_deviation": None if level_fit is None else level_fit.standard_deviation,
+            },
+        )
         self._signal.refit(None if level_fit is None else _FittedState(ctx.session, level_fit))
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
-        # The log total-return indices do not depend on the fitted state.
-        return self._signal.decide(
-            ctx, lambda _fitted, sessions: _log_index(ctx.data_view, self._pair, sessions)
-        )
+        """The pair signal's decision; writes the `levels` records of the decision session
+        first."""
+        # The log total-return indices do not depend on the fitted state, so one
+        # computation serves the levels and both z-scores (D3 on #226). The pair signal asks
+        # for the z-score window, `z_score.sessions` sessions, the window computed here.
+        logs, valid = _log_index(ctx.data_view, self._pair, self._z_score_sessions)
+        for leg, level in zip(self._pair, logs[-1], strict=True):
+            # NaN where `_log_index` masks the session as invalid for the pair.
+            ctx.trace_sink.record(
+                _LEVELS,
+                {"instrument": str(leg), "level": None if np.isnan(level) else float(level)},
+            )
+        return self._signal.decide(ctx, lambda _fitted, _sessions: (logs, valid))
