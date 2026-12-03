@@ -110,7 +110,7 @@ TABLES = ResultTables(
     orders=(OrderRow(1, S1, AAA, 10, S2, PriceField.OPEN, OrderStatus.FILLED, None),),
     fills=(FillRow(1, 1, S2, AAA, 10, Decimal("10.000000"), Decimal("10.000000")),),
     audit_records=(
-        AuditRecordRow("s", "x", S1, Lifecycle.OPEN, 1.0, None, FateKind.PASSED, None, None),
+        AuditRecordRow("s", "x", S1, Lifecycle.OPEN, 1.0, None, FateKind.PASSED, None, None, None),
     ),
     audit_legs=(AuditLegRow("s", "x", S1, AAA, 1.0, 10, 10, 10),),
     allocations=(
@@ -179,7 +179,7 @@ def test_round_trip(tmp_path: Path) -> None:
     digests = manifest.pop("table_digests")
     fingerprint = manifest.pop("fingerprint")
     assert manifest == {
-        "result_schema_version": 4,
+        "result_schema_version": 5,
         "run_id": RUN_ID,
         "run_config_id": "b" * 64,
         "snapshot_id": "a" * 64,
@@ -197,7 +197,7 @@ def test_round_trip(tmp_path: Path) -> None:
         "orders",
     ]
     assert fingerprint == sha256(
-        '{"result_schema_version":4,"tables":['
+        '{"result_schema_version":5,"tables":['
         + ",".join(f'["{name}","{digests[name]}"]' for name in sorted(digests))
         + "]}"
     )
@@ -341,7 +341,7 @@ def store_with_version(base: Path, version: int) -> Path:
     return run_dir
 
 
-OLD_VERSION_MESSAGE = r"result_schema_version 1, the current one is 4; re-run it on current code"
+OLD_VERSION_MESSAGE = r"result_schema_version 1, the current one is 5; re-run it on current code"
 
 
 def test_a_repeat_against_another_result_schema_version_is_refused(tmp_path: Path) -> None:
@@ -390,7 +390,7 @@ def test_the_table_digest_is_the_canonical_encoding(tmp_path: Path) -> None:
     )
     # Floats in their shortest round-trip form, nulls as null.
     assert digests["audit_records"] == sha256(
-        '["s","x","2026-03-02","open","1.0",null,"passed",null,null]\n'
+        '["s","x","2026-03-02","open","1.0",null,"passed",null,null,null]\n'
     )
     assert digests["audit_legs"] == sha256('["s","x","2026-03-02","AAA","1.0","10","10","10"]\n')
     assert digests["allocations"] == sha256(
@@ -440,7 +440,16 @@ CHANGED_TABLES = {
         TABLES,
         audit_records=(
             AuditRecordRow(
-                "s", "x", S1, Lifecycle.OPEN, 1.0000000000000002, None, FateKind.PASSED, None, None
+                "s",
+                "x",
+                S1,
+                Lifecycle.OPEN,
+                1.0000000000000002,
+                None,
+                FateKind.PASSED,
+                None,
+                None,
+                None,
             ),
         ),
     ),
@@ -537,9 +546,15 @@ REFERENCE_TABLES = ResultTables(
     ),
     fills=(FillRow(1, 1, S2, AAA, 10, Decimal("10.000000"), Decimal("10.010000")),),
     audit_records=(
-        AuditRecordRow("s", "x", S1, Lifecycle.OPEN, 1.5, "cand-1", FateKind.PASSED, None, None),
-        AuditRecordRow("s", "x", S2, Lifecycle.UPDATE, 0.1, None, FateKind.SCALED, 0.75, "cap"),
-        AuditRecordRow("s", "y", S2, Lifecycle.CLOSE, None, None, FateKind.PASSED, None, None),
+        AuditRecordRow(
+            "s", "x", S1, Lifecycle.OPEN, 1.5, "cand-1", FateKind.PASSED, None, None, None
+        ),
+        AuditRecordRow(
+            "s", "x", S2, Lifecycle.UPDATE, 0.1, None, FateKind.SCALED, 0.75, "cap", None
+        ),
+        AuditRecordRow(
+            "s", "y", S2, Lifecycle.CLOSE, None, None, FateKind.PASSED, None, None, "unwind"
+        ),
     ),
     audit_legs=(
         AuditLegRow("s", "x", S1, AAA, 1.0, 10, 10, 10),
@@ -583,9 +598,9 @@ def test_the_result_schema_is_pinned_to_its_version(tmp_path: Path) -> None:
     stored = write_run_result(tmp_path / "runs", replace(RESULT, tables=REFERENCE_TABLES))
 
     assert (RESULT_SCHEMA_VERSION, schema_digest(), stored.fingerprint) == (
-        4,
-        "7c2f111ea04b001eafe34c4afce9f3e24ce3b8ebcab58f03543c8973310db89c",
-        "1389fa50fed7b52157c3903a1ce10d8973055a319382afebe05795d88d500fa3",
+        5,
+        "a75ab9c7b4bddf4eae8e745b005a5ef8989982e0e09b2b83cfc00b90755952fa",
+        "4df09579c50f0a5c78a3007bd9923e69ec89ce610496c359f8e983b618986289",
     ), pin_message(
         "result schema", "RESULT_SCHEMA_VERSION", "ADR 0006, Result schema and versioning"
     )

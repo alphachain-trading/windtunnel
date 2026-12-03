@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from windtunnel.persistence import RESULT_SCHEMA_VERSION
 from windtunnel.snapshot.schema import SNAPSHOT_SCHEMA_VERSION
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -51,8 +52,8 @@ METRICS_BUMP: Edit = (
 )
 RESULT_BUMP: Edit = (
     "src/windtunnel/persistence/run_result_store.py",
-    "RESULT_SCHEMA_VERSION: Final = 4",
-    "RESULT_SCHEMA_VERSION: Final = 5",
+    f"RESULT_SCHEMA_VERSION: Final = {RESULT_SCHEMA_VERSION}",
+    f"RESULT_SCHEMA_VERSION: Final = {RESULT_SCHEMA_VERSION + 1}",
 )
 SNAPSHOT_BUMP: Edit = (
     "src/windtunnel/snapshot/schema.py",

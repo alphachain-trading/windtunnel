@@ -10,7 +10,7 @@ all required. A new exit is a new kind, not a new key. The one kind so far:
 
 An exit is a pure function from an intent's `open` decision session and the current
 state to "close or not" plus a reason (D5 on #189): here the exit spec that fired, whose
-cooldown the strategy applies. The reason is not recorded in the run result (D10 on #189).
+cooldown the strategy applies and whose kind is the exit reason of its `close` (#224).
 
 The holding length of an intent at a decision is the number of calendar sessions from
 the intent's `open` decision session to that decision (D8 on #189). The strategy sees
@@ -24,11 +24,10 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final
+from typing import ClassVar, Final
 
 from windtunnel.kernel import ParamValue, Session, check_param_keys, int_param
 
-_TIME_STOP: Final = "time_stop"
 _TIME_STOP_KEYS: Final = frozenset({"kind", "sessions", "cooldown"})
 
 
@@ -43,7 +42,12 @@ class Cooldown(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class TimeStop:
-    """A time stop (glossary): closes an intent held `sessions` sessions, then `cooldown`."""
+    """A time stop (glossary): closes an intent held `sessions` sessions, then `cooldown`.
+
+    `kind` is the spec's kind in the parameter `exits` and the exit reason of its `close`.
+    """
+
+    kind: ClassVar[str] = "time_stop"
 
     sessions: int
     cooldown: Cooldown
@@ -63,7 +67,7 @@ def exit_specs(value: ParamValue) -> tuple[TimeStop, ...]:
         try:
             parsed = _time_stop(spec)
             if specs:
-                raise ValueError(f"a second spec of kind {_TIME_STOP!r}")
+                raise ValueError(f"a second spec of kind {TimeStop.kind!r}")
         except ValueError as error:
             raise ValueError(f"exits[{i}]: {error}") from None
         specs.append(parsed)
@@ -74,8 +78,8 @@ def _time_stop(spec: ParamValue) -> TimeStop:
     if not isinstance(spec, Mapping):
         raise ValueError(f"an exit spec must be a table, got {spec!r}")
     kind = spec.get("kind")
-    if kind != _TIME_STOP:
-        raise ValueError(f"kind must be one of {[_TIME_STOP]}, got {kind!r}")
+    if kind != TimeStop.kind:
+        raise ValueError(f"kind must be one of {[TimeStop.kind]}, got {kind!r}")
     check_param_keys(spec, _TIME_STOP_KEYS)
     sessions = int_param(spec["sessions"], "sessions")
     if sessions < 1:

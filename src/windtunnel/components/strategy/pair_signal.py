@@ -47,6 +47,10 @@ first that fires closing the intent, also on a session without a valid close. Af
 time stop with cooldown `until_refit` decided on session c, a new `open` needs a fitted
 state whose refit session is after c; a refit that keeps the previous state does not lift
 it, and a `close` sent again by the unwind keeps it.
+
+Exit reasons (#224): a `close` states `z_score_exit` for the z-score exit, the kind of the
+exit spec that fired (`time_stop`), or `unwind` for every `close` the unwind policy sends,
+including one sent again.
 """
 
 from __future__ import annotations
@@ -72,6 +76,9 @@ from windtunnel.strategy_interface import (
     OpenIntent,
 )
 
+# The exit reasons of the z-score exit and of the unwind; an exit spec's is its kind.
+_Z_SCORE_EXIT: Final = "z_score_exit"
+_UNWIND: Final = "unwind"
 _OLS: Final = "ols"
 _HEDGE_KEYS: Final = frozenset({"kind", "lookback", "min_observations"})
 _FROZEN: Final = "frozen"
@@ -541,12 +548,14 @@ class PairSignal[F: FittedState]:
         that changes state: the opened intents with their intent IDs and fitted states,
         and the cooldown (D2 on #225)."""
         match evaluation:
-            case _Unwind(intent_id) | _ZScoreExit(intent_id):
-                return (CloseIntent(intent_id),)
+            case _Unwind(intent_id):
+                return (CloseIntent(intent_id, _UNWIND),)
+            case _ZScoreExit(intent_id):
+                return (CloseIntent(intent_id, _Z_SCORE_EXIT),)
             case _ExitSpec(intent_id, spec):
                 if spec.cooldown is Cooldown.UNTIL_REFIT:
                     self._cooldown_session = session
-                return (CloseIntent(intent_id),)
+                return (CloseIntent(intent_id, spec.kind),)
             case _Entry(long, fitted, z):
                 intent_id = f"pair-{len(self._opened) + 1}"
                 self._opened[intent_id] = _OpenedSpread(long, fitted)

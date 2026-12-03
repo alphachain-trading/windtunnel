@@ -2,7 +2,9 @@
 
 The refit breakers take no parameters and emit no intents, so tests can drive Run's and
 the decision pipeline's refit guards. `NonFiniteStrategy` emits a non-finite weight or
-strength, which no run config can carry (it refuses non-finite parameters).
+strength, which no run config can carry (it refuses non-finite parameters);
+`InvalidExitReasonStrategy` a `close` with an exit reason that is not a non-empty str
+(#224; D13 on #220).
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from typing import Final
 
 from windtunnel.kernel import Instrument, ParamValue
 from windtunnel.strategy_interface import (
+    CloseIntent,
     DecisionContext,
     Intent,
     Leg,
@@ -106,4 +109,39 @@ class NonFiniteStrategy(_NoIntents):
             return (OpenIntent("x", legs, strength, None),)
         if self._decisions == 2 and self._in_update:
             return (UpdateIntent("x", legs, strength),)
+        return ()
+
+
+class InvalidExitReasonStrategy(_NoIntents):
+    """Opens "x" on AAA at its first decision and closes it at the second with the exit
+    reason of `fault`, required: `none` (None), `empty` ("") or `int` (1, truthy but not a
+    str)."""
+
+    FAULTS: Final = {"none": None, "empty": "", "int": 1}
+
+    @classmethod
+    def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
+        if set(params) != {"fault"} or params["fault"] not in cls.FAULTS:
+            raise ValueError(f"{cls.__name__} takes 'fault' in {sorted(cls.FAULTS)}, got {params}")
+        return dict(params)
+
+    def __init__(self, params: Mapping[str, ParamValue]) -> None:
+        self._exit_reason = self.FAULTS[str(self.normalize_params(params)["fault"])]
+        self._decisions = 0
+
+    @property
+    def required_instruments(self) -> frozenset[Instrument]:
+        """AAA, the instrument of its one leg."""
+        return frozenset({Instrument("AAA")})
+
+    def refit(self, ctx: RefitContext) -> None:
+        """No fitted state."""
+
+    def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
+        self._decisions += 1
+        if self._decisions == 1:
+            return (OpenIntent("x", (Leg(Instrument("AAA"), 1.0),), 1.0, None),)
+        if self._decisions == 2:
+            # The invalid value a type checker would refuse is the point of this strategy.
+            return (CloseIntent("x", self._exit_reason),)  # type: ignore[arg-type]  # fault
         return ()

@@ -79,6 +79,21 @@ def test_the_opens_closes_and_the_refits_they_were_decided_on(
     ]
 
 
+def test_the_exit_reason_of_each_close(reference: StoredRunResult) -> None:
+    # The z-score exit, the time stop, the unwind after the expired leg and the z-score
+    # exit, as in the test above (#224).
+    assert [
+        (r.session, r.intent_id, r.exit_reason)
+        for r in reference.tables.audit_records
+        if r.lifecycle is CLOSE
+    ] == [
+        (day(2, 11), "pair-1", "z_score_exit"),
+        (day(2, 24), "pair-2", "time_stop"),
+        (day(3, 3), "pair-3", "unwind"),
+        (day(3, 12), "pair-4", "z_score_exit"),
+    ]
+
+
 def order(
     order_id: int, decided: Session, instrument: Instrument, quantity: int, filled: Session
 ) -> OrderRow:

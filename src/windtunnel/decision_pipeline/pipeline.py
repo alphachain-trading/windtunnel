@@ -186,6 +186,12 @@ class DecisionPipeline:
                 raise DecisionPipelineError(
                     f"intent ID must be a non-empty str: {intent.intent_id!r}"
                 )
+            if isinstance(intent, CloseIntent) and (
+                not isinstance(intent.exit_reason, str) or not intent.exit_reason
+            ):
+                raise DecisionPipelineError(
+                    f"exit reason must be a non-empty str: {intent.exit_reason!r}"
+                )
             key = (self._strategy_id, intent.intent_id)
             if key in keyed:
                 raise DecisionPipelineError(f"more than one record for intent {key} in a decision")
@@ -352,6 +358,7 @@ class DecisionPipeline:
             fate=kind,
             factor=fate.factor if isinstance(fate, Scaled) else None,
             reason=None if isinstance(fate, Passed) else fate.reason,
+            exit_reason=record.exit_reason if isinstance(record, CloseIntent) else None,
         )
         weights = (
             {}
