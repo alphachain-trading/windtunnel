@@ -53,11 +53,17 @@ class UpdateIntent:
 
 @dataclass(frozen=True, slots=True)
 class CloseIntent:
-    """Ends an active intent; legs and quantities come from its filled quantities."""
+    """Ends an active intent; legs and quantities come from its filled quantities.
+
+    `exit_reason` says why the strategy closes the intent (glossary: Exit reason): a
+    non-empty string, recorded on the `close` row of the audit trail and never
+    interpreted. Every `close`, including one sent again, states its own.
+    """
 
     lifecycle: ClassVar[Lifecycle] = Lifecycle.CLOSE
 
     intent_id: str
+    exit_reason: str
 
 
 # What `decide` returns: a record of one of the three types, one per lifecycle.

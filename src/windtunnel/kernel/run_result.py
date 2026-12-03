@@ -167,7 +167,8 @@ class AuditRecordRow:
     """One row of `audit_records`: a strategy record and its fate (ADR 0006, Audit trail).
 
     `strength` is None for a `close`; `strategy_reference` is set only on an `open` row;
-    `factor` is set only for `scaled`; `reason` is None only for `passed`.
+    `factor` is set only for `scaled`; `reason` is None only for `passed`; `exit_reason`,
+    the strategy's exit reason, is set only on a `close` row.
     """
 
     strategy_id: str
@@ -179,6 +180,7 @@ class AuditRecordRow:
     fate: FateKind
     factor: float | None
     reason: str | None
+    exit_reason: str | None
 
 
 @dataclass(frozen=True, slots=True)

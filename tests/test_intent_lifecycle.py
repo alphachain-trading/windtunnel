@@ -172,9 +172,10 @@ def record(
     fate: FateKind = FateKind.PASSED,
     factor: float | None = None,
     reason: str | None = None,
+    exit_reason: str | None = None,
 ) -> AuditRecordRow:
     return AuditRecordRow(
-        "scripted", intent_id, session, lifecycle, strength, None, fate, factor, reason
+        "scripted", intent_id, session, lifecycle, strength, None, fate, factor, reason, exit_reason
     )
 
 
@@ -253,7 +254,8 @@ def test_an_update_that_drops_and_adds_legs_and_its_close(data_root: Path) -> No
     assert tables.audit_records == (
         record("pair", S1, OPEN_, 1.0),
         record("pair", S2, UPDATE_, 1.0),
-        record("pair", S3, CLOSE_, None),
+        # The Scripted strategy's fixed exit reason, on the close row only (#224).
+        record("pair", S3, CLOSE_, None, exit_reason="scripted"),
     )
     # One leg row per leg of the record or with nonzero filled quantity; a leg the record
     # does not carry has weight null, target 0, proposed order minus filled, end state 0.
@@ -337,7 +339,7 @@ def test_an_active_intent_with_zero_quantity_closes_without_orders(data_root: Pa
         (3, S2, CCC, 40, OrderStatus.EXPIRED),
     ]
     # The close of an intent without holdings has its record row and no leg rows.
-    assert tables.audit_records[-1] == record("x", S3, CLOSE_, None)
+    assert tables.audit_records[-1] == record("x", S3, CLOSE_, None, exit_reason="scripted")
     assert [r for r in tables.audit_legs if r.session == S3] == []
     assert tables.allocations[-1] == AllocationRow(
         "scripted",
@@ -482,6 +484,21 @@ def test_a_non_finite_weight_or_strength_fails_the_run(data_root: Path, fault: s
     )
     message = "non-finite or all-zero weights" if "weight" in fault else "strength .*; need > 0"
     run_fails(data_root, (), message, strategies=(strategy,))
+
+
+@pytest.mark.parametrize("fault", ["none", "empty", "int"])
+def test_a_close_without_a_non_empty_str_exit_reason_fails_the_run(
+    data_root: Path, fault: str
+) -> None:
+    # The Scripted strategy sends a fixed exit reason, so a test strategy of its own sends
+    # None, "" or 1 (#224; D13 on #220).
+    strategy = StrategyEntry(
+        "scripted",
+        "tests.components.misbehaving_strategy:InvalidExitReasonStrategy",
+        RefitSchedule.NEVER,
+        {"fault": fault},
+    )
+    run_fails(data_root, (), "exit reason must be a non-empty str", strategies=(strategy,))
 
 
 @pytest.mark.parametrize(

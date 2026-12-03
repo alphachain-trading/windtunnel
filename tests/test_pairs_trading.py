@@ -206,6 +206,15 @@ def records(tables: ResultTables) -> list[tuple[str, Session, Lifecycle, FateKin
     return [(r.intent_id, r.session, r.lifecycle, r.fate) for r in tables.audit_records]
 
 
+def closes(tables: ResultTables) -> list[tuple[str, Session, str | None]]:
+    """The `close` rows with their exit reasons (#224)."""
+    return [
+        (r.intent_id, r.session, r.exit_reason)
+        for r in tables.audit_records
+        if r.lifecycle == CLOSE
+    ]
+
+
 def open_record(tables: ResultTables, intent_id: str) -> AuditRecordRow:
     (row,) = [r for r in tables.audit_records if r.intent_id == intent_id and r.lifecycle == OPEN]
     return row
@@ -320,6 +329,7 @@ def test_entry_and_exit_sessions(tables_a: ResultTables) -> None:
         ("pair-1", day(10), OPEN, PASSED),
         ("pair-1", day(16), CLOSE, PASSED),
     ]
+    assert closes(tables_a) == [("pair-1", day(16), "z_score_exit")]
 
 
 def test_the_open_weights_the_legs_1_and_minus_the_hedge_ratio(tables_a: ResultTables) -> None:
@@ -413,6 +423,7 @@ def test_an_expired_leg_of_an_open_is_closed_at_the_next_decision(data_root: Pat
         ("pair-1", day(10), OPEN, PASSED),
         ("pair-1", day(11), CLOSE, PASSED),
     ]
+    assert closes(tables) == [("pair-1", day(11), "unwind")]
     assert allocations(tables, "pair-1") == [
         (day(10), AAA, EXPIRED, day(11)),
         (day(10), BBB, FILLED, day(11)),
@@ -451,6 +462,11 @@ def test_an_expired_close_is_sent_again_at_the_next_decision(data_root: Path, va
         ("pair-1", day(12), CLOSE, PASSED),
         ("pair-1", day(13), CLOSE, PASSED),
     ]
+    # The z-score exit, then the unwind's close sent again.
+    assert closes(tables) == [
+        ("pair-1", day(12), "z_score_exit"),
+        ("pair-1", day(13), "unwind"),
+    ]
     assert allocations(tables, "pair-1") == [
         (day(10), AAA, FILLED, day(11)),
         (day(10), BBB, FILLED, day(11)),
@@ -479,6 +495,7 @@ def test_no_open_while_an_intent_is_unwound(data_root: Path) -> None:
         ("pair-1", day(11), CLOSE, PASSED),
         ("pair-2", day(12), OPEN, PASSED),
     ]
+    assert closes(tables) == [("pair-1", day(11), "unwind")]
     assert allocations(tables, "pair-1") == [
         (day(10), AAA, EXPIRED, day(11)),
         (day(10), BBB, FILLED, day(11)),
@@ -813,6 +830,7 @@ def test_the_time_stop_fires_at_the_configured_holding_length(
         ("pair-1", day(13), CLOSE, PASSED),
         ("pair-2", day(16), OPEN, PASSED),
     ]
+    assert closes(tables) == [("pair-1", day(13), "time_stop")]
     open_fill, close_fill = STOP_FILLS[convention]
     assert allocations(tables, "pair-1") == [
         (day(10), AAA, FILLED, open_fill),
@@ -838,6 +856,7 @@ def test_the_time_stop_fires_on_a_session_without_a_valid_close(data_root: Path)
         ("pair-1", day(12), CLOSE, PASSED),
         ("pair-2", day(16), OPEN, PASSED),
     ]
+    assert closes(tables) == [("pair-1", day(12), "time_stop")]
     assert allocations(tables, "pair-1") == [
         (day(10), AAA, FILLED, day(11)),
         (day(10), BBB, FILLED, day(11)),
@@ -931,6 +950,17 @@ COOLDOWN_RECORDS: Final = {
 }
 
 
+# The exit reason of each close of COOLDOWN_RECORDS, in order: an open on the session after
+# its decision is closed there by the z-score exit, which takes precedence over the time
+# stop (D9 on #189).
+COOLDOWN_EXIT_REASONS: Final = {
+    ("invalid refit", "none"): ["time_stop", "time_stop", "z_score_exit"],
+    ("invalid refit", "until_refit"): ["time_stop"],
+    ("stop on a refit session", "none"): ["time_stop", "z_score_exit", "z_score_exit"],
+    ("stop on a refit session", "until_refit"): ["time_stop"],
+}
+
+
 @pytest.mark.parametrize(("variant", "cooldown"), list(COOLDOWN_RECORDS))
 def test_a_cooldown_until_refit_waits_for_a_valid_refit_after_the_stop(
     data_root: Path, variant: str, cooldown: str
@@ -940,6 +970,7 @@ def test_a_cooldown_until_refit_waits_for_a_valid_refit_after_the_stop(
         data_root, config(snapshot_id, day(2), day(5), day(23), with_time_stop(1, cooldown))
     )
     assert records(tables) == COOLDOWN_RECORDS[(variant, cooldown)]
+    assert [reason for _, _, reason in closes(tables)] == COOLDOWN_EXIT_REASONS[(variant, cooldown)]
 
 
 # Test 4: the path of scenario E, test 3: AAA's open of pair-1 expires on 03-11, so pair-1
@@ -960,6 +991,7 @@ def test_an_unwinding_intent_is_not_stopped(data_root: Path) -> None:
         ("pair-1", day(11), CLOSE, PASSED),
         ("pair-2", day(12), OPEN, PASSED),
     ]
+    assert closes(tables) == [("pair-1", day(11), "unwind")]
 
 
 # Test 5: path A up to 03-06, then LOW on 03-09 and 03-10, (2.47, AAA with a null open at
@@ -996,6 +1028,8 @@ def test_the_cooldown_holds_after_an_expired_time_stop_close_is_sent_again(
         data_root, config(snapshot_id, day(2), day(5), day(12), with_time_stop(1, cooldown))
     )
     assert records(tables) == RESENT_RECORDS + reopened
+    # The time stop, then the unwind's close sent again.
+    assert closes(tables) == [("pair-1", day(10), "time_stop"), ("pair-1", day(11), "unwind")]
     assert allocations(tables, "pair-1") == [
         (day(9), AAA, FILLED, day(10)),
         (day(9), BBB, FILLED, day(10)),
@@ -1025,6 +1059,7 @@ def test_a_z_score_exit_and_a_time_stop_on_one_session_close_once_without_cooldo
         ("pair-1", day(16), CLOSE, PASSED),
         ("pair-2", day(17), OPEN, PASSED),
     ]
+    assert closes(tables) == [("pair-1", day(16), "z_score_exit")]
 
 
 # --- Rolling and exponentially weighted z-score statistics (#215; D5-D7, D12-D16 on #212) -

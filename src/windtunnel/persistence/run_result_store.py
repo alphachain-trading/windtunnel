@@ -63,7 +63,7 @@ from windtunnel.persistence.errors import (
 )
 from windtunnel.persistence.fingerprint import fingerprint, table_digest
 
-RESULT_SCHEMA_VERSION: Final = 4
+RESULT_SCHEMA_VERSION: Final = 5
 MANIFEST_FILE: Final = "manifest.json"
 RUN_CONFIG_FILE: Final = "run_config.json"
 PROVENANCE_FILE: Final = "provenance.json"
@@ -82,8 +82,8 @@ def _schema(fields: list[tuple[str, pa.DataType]]) -> pa.Schema:
     return pa.schema(fields)
 
 
-# Result schema version 4, Stage 1 tables (ADR 0006, Result tables; amended precision;
-# the audit trail of #59; the dividend lines of #58).
+# Result schema version 5, Stage 1 tables (ADR 0006, Result tables; amended precision;
+# the audit trail of #59; the dividend lines of #58; the exit reason of #224).
 SCHEMAS: Final = {
     "ledger_cash": _schema([("session", pa.date32()), ("cash", _CASH)]),
     "ledger_positions": _schema(
@@ -147,6 +147,7 @@ SCHEMAS: Final = {
             ("fate", pa.string()),
             ("factor", pa.float64()),
             ("reason", pa.string()),
+            ("exit_reason", pa.string()),
         ]
     ),
     "audit_legs": _schema(
@@ -465,6 +466,7 @@ _ROW_READERS: Final[dict[str, Callable[[dict[str, Any]], object]]] = {
         fate=FateKind(r["fate"]),
         factor=r["factor"],
         reason=r["reason"],
+        exit_reason=r["exit_reason"],
     ),
     "audit_legs": lambda r: AuditLegRow(
         strategy_id=r["strategy_id"],

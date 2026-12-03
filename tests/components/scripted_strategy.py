@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
-from typing import ClassVar
+from typing import ClassVar, Final
 
 from windtunnel.kernel import (
     AllocationKind,
@@ -44,12 +44,16 @@ from windtunnel.strategy_interface import (
     Vetoed,
 )
 
-# The keys of an intent table per lifecycle: exactly the fields of its record type.
+# The keys of an intent table per lifecycle: exactly the fields of its record type, except
+# a close's exit reason, which is always `EXIT_REASON` (D13 on #220).
 INTENT_KEYS: dict[Lifecycle, set[str]] = {
     Lifecycle.OPEN: {"intent_id", "lifecycle", "legs", "strength", "strategy_reference"},
     Lifecycle.UPDATE: {"intent_id", "lifecycle", "legs", "strength"},
     Lifecycle.CLOSE: {"intent_id", "lifecycle"},
 }
+
+# The fixed exit reason of every close the Scripted strategy sends.
+EXIT_REASON: Final = "scripted"
 
 
 def _mapping(value: ParamValue, where: str, keys: set[str]) -> Mapping[str, ParamValue]:
@@ -96,7 +100,7 @@ def _intent(raw: ParamValue, where: str) -> Intent:
     entry = _mapping(raw, where, INTENT_KEYS[lifecycle])
     intent_id = _string(entry["intent_id"], f"{where}.intent_id")
     if lifecycle is Lifecycle.CLOSE:
-        return CloseIntent(intent_id)
+        return CloseIntent(intent_id, EXIT_REASON)
     legs = tuple(
         Leg(
             instrument=Instrument(_string(leg["instrument"], f"{where}.legs[{i}].instrument")),
@@ -124,7 +128,9 @@ class ScriptedStrategy:
       each intent has exactly the keys of its lifecycle: `open` takes `{intent_id,
       lifecycle, legs, strength, strategy_reference}`, `update` `{intent_id, lifecycle,
       legs, strength}` and `close` `{intent_id, lifecycle}`; `legs` is an array of
-      `{instrument, weight}` and `strategy_reference` "" for none.
+      `{instrument, weight}` and `strategy_reference` "" for none. Every `close` states
+      the fixed exit reason `"scripted"`; tests of invalid exit reasons use a strategy of
+      their own (D13 on #220).
 
     Normalization sorts the schedule by session and writes weights and strengths as
     floats. The price basis is `split_adjusted`, the only one a snapshot has today.
