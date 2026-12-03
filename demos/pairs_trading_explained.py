@@ -1,5 +1,5 @@
 """Pairs trading explained: the strategy `PairsTrading` step by step, from raw prices to
-entries, trades and the outcome, with plots.
+entries, intents and the outcome, with plots.
 
 Open it as a notebook in Jupyter with jupytext (`# %%` cells), or run it as a script
 (`python demos/pairs_trading_explained.py`) or cell by cell in an IDE. The figures appear
@@ -45,6 +45,7 @@ from decimal import Decimal
 
 import numpy as np
 import pandas as pd
+from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from windtunnel.analysis import read_equity_curve, read_per_intent_pnl
@@ -270,10 +271,11 @@ fig_refit  # noqa: B018  # the cell's output in Jupyter
 # mean ± `ENTRY_Z` · standard deviation of that fit.
 
 # %%
-in_force = signal[["session", "fit_session"]].merge(
-    valid_fits.rename(columns={"session": "fit_session"}), on="fit_session"
+in_force = (
+    signal[["session", "fit_session"]]
+    .merge(valid_fits.rename(columns={"session": "fit_session"}), on="fit_session")
+    .set_index("session")
 )
-in_force = in_force.set_index("session")
 spread = levels[FIRST].reindex(in_force.index) - in_force["hedge_ratio"] * levels[SECOND].reindex(
     in_force.index
 )
@@ -307,8 +309,8 @@ fig_spread  # noqa: B018  # the cell's output in Jupyter
 #
 # The close markers show the first `close` row of each intent with its exit reason. An
 # unwind sends its `close` again at every decision until the intent book shows the intent
-# closed, so such an intent has several `close` rows; which exit reason such a trade has
-# is left to #188.
+# closed, so such an intent has several `close` rows; which exit reason such an intent
+# has is left to #188.
 
 # %%
 records = pd.DataFrame(
@@ -330,6 +332,14 @@ print("blocked signals by reason:", signal["blocked"].value_counts().to_dict())
 print("exit reasons per intent:", first_closes["exit_reason"].value_counts().to_dict())
 print("exit reasons per close row:", close_rows["exit_reason"].value_counts().to_dict())
 
+
+def draw_thresholds(ax: Axes) -> None:
+    """The entry thresholds ±`ENTRY_Z` and the exit thresholds ±`EXIT_Z`, one line each."""
+    for levels_at, color in (({ENTRY_Z, -ENTRY_Z}, "tab:red"), ({EXIT_Z, -EXIT_Z}, "black")):
+        for level in sorted(levels_at):
+            ax.axhline(float(level), color=color, linewidth=0.6, linestyle="--")
+
+
 z_at = signal.set_index("session")
 fig_signals = Figure(figsize=(10, 4.5), layout="constrained")
 ax = fig_signals.subplots()
@@ -342,10 +352,7 @@ ax.plot(
     color="tab:purple",
     label="z of the intent",
 )
-for level in (float(ENTRY_Z), -float(ENTRY_Z)):
-    ax.axhline(level, color="tab:red", linewidth=0.6, linestyle="--")
-for level in (float(EXIT_Z), -float(EXIT_Z)):
-    ax.axhline(level, color="black", linewidth=0.6, linestyle="--")
+draw_thresholds(ax)
 opens = z_at[z_at["action"] == "open"]
 ax.plot(opens.index, opens["z_score"], "^", color="tab:green", label="open")
 for reason, rows in first_closes.groupby("exit_reason"):
@@ -360,52 +367,53 @@ fig_signals.suptitle("z-score, thresholds and signals")
 fig_signals  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# ## 7. One trade in detail
+# ## 7. One intent in detail
 #
-# The first intent closed by the z-score exit; set `TRADE_ID` to another intent ID to see
+# The first intent closed by the z-score exit; set `INTENT_ID` to another intent ID to see
 # that one. Its z-score under the fit of its entry, from the `open` to its first `close`,
 # and the leg weights of the `open`: +1 / -β for long spread, -1 / +β for short spread.
 
 # %%
-TRADE_ID = str(first_closes.loc[first_closes["exit_reason"] == "z_score_exit", "intent_id"].iloc[0])
+INTENT_ID = str(
+    first_closes.loc[first_closes["exit_reason"] == "z_score_exit", "intent_id"].iloc[0]
+)
 (open_record,) = [
-    r for r in tables.audit_records if r.intent_id == TRADE_ID and r.lifecycle.value == "open"
+    r for r in tables.audit_records if r.intent_id == INTENT_ID and r.lifecycle.value == "open"
 ]
-trade_close = first_closes[first_closes["intent_id"] == TRADE_ID].iloc[0]
-path = z_at.loc[open_record.session : trade_close["session"]]
+intent_close = first_closes[first_closes["intent_id"] == INTENT_ID].iloc[0]
+path = z_at.loc[open_record.session : intent_close["session"]]
 legs = [
     (leg.instrument, leg.weight)
     for leg in tables.audit_legs
-    if leg.intent_id == TRADE_ID and leg.session == open_record.session
+    if leg.intent_id == INTENT_ID and leg.session == open_record.session
 ]
-print(f"trade {TRADE_ID}: open {open_record.session}, first close {trade_close['session']}")
-print(f"exit reason: {trade_close['exit_reason']}")
+print(f"intent {INTENT_ID}: open {open_record.session}, first close {intent_close['session']}")
+print(f"exit reason: {intent_close['exit_reason']}")
 print(f"strategy reference: {open_record.strategy_reference}")
 print("leg weights:", ", ".join(f"{instrument} {weight:+.4f}" for instrument, weight in legs))
 
-fig_trade = Figure(figsize=(8, 4), layout="constrained")
-ax = fig_trade.subplots()
+fig_intent = Figure(figsize=(8, 4), layout="constrained")
+ax = fig_intent.subplots()
 ax.plot(path.index[:1], path["z_score"].iloc[:1], "^", color="tab:green", label="open (entry z)")
 ax.plot(path.index, path["exit_z_score"], "-o", markersize=3, label="z of the intent")
-for level in (float(ENTRY_Z), -float(ENTRY_Z)):
-    ax.axhline(level, color="tab:red", linewidth=0.6, linestyle="--")
-ax.axhline(float(EXIT_Z), color="black", linewidth=0.6, linestyle="--")
+draw_thresholds(ax)
 ax.set_ylabel("z")
-ax.legend(loc="upper left")
-fig_trade.suptitle(f"Trade {TRADE_ID}: {trade_close['exit_reason']}")
-fig_trade  # noqa: B018  # the cell's output in Jupyter
+ax.legend(loc="best")
+fig_intent.autofmt_xdate()
+fig_intent.suptitle(f"Intent {INTENT_ID}: {intent_close['exit_reason']}")
+fig_intent  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
 # ## 8. From intent to order
 #
 # Sizing turns the leg weights into a target quantity per leg (`EqualSize`: the gross
 # notional split by the weights), the proposed order is the change to the target, and the
-# fill comes at the next session's open. Per leg of the trade: the audit legs, its
+# fill comes at the next session's open. Per leg of the intent of cell 7: the audit legs, its
 # allocations with fill price and commission, and its per-intent PnL. The bars show the
 # intent PnL (realized PnL minus commission) of every closed intent.
 
 # %%
-trade_legs = pd.DataFrame(
+intent_legs = pd.DataFrame(
     [
         {
             "session": leg.session,
@@ -416,10 +424,10 @@ trade_legs = pd.DataFrame(
             "end_state": leg.end_state,
         }
         for leg in tables.audit_legs
-        if leg.intent_id == TRADE_ID
+        if leg.intent_id == INTENT_ID
     ]
 )
-trade_allocations = pd.DataFrame(
+intent_allocations = pd.DataFrame(
     [
         {
             "session": a.session,
@@ -432,7 +440,7 @@ trade_allocations = pd.DataFrame(
             "commission": a.commission_share,
         }
         for a in tables.allocations
-        if a.intent_id == TRADE_ID
+        if a.intent_id == INTENT_ID
     ]
 )
 pnl = pd.DataFrame(
@@ -448,9 +456,9 @@ pnl = pd.DataFrame(
         if row.strategy_id == STRATEGY_ID
     ]
 )
-print(trade_legs.to_string(index=False))
-print(trade_allocations.to_string(index=False))
-print(pnl[pnl["intent_id"] == TRADE_ID].to_string(index=False))
+print(intent_legs.to_string(index=False))
+print(intent_allocations.to_string(index=False))
+print(pnl[pnl["intent_id"] == INTENT_ID].to_string(index=False))
 
 per_intent = pnl.groupby("intent_id", sort=False).agg(
     open_quantity=("filled_quantity", lambda q: int((q != 0).sum())),
@@ -529,8 +537,9 @@ print(f"z-score consistent at {len(checked)} opens, largest relative difference 
 # %% [markdown]
 # ## 11. Experiment
 #
-# Change a parameter in cell 0 and run cells 1 to 9 again. A new parameter gives a new run
-# ID and a new run; the snapshot is reused unless the pair or the period changes. Ideas:
+# Change a parameter in cell 0 and run cells 2 to 9 again, from cell 1 if the pair or the
+# period changes. A new parameter gives a new run ID and a new run; the snapshot is reused
+# unless the pair or the period changes. Ideas:
 #
 # - `Z_SCORE = {"kind": "rolling", "lookback": 63, "min_observations": 50}`: mean and
 #   standard deviation follow the spread at every decision, and cell 5's band no longer

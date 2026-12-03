@@ -365,6 +365,7 @@ def _assert_the_trace_shows_the_cells(
         assert [
             1
             for level, close in after
+            # `level` is a float here (not None, above); isinstance narrows it for mypy.
             if isinstance(level, float) and abs(level - math.log(close)) > 1e-6
         ], leg
 
