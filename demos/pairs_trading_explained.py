@@ -243,13 +243,60 @@ fig_total_return  # noqa: B018  # the cell's output in Jupyter
 # spread's mean and standard deviation over the same window (trace `fit`). A refit is
 # invalid, and keeps the previous fit, if its window holds fewer than
 # `hedge.min_observations` valid sessions, a leg is constant in it, or the spread's
-# standard deviation is 0; the red marks show the invalid refits.
+# standard deviation is 0; the red marks in the time series below show the invalid refits.
+#
+# The first figure shows what one refit does. It is the OLS of the first leg's level on
+# the second's over the window: the points are the sessions of the window, the line is
+# y = mean + β · x with the refit's β (the slope) and its mean. With an intercept, the
+# intercept equals the spread's mean over the window. A point's vertical distance to its
+# line is s - mean, and the sd of the fit is the spread of these distances, so the band
+# in section 5 is this distance in units of sd. Set `REFIT_SESSIONS` to other sessions
+# of valid refits to see those; by default the first, the middle and the last one whose
+# window lies inside the period.
 
 # %%
 valid_fits = fit[fit["valid"]]
 invalid_fits = fit[~fit["valid"]]
 print(f"refits: {len(fit)}, valid {len(valid_fits)}, invalid {len(invalid_fits)}")
 
+LOOKBACK = HEDGE["lookback"]
+assert isinstance(LOOKBACK, int)
+position = levels.index.get_indexer(pd.Index(valid_fits["session"]))
+eligible = valid_fits.loc[position >= LOOKBACK - 1, "session"]
+REFIT_SESSIONS = [eligible.iloc[0], eligible.iloc[len(eligible) // 2], eligible.iloc[-1]]
+
+fig_regression = Figure(figsize=(8, 5.5), layout="constrained")
+ax = fig_regression.subplots()
+largest = 0.0
+for i, refit_session in enumerate(REFIT_SESSIONS):
+    refit = valid_fits[valid_fits["session"] == refit_session].iloc[0]
+    end = int(levels.index.get_indexer(pd.Index([refit_session]))[0])
+    assert end >= LOOKBACK - 1, f"the window of {refit_session} reaches before the period"
+    window = levels[[FIRST, SECOND]].iloc[end - LOOKBACK + 1 : end + 1].dropna()
+    xs, ys = window[SECOND].to_numpy(), window[FIRST].to_numpy()
+    slope = float(((xs - xs.mean()) * (ys - ys.mean())).sum() / ((xs - xs.mean()) ** 2).sum())
+    intercept = float(ys.mean() - slope * xs.mean())
+    for fitted, traced in ((slope, refit["hedge_ratio"]), (intercept, refit["mean"])):
+        deviation = abs(fitted - traced) / abs(traced)
+        largest = max(largest, deviation)
+        assert deviation <= 1e-9, (refit_session, fitted, traced, deviation)
+    ax.plot(xs, ys, ".", markersize=3, alpha=0.5, color=f"C{i}")
+    ends = np.array([xs.min(), xs.max()])
+    ax.plot(
+        ends,
+        refit["mean"] + refit["hedge_ratio"] * ends,
+        color=f"C{i}",
+        linewidth=1.5,
+        label=f"{refit_session}: β = {refit['hedge_ratio']:.3f}",
+    )
+ax.set_xlabel(f"{SECOND}, log total-return index")
+ax.set_ylabel(f"{FIRST}, log total-return index")
+ax.legend(loc="upper left")
+fig_regression.suptitle(f"Regression of one refit: the last {LOOKBACK} sessions")
+print(f"OLS check at {len(REFIT_SESSIONS)} refits, largest relative deviation {largest:.3g}")
+fig_regression  # noqa: B018  # the cell's output in Jupyter
+
+# %%
 fig_refit = Figure(figsize=(10, 7), layout="constrained")
 for ax, field in zip(
     fig_refit.subplots(3, 1, sharex=True),
