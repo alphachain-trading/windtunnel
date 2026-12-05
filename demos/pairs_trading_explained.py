@@ -12,9 +12,17 @@ first start. It builds a snapshot of the pair on the XNYS calendar from yfinance
 reuses it on later starts, runs the strategy with the trace kinds `levels`, `fit` and
 `signal`, reads them back, and writes the QuantStats HTML report under `<run dir>/reports/`.
 
-The results are not a basis for decisions. The demo explains how the strategy works, not
-whether it is good; its parameters were fixed before any result (D18 on #220) and are not
-tuned.
+The results are not a basis for decisions and not evidence that the strategy works. The
+demo explains how the strategy works, not whether it is good; its parameters were chosen
+while trying them out in the notebook, to show the mechanics (D26 on #220, which revises
+D18).
+
+Relation to the literature: the strategy is regression-based pairs trading in the
+Engle-Granger style (OLS hedge ratio on log total-return levels, trading the residual's
+z-score), without a cointegration test and with a rolling 252-session window refitted
+monthly. The entry at 2 standard deviations and the exit at the crossing follow Gatev,
+Goetzmann and Rouwenhorst (2006), whose distance method (no hedge ratio, 12-month
+formation, 6-month trading, overlapping portfolios) the notebook does not implement.
 
 Why these pairs: KO / PEP (the default) and GM / F run closely related businesses. KO and F
 are listed on NYSE. PEP moved its listing from NYSE to Nasdaq after the close of
@@ -23,8 +31,8 @@ the close of 2026-11-16, after the period, so it was on NYSE over the whole hist
 period. The snapshot uses the XNYS calendar, whose sessions Nasdaq shares.
 
 Why this period: the run covers the ten calendar years 2016 to 2025; the history from
-2014-10-01 holds more than the `hedge.lookback` sessions the refit at the first session of
-the period needs.
+2014-10-01 holds more than the `hedge.lookback` sessions the first refit of the period
+needs.
 
 The demo uses the normal data root (ADR 0002, Data root). Its snapshot and its download
 cache are kept; Yahoo data stays local and is for personal use only, so do not share the
@@ -239,21 +247,21 @@ fig_total_return  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 4. Refit
 #
-# At the last session of every ISO week the strategy refits the hedge ratio β by OLS of
+# At the last session of every month the strategy refits the hedge ratio β by OLS of
 # the first leg's level on the second's over the last `hedge.lookback` sessions, and the
 # spread's mean and standard deviation over the same window (trace `fit`). A refit is
 # invalid, and keeps the previous fit, if its window holds fewer than
 # `hedge.min_observations` valid sessions, a leg is constant in it, or the spread's
 # standard deviation is 0; the red marks in the time series below show the invalid refits.
 #
-# The first figure shows what one refit does. It is the OLS of the first leg's level on
+# The first figure shows what a refit does. It is the OLS of the first leg's level on
 # the second's over the window: the points are the sessions of the window, the line is
 # y = mean + β · x with the refit's β (the slope) and its mean. With an intercept, the
 # intercept equals the spread's mean over the window. A point's vertical distance to its
-# line is s - mean, and the sd of the fit is the spread of these distances, so the band
-# in section 5 is this distance in units of sd. Set `REFIT_SESSIONS` to other sessions
-# of valid refits to see those; by default the first, the middle and the last one whose
-# window lies inside the period.
+# line is s - mean, and the sd of the fit is the spread of these distances, so the fit's
+# band in section 5 is this distance in units of sd. Set `REFIT_SESSIONS` to other sessions
+# of valid refits to see those; by default the first three whose window lies inside the
+# period.
 
 # %%
 valid_fits = fit[fit["valid"]]
@@ -294,7 +302,9 @@ for i, refit_session in enumerate(REFIT_SESSIONS):
 ax.set_xlabel(f"{SECOND}, log total-return index")
 ax.set_ylabel(f"{FIRST}, log total-return index")
 ax.legend(loc="upper left")
-fig_regression.suptitle(f"Regression of one refit: the last {LOOKBACK} sessions")
+fig_regression.suptitle(
+    f"Regression of {len(REFIT_SESSIONS)} refits: the last {LOOKBACK} sessions each"
+)
 print(f"OLS check at {len(REFIT_SESSIONS)} refits, largest relative deviation {largest:.3g}")
 fig_regression  # noqa: B018  # the cell's output in Jupyter
 
@@ -324,7 +334,10 @@ fig_refit  # noqa: B018  # the cell's output in Jupyter
 # The spread s = level₁ - β · level₂ under the fit in force, that of the last valid
 # refit at or before the decision's session (`signal.fit_session`); a refit runs before
 # the decision of its session. It jumps where a refit changes β. The band is mean ±
-# `ENTRY_Z` · standard deviation of that fit.
+# `ENTRY_Z` · standard deviation of that fit. Under `Z_SCORE` `rolling` (the notebook's setting) the
+# entries use the mean and standard deviation of the last `Z_SCORE["lookback"]` sessions
+# instead, so the band shows the fit's, not the entry thresholds; under `frozen` it shows
+# them.
 
 # %%
 in_force = (
@@ -357,9 +370,12 @@ fig_spread  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 6. z-score and signals
 #
-# z = (s - mean) / sd at every decision (trace `signal`). Without an active intent, z at or
+# z = (s - mean) / sd at every decision (trace `signal`, which holds the mean and sd used):
+# those of the fit under `Z_SCORE` `frozen`, recomputed over the last `Z_SCORE["lookback"]`
+# sessions under `rolling`. Without an active intent, z at or
 # beyond ±`ENTRY_Z` opens long or short spread. An active intent keeps the fit of its
-# entry; its z-score (dotted) closes it at `EXIT_Z`, or the time stop closes it. A signal
+# entry (under `rolling` its mean and sd are recomputed at every decision, with the β of
+# that fit); its z-score (dotted) closes it at `EXIT_Z`, or the time stop closes it. A signal
 # that opened nothing is blocked: by the active intent, by the cooldown after a time stop
 # (until the next valid refit), or by an unwind.
 #
@@ -597,9 +613,9 @@ print(f"z-score consistent at {len(checked)} opens, largest relative difference 
 # period changes. A new parameter gives a new run ID and a new run; the snapshot is reused
 # unless the pair or the period changes. Ideas:
 #
-# - `Z_SCORE = {"kind": "rolling", "lookback": 63, "min_observations": 50}`: mean and
-#   standard deviation follow the spread at every decision, and cell 5's band no longer
-#   shows them (it draws the fit's).
+# - `Z_SCORE = {"kind": "frozen"}`: mean and standard deviation stay those of the fit, and
+#   section 5's band shows the entry thresholds (under `rolling` it draws the fit's, not the
+#   rolling ones).
 # - `EXITS = ()`: no time stop; intents stay open until the spread reverts.
 # - `ENTRY_Z = Decimal("2.5")`: fewer, more extreme entries.
 # - `PAIR = ("GM", "F")`: the other pair, with its own snapshot.
