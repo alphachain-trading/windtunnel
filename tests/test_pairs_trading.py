@@ -543,7 +543,8 @@ def test_after_an_open_whose_allocations_all_expired_a_later_decision_opens_a_ne
 #   dropped on a failed refit leaves none.
 # 03-16: z = -0.035 / 0.0141421 = -2.475: open long, legs BBB +1, AAA -0.4, with the fit
 #   of 03-06. 03-17: z -1.414. 03-18, BBB invalid: no intent; a forward-filled BBB gives
-#   z +1.41 and a close. 03-19: z -0.283: close. 03-20: the refit opens nothing.
+#   z +1.41 and a close. 03-19: z -0.283: close. 03-20: the last calendar session, no
+#   refit; nothing opens.
 
 PATH_B: Final = (
     Day(day(2), "2.41", "3.0"),
