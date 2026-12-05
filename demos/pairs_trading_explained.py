@@ -39,6 +39,7 @@ kinds are reused. Everything here uses only the public windtunnel API.
 from __future__ import annotations
 
 import json
+import logging
 import math
 from datetime import date
 from decimal import Decimal
@@ -188,7 +189,11 @@ def run_config(snapshot_id: str) -> RunConfig:
     )
 
 
-configure_console_logging()
+# The console shows WARNING and above, not one line per session. The logger's level stays
+# INFO, set explicitly because `configure_console_logging(WARNING)` would lower it to
+# WARNING if unset: the run log keeps the INFO lines.
+logging.getLogger("windtunnel").setLevel(logging.INFO)
+configure_console_logging(logging.WARNING)
 # A failed run is not caught: its traceback is printed once.
 completed = run(run_config(snapshot_id), data_root=data_root.path, trace=TRACE)
 run_dir = completed.run_dir
