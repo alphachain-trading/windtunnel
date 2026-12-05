@@ -10,6 +10,7 @@ are invented.
 from __future__ import annotations
 
 import hashlib
+import logging
 import shutil
 import subprocess
 import sys
@@ -255,10 +256,11 @@ def test_the_report_leaves_the_run_result_and_its_artifacts_unchanged(
 # --- R5: the missing extra -----------------------------------------------------------------
 
 
-def test_without_the_extra_the_import_names_it() -> None:
+@pytest.mark.parametrize("package", ["pandas", "quantstats", "matplotlib"])
+def test_without_the_extra_the_import_names_it(package: str) -> None:
     code = (
         "import sys\n"
-        "sys.modules['quantstats'] = None\n"
+        f"sys.modules[{package!r}] = None\n"
         "try:\n"
         "    import windtunnel.report\n"
         "except ImportError as exc:\n"
@@ -399,3 +401,144 @@ def test_the_callers_matplotlib_backend_is_restored_when_quantstats_raises(
         write_report(copy_of(shared, tmp_path))
     assert seen == ["agg"]
     assert matplotlib.get_backend().lower() == "pdf"
+
+
+# --- the caller's matplotlib state (#234) -------------------------------------------------
+
+CALLER_STATE_SCRIPT = """
+import datetime, socket, sys
+from pathlib import Path
+import matplotlib
+import matplotlib.units as units
+import numpy
+
+def refuse(*_args, **_kwargs):
+    raise OSError("network access in a test that forbids it")
+
+socket.socket.connect = refuse
+socket.getaddrinfo = refuse
+if sys.argv[2] == "pyplot":
+    import matplotlib.pyplot
+matplotlib.rcParams["axes.grid"] = False
+# `dict.items` reads the raw values: `RcParams.items()` would import `matplotlib.dates`, which
+# registers matplotlib's date converters and hides the case of a caller that has not.
+# `backend` and `backend_fallback` are set by the backend bracket of #186 (#241).
+SKIP = ("backend", "backend_fallback")
+rc_before = {k: v for k, v in dict.items(matplotlib.rcParams) if k not in SKIP}
+units_before = dict(units.registry)
+
+def check(when):
+    rc_now = {k: v for k, v in dict.items(matplotlib.rcParams) if k not in SKIP}
+    assert rc_now == rc_before, (when, [k for k in rc_before if rc_before[k] != rc_now[k]])
+    for key, converter in units_before.items():
+        assert units.registry[key] is converter, (when, key)
+    for key, converter in units.registry.items():
+        if key not in units_before:
+            module = type(converter).__module__
+            assert not module.startswith("pandas"), (when, key, module)
+    if sys.argv[2] == "pyplot":
+        assert set(units.registry) == set(units_before), (when, "registry keys")
+    for key in (datetime.date, datetime.datetime, numpy.datetime64):
+        module = type(units.registry.get(key)).__module__
+        assert module.startswith("matplotlib.dates"), (when, key, module)
+
+import windtunnel.report
+check("import")
+report = windtunnel.report.write_report(Path(sys.argv[1]))
+check("write_report")
+assert report.is_file()
+print("ok")
+"""
+
+
+@pytest.mark.parametrize("before", ["pyplot", "matplotlib"])
+def test_the_callers_rcparams_and_units_registry_are_the_same_after_import_and_report(
+    shared: SharedRun, tmp_path: Path, before: str
+) -> None:
+    """T1 (D5, D9 on #234): in a fresh process, with and without pyplot imported first."""
+    run_dir = copy_of(shared, tmp_path)
+    result = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", CALLER_STATE_SCRIPT, str(run_dir), before],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode, result.stdout) == (0, "ok\n"), result.stderr[-2000:]
+
+
+def test_the_report_is_drawn_in_quantstats_style_not_the_callers(
+    shared: SharedRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T2 (D5, D8 on #234): the stub sees QuantStats's `axes.grid` (True) although the
+    caller set False; afterwards the caller's value holds."""
+    seen: list[object] = []
+
+    def stub(*_args: Any, **kwargs: Any) -> None:
+        seen.append(matplotlib.rcParams["axes.grid"])
+        Path(kwargs["output"]).write_text("<html></html>", "utf-8")
+
+    monkeypatch.setattr(quantstats.reports, "html", stub)
+    with matplotlib.rc_context({"axes.grid": False}):
+        write_report(copy_of(shared, tmp_path))
+        assert matplotlib.rcParams["axes.grid"] is False
+    assert seen == [True]
+
+
+FONT_LOGGER = "matplotlib.font_manager"
+FINDFONT = "findfont: Font family 'Arial' not found."
+OTHER = "another font message"
+
+
+def logging_html(monkeypatch: pytest.MonkeyPatch, *, fail: bool = False) -> None:
+    """Replace `quantstats.reports.html` by a stub that logs `FINDFONT` three times and
+    `OTHER` once on matplotlib's font manager, then writes its output or, with `fail`,
+    raises."""
+
+    def stub(*_args: Any, **kwargs: Any) -> None:
+        logger = logging.getLogger(FONT_LOGGER)
+        for _ in range(3):
+            logger.warning(FINDFONT)
+        logger.warning(OTHER)
+        if fail:
+            raise RuntimeError("QuantStats failed")
+        Path(kwargs["output"]).write_text("<html></html>", "utf-8")
+
+    monkeypatch.setattr(quantstats.reports, "html", stub)
+
+
+def font_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == FONT_LOGGER]
+
+
+def test_each_findfont_message_is_logged_once_per_call_and_other_messages_pass(
+    shared: SharedRun,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """T3 (D3, D5 on #234). Without the filter the stub's three repeats would all appear
+    (six `findfont:` lines over two calls), which the assertion rejects."""
+    logging_html(monkeypatch)
+    filters_before = list(logging.getLogger(FONT_LOGGER).filters)
+    with caplog.at_level(logging.WARNING, logger=FONT_LOGGER):
+        write_report(copy_of(shared, tmp_path / "first"))
+        write_report(copy_of(shared, tmp_path / "second"))
+    assert font_lines(caplog) == [FINDFONT, OTHER, FINDFONT, OTHER]
+    assert logging.getLogger(FONT_LOGGER).filters == filters_before
+
+
+def test_the_findfont_filter_is_removed_when_quantstats_raises(
+    shared: SharedRun,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    logging_html(monkeypatch, fail=True)
+    filters_before = list(logging.getLogger(FONT_LOGGER).filters)
+    with (
+        caplog.at_level(logging.WARNING, logger=FONT_LOGGER),
+        pytest.raises(RuntimeError, match="QuantStats failed"),
+    ):
+        write_report(copy_of(shared, tmp_path))
+    assert font_lines(caplog) == [FINDFONT, OTHER]
+    assert logging.getLogger(FONT_LOGGER).filters == filters_before
