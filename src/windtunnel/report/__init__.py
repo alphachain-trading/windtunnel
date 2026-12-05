@@ -8,15 +8,15 @@ libraries are the optional extra `windtunnel[report]`.
 See docs/adr/0008-architecture.md
 """
 
-try:
-    import pandas  # noqa: F401  # checks the extra before the report module needs it
-    import quantstats  # noqa: F401  # checks the extra before the report module needs it
-except ImportError as exc:  # pragma: no cover - depends on the installed extras
-    raise ImportError(
-        "windtunnel.report needs the extra: pip install 'windtunnel[report]'"
-    ) from exc
+import importlib.util
 
-from windtunnel.report.errors import ReportError
-from windtunnel.report.quantstats_html import write_report
+_EXTRA_MODULES = ("pandas", "quantstats", "matplotlib")
+if any(importlib.util.find_spec(name) is None for name in _EXTRA_MODULES):
+    # find_spec executes none of them; an ImportError raised inside an installed library
+    # is not turned into this message (D6 on #234).
+    raise ImportError("windtunnel.report needs the extra: pip install 'windtunnel[report]'")
+
+from windtunnel.report.errors import ReportError  # noqa: E402  # after the check of the extra
+from windtunnel.report.quantstats_html import write_report  # noqa: E402  # after the check of the extra
 
 __all__ = ["ReportError", "write_report"]
