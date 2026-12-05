@@ -1,3 +1,4 @@
+# %%
 """Pairs trading explained: the strategy `PairsTrading` step by step, from raw prices to
 entries, intents and the outcome, with plots.
 
@@ -80,11 +81,11 @@ PAIR = ("KO", "PEP")
 HISTORY_START = Session(date(2014, 10, 1))
 PERIOD_START = Session(date(2016, 1, 4))
 PERIOD_END = Session(date(2025, 12, 31))
-HEDGE: dict[str, ParamValue] = {"kind": "ols", "lookback": 63, "min_observations": 50}
-Z_SCORE: dict[str, ParamValue] = {"kind": "frozen"}
+HEDGE: dict[str, ParamValue] = {"kind": "ols", "lookback": 252, "min_observations": 250}
+Z_SCORE: dict[str, ParamValue] = {"kind": "rolling", "lookback": 126, "min_observations": 125}
 ENTRY_Z = Decimal("2.0")
 EXIT_Z = Decimal("0")
-EXITS: tuple[ParamValue, ...] = ({"kind": "time_stop", "sessions": 21, "cooldown": "until_refit"},)
+EXITS: tuple[ParamValue, ...] = ({"kind": "time_stop", "sessions": 42, "cooldown": "until_refit"},)
 TRACE = frozenset({"levels", "fit", "signal"})
 STRATEGY_ID = "pairs"
 
@@ -152,7 +153,7 @@ def run_config(snapshot_id: str) -> RunConfig:
             StrategyEntry(
                 id=STRATEGY_ID,
                 component="windtunnel.components.strategy:PairsTrading",
-                refit_schedule=RefitSchedule.LAST_SESSION_OF_ISO_WEEK,
+                refit_schedule=RefitSchedule.LAST_SESSION_OF_MONTH,
                 params={
                     "pair": PAIR,
                     "hedge": HEDGE,
@@ -263,7 +264,8 @@ LOOKBACK = HEDGE["lookback"]
 assert isinstance(LOOKBACK, int)
 position = levels.index.get_indexer(pd.Index(valid_fits["session"]))
 eligible = valid_fits.loc[position >= LOOKBACK - 1, "session"]
-REFIT_SESSIONS = [eligible.iloc[0], eligible.iloc[len(eligible) // 2], eligible.iloc[-1]]
+# REFIT_SESSIONS = [eligible.iloc[0], eligible.iloc[len(eligible) // 2], eligible.iloc[-1]]
+REFIT_SESSIONS = [eligible.iloc[0], eligible.iloc[1], eligible.iloc[2]]
 
 fig_regression = Figure(figsize=(8, 5.5), layout="constrained")
 ax = fig_regression.subplots()
@@ -603,3 +605,5 @@ print(f"z-score consistent at {len(checked)} opens, largest relative difference 
 # - `PAIR = ("GM", "F")`: the other pair, with its own snapshot.
 #
 # The results are not a basis for decisions; tuning parameters on the outcome overfits.
+
+# %%
