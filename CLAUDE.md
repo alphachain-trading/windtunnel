@@ -42,6 +42,7 @@ parameter sweeps and optimisation.
 
 ## Workflow
 @CONTRIBUTING.md
+Autopilot runs: `docs/agents/autopilot.md`; review checklist: `docs/agents/review-checklist.md`.
 
 ## Claude-specific rules
 - Before working on an issue: read `gh issue view <n>` and, separately, `gh issue view <n> --comments`. GitHub state wins over docs.
