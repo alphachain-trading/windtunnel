@@ -49,7 +49,7 @@ Autopilot runs: `docs/agents/autopilot.md`; review checklist: `docs/agents/revie
 - Findings outside the task: search open and closed issues first (`gh issue list --state all --search`), by cause and fix (the mechanism), not only by symptom or file; then `gh issue create` with label `needs-triage`, the origin in the issue body ("Found while working on #n") and a priority suggestion (`p1`–`p3`, milestone if applicable); do not fix them.
 - /drydock:merge-pr, /drydock:post-merge and /drydock:map-graph come from the drydock plugin (alphachain-trading/drydock). Report defects in them there, not here.
 - Record such decisions made with me immediately via `gh issue comment` (see CONTRIBUTING.md).
-- When creating an issue that belongs to a map, set its parent relation to that map at creation (native GitHub sub-issue).
+- When creating an issue that belongs to a map, set its parent relation to that map, or to the epic the map delegates to, at creation (native GitHub sub-issue).
 - After every GitHub write, read back and verify the result. Never report a blocked or failed command as done.
 - Create PRs with `gh pr create`.
 - Use terms as defined in `GLOSSARY.md`, consistently in code, docs and issues. If a term is missing, ambiguous, badly named or conflicts with the glossary, stop and ask; propose a definition or change, do not add it or invent a local name.
