@@ -60,7 +60,8 @@ Run fails before the first step when the run's instruments have a finding in
 `period_end`; other findings there are logged as warnings. Whether a run fails on the
 data-quality report is no longer an open point.
 
-Amended: 2026-12-06 ([#200](https://github.com/alphachain-trading/windtunnel/issues/200)): the writer refuses a dividend `cash_per_share` or a split `ratio` not greater than 0.
+Amended: 2026-12-06 ([#200](https://github.com/alphachain-trading/windtunnel/issues/200)):
+the writer refuses a dividend `cash_per_share` or a split `ratio` not greater than 0.
 
 ## Context
 
