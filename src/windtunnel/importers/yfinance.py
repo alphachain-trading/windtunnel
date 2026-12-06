@@ -108,7 +108,8 @@ def build_yfinance_snapshot(
 
     Raises `SnapshotRequestError` for a request this importer cannot serve,
     `SourceResponseError` when yfinance fails (after its retries) or its response cannot
-    be mapped, and the writer's `SnapshotWriteError` when a structural check fails.
+    be mapped, and the writer's `SnapshotWriteError` when a structural or single-value
+    check fails.
     """
     if not isinstance(request.source_parameters, YfinanceParameters):
         raise SnapshotRequestError(f"not a yfinance snapshot request: source {request.source!r}")
