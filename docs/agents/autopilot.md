@@ -25,7 +25,9 @@ planner <model>, implementer <model>
 Without a mode: `supervised`. Without models: ask once, before anything else.
 
 Suitable: a `p1`–`p3` issue without `wayfinder:*`, whose text and decision comments say
-what to build. Not suitable: open design questions, golden-run or stored-format changes.
+what to build; in `supervised`, an open question may instead be settled by asking the
+owner. Not suitable: open design questions in `autonomous`, golden-run or stored-format
+changes.
 
 ## Roles
 
@@ -45,13 +47,16 @@ status, commits (if any) and one line of summary.
 
 ## Modes
 
-- `supervised`: stop on any escalation trigger and on a surviving mutation probe; ask
-  one question with a recommendation; continue after the answer.
+- `supervised`: stop on any escalation trigger and on a surviving mutation probe that
+  is not shown to be equivalent (checklist C.3); ask one question with a recommendation;
+  continue after the answer.
 - `autonomous`: the controller decides escalation-trigger cases itself and reports them.
 - **Hard stops in both modes** (a revert of the merge does not undo them, or existing
   rules require the owner's approval): ADR or glossary text; regenerating a golden
   reference; changing a stored format (schema version, pins); merge, push to `main`,
   deleting files, branches or data outside the working branch and `.autopilot/<n>/`.
+  An owner's answer that shows ADR or glossary wording verbatim is the approval
+  CLAUDE.md requires.
 
 Escalation triggers; a decision belongs to the owner if one applies:
 
@@ -80,16 +85,18 @@ ledger line.
    step may run in parallel with the planner); then, resumed with `plan.md` →
    `review-A.md`. If the reviewer cannot be resumed, dispatch a fresh one with
    `prep-A.md` and `plan.md`.
-4. **Plan fix loop** (Fix loop): findings go to the planner.
+4. **Plan fix loop** (Fix loop): findings go to the planner. In `supervised`, a
+   question for the owner that the fix depends on is asked first, and the answer goes
+   along with the findings.
 5. **Controller:** classify every decision in the plan and every rejected finding by
-   trigger; in `supervised` ask now. Post the decisions as one comment on the issue,
-   numbered after the last D-number there and marked `(autopilot, <mode>)`; read it
-   back (CLAUDE.md).
+   trigger; in `supervised` ask what is still open. Post the decisions as one comment
+   on the issue, numbered after the last D-number there, each with its plan number, and
+   marked `(autopilot, <mode>)`; read it back (CLAUDE.md).
 6. **Implementer** → branch, commits, `pr.md` (template sections), `report.md`, status.
 7. **Controller:** run `/mattpocock-skills:code-review` on the branch as in
-   CONTRIBUTING.md, with `issue.md` and `pr.md`; the skill dispatches its own
-   reviewers, which only the controller may do. Its findings go to the implementer as
-   a fix round (Fix loop).
+   CONTRIBUTING.md, with `issue.md` and `pr.md`; the skill dispatches its own reviewers,
+   which only the controller may do, with model Opus. Its findings go to the implementer
+   as a fix round (Fix loop).
 8. **Reviewer pass B** (fresh) with `issue.md`, `plan.md`, `report.md`, `pr.md` and the
    review package of the whole branch → `review-B.md`.
 9. **Code fix loop**: findings go to the same implementer.
@@ -115,13 +122,14 @@ silent discards are forbidden. The controller never fixes anything itself.
 
 ## Planner
 
-Read `issue.md`, `CODING_STANDARDS.md`, `docs/agents/review-checklist.md` (sections A
-and windtunnel), the ADRs, tests and code the issue touches. Write `plan.md` as in the
-usual implement prompt: approach; decisions with alternatives; tests with the fault
-variant each catches; mutation probes; parallel texts (`git grep`); implicit checks;
-existing test expectations that change; expected values from an independent scratch
-script (script in the plan). Run scratch code only outside the repo or in a separate
-`git worktree`. Do not create the branch.
+Read `issue.md`, `CODING_STANDARDS.md`, `docs/agents/review-checklist.md` (sections A and
+windtunnel), the ADRs, tests and code the issue touches. Write `plan.md` as in the usual
+implement prompt: approach; decisions with alternatives, numbered P1, P2, … (only the
+controller's issue comment assigns D-numbers); tests with the fault variant each catches;
+mutation probes; parallel texts (`git grep`); implicit checks; existing test expectations
+that change; expected values from an independent scratch script (script in the plan). Run
+scratch code only outside the repo or in a separate `git worktree`. Do not create the
+branch.
 
 ## Reviewer
 
