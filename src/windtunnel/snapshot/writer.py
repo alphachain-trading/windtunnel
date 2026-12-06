@@ -1,11 +1,11 @@
 """The snapshot writer (ADR 0002, Immutability, Creation).
 
-The writer checks structure only, computes the data-quality report, serializes the report
-and every table in memory, computes the snapshot ID from the canonical manifest and
-refuses an existing ID, all before it touches the snapshot store. It then builds the
-snapshot in `<store>/.tmp-<creation_nonce>-<pid>/`, makes the tree read-only and renames
-it atomically to `<store>/<snapshot-id>/`. On any error after the temporary directory
-exists, the directory is removed.
+The writer checks only structure and single values, computes the data-quality report,
+serializes the report and every table in memory, computes the snapshot ID from the
+canonical manifest and refuses an existing ID, all before it touches the snapshot store.
+It then builds the snapshot in `<store>/.tmp-<creation_nonce>-<pid>/`, makes the tree
+read-only and renames it atomically to `<store>/<snapshot-id>/`. On any error after the
+temporary directory exists, the directory is removed.
 """
 
 from __future__ import annotations
@@ -147,7 +147,7 @@ def _remove_tree(directory: Path) -> None:
     shutil.rmtree(directory)
 
 
-# --- structural checks (ADR 0002, Creation) ---------------------------------------------
+# --- structural and single-value checks (ADR 0002, Creation) ----------------------------
 
 
 def _refuse(guard: str, offenders: Sequence[object]) -> SnapshotWriteError:
@@ -169,6 +169,7 @@ def _check_structure(request: SnapshotRequest, content: SnapshotContent) -> None
     _check_sessions_in_calendar(content, set(sessions))
     _check_non_null(content)
     _check_finite(content)
+    _check_positive(content)
     _check_unique_keys(content)
     _check_available_at(content)
     _check_period_covered(request, sessions)
@@ -258,6 +259,14 @@ def _check_finite(content: SnapshotContent) -> None:
                 raise SnapshotWriteError(
                     f"{name}: column {column.name} has {non_finite} non-finite values"
                 )
+
+
+def _check_positive(content: SnapshotContent) -> None:
+    for name, column in (("dividends", "cash_per_share"), ("splits", "ratio")):
+        flags = pc.less_equal(content.table(name).column(column), pa.scalar(0.0)).to_pylist()
+        not_positive = flags.count(True)  # a null is neither
+        if not_positive:
+            raise SnapshotWriteError(f"{name}: column {column} has {not_positive} values <= 0")
 
 
 def _check_unique_keys(content: SnapshotContent) -> None:
