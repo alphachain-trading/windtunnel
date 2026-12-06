@@ -24,6 +24,10 @@ planner <model>, implementer <model>
 
 Without a mode: `supervised`. Without models: ask once, before anything else.
 
+Starting a run is the owner's approval to work by this doc: the plan approved in pass A
+stands in for the plan approval other instructions ask for; the merge stays with the
+owner.
+
 Suitable: a `p1`–`p3` issue without `wayfinder:*`, whose text and decision comments say
 what to build; in `supervised`, an open question may instead be settled by asking the
 owner. Not suitable: open design questions in `autonomous`, golden-run or stored-format
@@ -43,7 +47,9 @@ controller dispatches; no subagent dispatches subagents.
 
 Every dispatch names the model explicitly, the role's section below, the input files and
 the output file. A subagent writes its full output to that file and returns only its
-status, commits (if any) and one line of summary.
+status, commits (if any) and one line of summary. Where a part of a role's output does
+not apply (tests, mutation probes, the test-ID diff on a docs-only change), the role
+writes `none` with the reason.
 
 ## Modes
 
@@ -94,9 +100,9 @@ ledger line.
    marked `(autopilot, <mode>)`; read it back (CLAUDE.md).
 6. **Implementer** → branch, commits, `pr.md` (template sections), `report.md`, status.
 7. **Controller:** run `/mattpocock-skills:code-review` on the branch as in
-   CONTRIBUTING.md, with `issue.md` and `pr.md`; the skill dispatches its own reviewers,
-   which only the controller may do, with model Opus. Its findings go to the implementer
-   as a fix round (Fix loop).
+   CONTRIBUTING.md (only if the diff touches the paths listed there), with `issue.md` and
+   `pr.md`; the skill dispatches its own reviewers, which only the controller may do, with
+   model Opus. Its findings go to the implementer as a fix round (Fix loop).
 8. **Reviewer pass B** (fresh) with `issue.md`, `plan.md`, `report.md`, `pr.md` and the
    review package of the whole branch → `review-B.md`.
 9. **Code fix loop**: findings go to the same implementer.
@@ -119,6 +125,9 @@ or NOT ADDRESSED, new breakage in the fix diff only. At most three rounds; then 
 
 A finding the author rejects needs a ruling by the controller, recorded as a decision;
 silent discards are forbidden. The controller never fixes anything itself.
+
+Findings outside the task: the controller files them as CLAUDE.md says; an unproven
+suspicion goes only into the report.
 
 ## Planner
 
