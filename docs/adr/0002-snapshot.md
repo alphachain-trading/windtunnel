@@ -60,6 +60,8 @@ Run fails before the first step when the run's instruments have a finding in
 `period_end`; other findings there are logged as warnings. Whether a run fails on the
 data-quality report is no longer an open point.
 
+Amended: 2026-12-06 ([#200](https://github.com/alphachain-trading/windtunnel/issues/200)): the writer refuses a dividend `cash_per_share` or a split `ratio` not greater than 0.
+
 ## Context
 
 Every run is bound to a frozen market-data snapshot, and no live data enters a run or a
@@ -231,10 +233,11 @@ being a separate field of the run config.
 
 **Creation.** A snapshot is built from a snapshot request by the source's importer. Its
 creation is reproducible as a procedure, not in its bytes, because sources revise their
-data. Before writing, the writer checks only structure: unique (instrument, session),
-sessions present in the calendar, calendar sessions unique, `available_at` consistent with
-the calendar, column types, key columns non-null, float columns finite (no NaN or
-infinity), `calendar_timezone` a valid IANA time zone name, every requested instrument
+data. Before writing, the writer checks only structure and single values: unique
+(instrument, session), sessions present in the calendar, calendar sessions unique,
+`available_at` consistent with the calendar, column types, key columns non-null, float
+columns finite (no NaN or infinity), dividend `cash_per_share` and split `ratio` greater
+than 0, `calendar_timezone` a valid IANA time zone name, every requested instrument
 present, the requested period covered by the calendar, and nothing beyond the request. An
 instrument is present when it has a row in `instruments` and at least one bar within the
 requested period. Nothing beyond the request means that `bars`, `dividends`, `splits` and
