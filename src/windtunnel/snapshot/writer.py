@@ -264,7 +264,7 @@ def _check_finite(content: SnapshotContent) -> None:
 def _check_positive(content: SnapshotContent) -> None:
     for name, column in (("dividends", "cash_per_share"), ("splits", "ratio")):
         flags = pc.less_equal(content.table(name).column(column), pa.scalar(0.0)).to_pylist()
-        not_positive = flags.count(True)  # a null is neither
+        not_positive = flags.count(True)
         if not_positive:
             raise SnapshotWriteError(f"{name}: column {column} has {not_positive} values <= 0")
 

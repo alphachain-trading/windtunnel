@@ -563,9 +563,9 @@ def test_guard_float_columns_finite(
 def altered_content(
     request: SnapshotRequest,
     table: str,
-    values: list[float | None],
-    substitute: Callable[[SnapshotContent, pa.Table], SnapshotContent],
     column: str,
+    substitute: Callable[[SnapshotContent, pa.Table], SnapshotContent],
+    values: list[float | None],
 ) -> SnapshotContent:
     content = content_of(request)
     original = content.table(table)
@@ -576,40 +576,17 @@ def altered_content(
     )
 
 
-@pytest.mark.parametrize("value", [0.0, -0.0, -1e-9, -20.0])
-@pytest.mark.parametrize(
-    ("table", "column", "substitute"),
-    [
-        ("dividends", "cash_per_share", with_dividends),
-        ("splits", "ratio", with_splits),
-    ],
-)
-def test_guard_positive_dividend_and_split(
-    store: Path,
-    table: str,
-    column: str,
-    value: float,
-    substitute: Callable[[SnapshotContent, pa.Table], SnapshotContent],
-) -> None:
-    request = make_request(
-        dividends=(Dividend(Instrument("AAA"), TUE, 0.1),),
-        splits=(Split(Instrument("BBB"), MON, 2.0),),
-    )
-    altered = altered_content(request, table, [value], substitute, column)
-
-    with pytest.raises(SnapshotWriteError, match=f"{table}: column {column} has 1 values <= 0"):
-        write_snapshot(store, request, altered)
-
-    assert store_entries(store) == []
-
-
 @pytest.mark.parametrize(
     ("kwargs", "table", "column"),
     [
         ({"dividends": (Dividend(Instrument("AAA"), TUE, -20.0),)}, "dividends", "cash_per_share"),
         ({"dividends": (Dividend(Instrument("AAA"), TUE, 0.0),)}, "dividends", "cash_per_share"),
+        ({"dividends": (Dividend(Instrument("AAA"), TUE, -0.0),)}, "dividends", "cash_per_share"),
+        ({"dividends": (Dividend(Instrument("AAA"), TUE, -1e-9),)}, "dividends", "cash_per_share"),
         ({"splits": (Split(Instrument("BBB"), MON, -2.0),)}, "splits", "ratio"),
         ({"splits": (Split(Instrument("BBB"), MON, 0.0),)}, "splits", "ratio"),
+        ({"splits": (Split(Instrument("BBB"), MON, -0.0),)}, "splits", "ratio"),
+        ({"splits": (Split(Instrument("BBB"), MON, -1e-9),)}, "splits", "ratio"),
     ],
 )
 def test_guard_positive_through_the_request(
@@ -655,16 +632,20 @@ def test_guard_positive_counts_every_row(
 
 @pytest.mark.parametrize("value", [5e-324, 1e-9, 0.25])
 @pytest.mark.parametrize(
-    ("table", "column"), [("dividends", "cash_per_share"), ("splits", "ratio")]
+    ("table", "column", "events"),
+    [
+        (
+            "dividends",
+            "cash_per_share",
+            lambda v: {"dividends": (Dividend(Instrument("AAA"), TUE, v),)},
+        ),
+        ("splits", "ratio", lambda v: {"splits": (Split(Instrument("AAA"), MON, v),)}),
+    ],
 )
 def test_smallest_positive_values_are_accepted(
-    store: Path, table: str, column: str, value: float
+    store: Path, table: str, column: str, events: Callable[[float], dict[str, Any]], value: float
 ) -> None:
-    kwargs: dict[str, Any] = (
-        {"dividends": (Dividend(Instrument("AAA"), TUE, value),)}
-        if table == "dividends"
-        else {"splits": (Split(Instrument("AAA"), MON, value),)}
-    )
+    kwargs = events(value)
 
     snapshot = read_snapshot(store, build_snapshot(store, make_request(**kwargs)))
 
@@ -690,7 +671,7 @@ def test_guard_non_finite_is_reported_before_sign(
         dividends=(Dividend(Instrument("AAA"), TUE, 0.1),),
         splits=(Split(Instrument("BBB"), MON, 2.0),),
     )
-    altered = altered_content(request, table, [value], substitute, column)
+    altered = altered_content(request, table, column, substitute, [value])
 
     with pytest.raises(SnapshotWriteError, match=f"{table}: column {column} has 1 non-finite"):
         write_snapshot(store, request, altered)
@@ -713,7 +694,7 @@ def test_guard_null_dividend_cash_and_split_ratio_report_null(
         dividends=(Dividend(Instrument("AAA"), TUE, 0.1),),
         splits=(Split(Instrument("BBB"), MON, 2.0),),
     )
-    altered = altered_content(request, table, [None], substitute, column)
+    altered = altered_content(request, table, column, substitute, [None])
 
     with pytest.raises(SnapshotWriteError, match=f"{table}: column {column} has 1 null values"):
         write_snapshot(store, request, altered)
