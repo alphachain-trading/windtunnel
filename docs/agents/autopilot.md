@@ -76,21 +76,26 @@ ledger line.
    and `--comments`); dispatch the planner.
 2. **Planner** → `plan.md`, status `PLANNED` or `UNSUITABLE` (with the reason; the
    controller stops).
-3. **Reviewer pass A**, in two steps: first with `issue.md` only → `prep-A.md`; then,
-   resumed with `plan.md` → `review-A.md`. If the reviewer cannot be resumed, dispatch
-   a fresh one with `prep-A.md` and `plan.md`.
+3. **Reviewer pass A**, in two steps: first with `issue.md` only → `prep-A.md` (this
+   step may run in parallel with the planner); then, resumed with `plan.md` →
+   `review-A.md`. If the reviewer cannot be resumed, dispatch a fresh one with
+   `prep-A.md` and `plan.md`.
 4. **Plan fix loop** (Fix loop): findings go to the planner.
 5. **Controller:** classify every decision in the plan and every rejected finding by
    trigger; in `supervised` ask now. Post the decisions as one comment on the issue,
    numbered after the last D-number there and marked `(autopilot, <mode>)`; read it
    back (CLAUDE.md).
 6. **Implementer** → branch, commits, `pr.md` (template sections), `report.md`, status.
-7. **Reviewer pass B** (fresh) with `issue.md`, `plan.md`, `report.md`, `pr.md` and the
+7. **Controller:** run `/mattpocock-skills:code-review` on the branch as in
+   CONTRIBUTING.md, with `issue.md` and `pr.md`; the skill dispatches its own
+   reviewers, which only the controller may do. Its findings go to the implementer as
+   a fix round (Fix loop).
+8. **Reviewer pass B** (fresh) with `issue.md`, `plan.md`, `report.md`, `pr.md` and the
    review package of the whole branch → `review-B.md`.
-8. **Code fix loop**: findings go to the same implementer.
-9. **Controller:** open the PR with the report on top (Report) and `pr.md` below; wait
-   for CI on the head and read it back; a red CI is a finding for the implementer
-   (Code fix loop). End with Next step.
+9. **Code fix loop**: findings go to the same implementer.
+10. **Controller:** open the PR with the report on top (Report) and `pr.md` below; wait
+    for CI on the head and read it back; a red CI is a finding for the implementer
+    (Code fix loop). End with Next step.
 
 Review package: `git log --oneline`, `git diff --stat` and `git diff -U10` of
 `<base>..<head>` in one file `.autopilot/<n>/review-<base7>..<head7>.diff`, written by
@@ -98,8 +103,9 @@ the controller without reading it.
 
 ## Fix loop
 
-Critical and Important findings enter the loop; Minor ones go to the ledger and into
-the report. A round is one fix by the author (planner or implementer, resumed with the
+Critical and Important findings enter the loop. Minor ones go along with the fix
+request: the author fixes them where cheap; the rest go to the ledger and into the
+report. A round is one fix by the author (planner or implementer, resumed with the
 findings verbatim) and one scoped re-review by a fresh reviewer: each finding ADDRESSED
 or NOT ADDRESSED, new breakage in the fix diff only. At most three rounds; then in
 `supervised` stop, in `autonomous` rule on each open finding (ledger `Decision:`).
@@ -134,13 +140,11 @@ evidence; then a verdict.
 ## Implementer
 
 Implement the approved plan on branch `<type>/<n>-<slug>`; commits as in CONTRIBUTING.md;
-gate exactly as in CONTRIBUTING.md#quality; mutation probes from the plan;
-`/mattpocock-skills:code-review` as in CONTRIBUTING.md (if you cannot invoke it, say so in
-your status: the controller runs it on the branch and sends you its findings as a fix
-round). Write `pr.md` and `report.md` (what was built, gate output, probe results,
-deviations from the plan). Status: `DONE`, `DONE_WITH_CONCERNS`, `NEEDS_CONTEXT` or
-`BLOCKED` with specifics. Push the branch; never push to `main`, never open the PR, never
-merge.
+gate exactly as in CONTRIBUTING.md#quality; mutation probes from the plan. Do not run
+`/mattpocock-skills:code-review`: it dispatches subagents, so the controller runs it.
+Write `pr.md` and `report.md` (what was built, gate output, probe results, deviations
+from the plan). Status: `DONE`, `DONE_WITH_CONCERNS`, `NEEDS_CONTEXT` or `BLOCKED` with
+specifics. Push the branch; never push to `main`, never open the PR, never merge.
 
 ## Report (top of the PR body)
 
