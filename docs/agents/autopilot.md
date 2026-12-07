@@ -27,8 +27,8 @@ Without a mode: `supervised`. Without models: ask once, before anything else.
 
 Starting a run is the owner's approval to work by this doc: the plan approved in pass A
 stands in for the plan approval other instructions ask for; the draft PR of Flow step 2
-is the PR that CONTRIBUTING.md#quality opens after the review: its body is set from
-`pr.md` with `gh pr edit --body-file` in step 10; the merge stays with the owner.
+is the PR that CONTRIBUTING.md#quality opens after the review: its final body is set in
+step 10; the merge stays with the owner.
 
 Suitable: a `p1`–`p3` issue without `wayfinder:*`, whose text and decision comments say
 what to build; in `supervised`, an open question may instead be settled by asking the
@@ -90,7 +90,7 @@ The model question of Start is exempt; every other question arises after step 2,
 3. An answer that is itself a question is not a decision: answer it with evidence and
    ask the same question again.
 4. Ledger: `Decision:` with the answer and whether it followed the recommendation.
-5. An answer given after step 5 is posted at once as a decision comment on the issue, numbered after the last D-number there and marked `(autopilot, supervised)`; read it back (CLAUDE.md). Answers before step 5 go into the comment of step 5.
+5. An answer given after Flow step 5 is posted at once as a decision comment on the issue, numbered after the last D-number there and marked `(autopilot, supervised)`; read it back (CLAUDE.md). Answers before step 5 go into the comment of Flow step 5.
 
 ## Workspace and ledger
 
