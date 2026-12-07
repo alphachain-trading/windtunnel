@@ -150,6 +150,54 @@ the controller without reading it.
 
 A scoped re-review gets the package of the fix diff (from the head before the fix to the new head).
 
+The flow as a sequence: who acts, with which artifact, by step number. The text above
+holds the rules; a change to the flow changes this diagram in the same PR.
+
+```mermaid
+sequenceDiagram
+    participant O as Owner
+    participant C as Controller
+    participant P as Planner
+    participant R as Reviewer
+    participant I as Implementer
+    participant G as GitHub/CI
+    Note over O,C: Q = question to the owner, after step 2
+    O->>C: start prompt (issue, mode, models)
+    G->>C: 1 issue and comments to issue.md
+    C->>P: 1 issue.md
+    C->>R: 3 pass A step 1: issue.md
+    R->>C: 3 prep-A.md
+    P->>C: 2 plan.md
+    C->>G: 2 branch, plan commit, draft PR with plan.md
+    C->>R: 3 pass A step 2: plan.md
+    R->>C: 3 review-A.md
+    C->>P: 4 findings and owner answers
+    P->>C: 4 plan.md fixed
+    C->>R: 4 scoped re-review: fix-diff package
+    R->>C: 4 re-review
+    C->>G: 4 PR body set to plan.md
+    C->>R: Q question-k.md
+    R->>C: Q question-k-check.md
+    C->>G: Q question comment on the draft PR
+    O->>C: Q answer
+    C->>G: 5 decision comment on the issue, later ones as further comments
+    C->>I: 6 plan.md and branch
+    I->>G: 6 commits pushed
+    I->>C: 6 pr.md, report.md, status
+    C->>R: 7 code-review skill: issue.md, pr.md, model Opus
+    R->>C: 7 code-review skill findings
+    C->>I: 7 fix round
+    C->>R: 7 scoped re-review: fix-diff package
+    C->>R: 8 pass B: issue.md, plan.md, report.md, pr.md, branch package
+    R->>C: 8 review-B.md
+    C->>I: 9 findings
+    I->>G: 9 fix commits pushed
+    C->>R: 9 scoped re-review: fix-diff package
+    C->>G: 10 PR body (report, pr.md, plan), title, ready
+    G->>C: 10 CI on the head
+    C->>O: 10 report and next step
+```
+
 ## Fix loop
 
 Critical and Important findings enter the loop. Minor ones go along with the fix
