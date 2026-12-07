@@ -13,7 +13,6 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -37,7 +36,7 @@ from tests.test_walking_skeleton import (
     open_intent,
     visible_entries,
 )
-from windtunnel.kernel import ExpiryReason, OrderStatus
+from windtunnel.kernel import ExpiryReason, OrderStatus, RunConfig
 from windtunnel.persistence import read_run_result
 from windtunnel.run import RunError, run
 from windtunnel.run.backend_registry import BACKENDS
@@ -56,7 +55,7 @@ def snapshot_id(data_root: Path) -> str:
     return build_snapshot(data_root / "snapshots", SESSIONS, bars)
 
 
-def _fails_with(config: Any, data_root: Path, message: str) -> None:
+def _fails_with(config: RunConfig, data_root: Path, message: str) -> None:
     with pytest.raises(RunError, match=re.escape(message)):
         run(config, data_root=data_root)
     assert visible_entries(data_root / "runs") == []

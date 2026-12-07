@@ -223,7 +223,10 @@ class LateFillBackend(NativeBackend):
         "AAA": Decimal("10.000000"),
         "BBB": Decimal("20.000000"),
     }
-    REVERSED: ClassVar[bool] = False
+
+    def _fill_sessions(self, late: list[Session], orders: int) -> list[Session]:
+        """The session of each deferred order: the first one after `period_end`."""
+        return late[:1] * orders
 
     def run(
         self,
@@ -243,8 +246,7 @@ class LateFillBackend(NativeBackend):
             cast(OrderManagement, deferring),
         )
         late = _sessions_after_period_end(config, snapshot)
-        # Reversed: the i-th deferred order fills in the i-th latest session.
-        sessions = late[::-1] if self.REVERSED else late[:1] * len(deferring.deferred)
+        sessions = self._fill_sessions(late, len(deferring.deferred))
         for order_id, session in zip(deferring.deferred, sessions, strict=True):
             order = recording.orders[order_id]
             price = self.PRICES[order.instrument]
@@ -260,7 +262,8 @@ class ReversedLateFillBackend(LateFillBackend):
     calendar, the next one in the session before, and so on (needs as many sessions after
     `period_end` as deferred orders)."""
 
-    REVERSED = True
+    def _fill_sessions(self, late: list[Session], orders: int) -> list[Session]:
+        return late[::-1]
 
 
 class LateMarkBackend(NativeBackend):
