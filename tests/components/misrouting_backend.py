@@ -4,8 +4,11 @@ Each is the native backend with one fault in what it reports to Order management
 tests can drive Order management's guards through Run: `DroppedCommissionBackend` never
 reports a fill's commission lines, `DoubledCommissionBackend` reports them twice;
 `DroppedCrossSettlementBackend` never triggers the settlement of internal crosses,
-`DoubledCrossSettlementBackend` triggers it twice (D1 on #61). Tests register them in
-`windtunnel.run.backend_registry.BACKENDS`; they provide no path beyond that.
+`DoubledCrossSettlementBackend` triggers it twice (D1 on #61). The same holds for the
+ledger rows reported to Portfolio accounting (#92): `DroppedFinalLedgerCloseBackend` skips
+the close of `period_end`, `ExtraLedgerSessionBackend` closes the history start before the
+period. Tests register them in `windtunnel.run.backend_registry.BACKENDS`; they provide no
+path beyond that.
 """
 
 from __future__ import annotations
@@ -57,6 +60,22 @@ class _MisroutedCrosses:
             self._inner.settle_crosses(decision_session, slot, reference_price)
 
 
+class _DroppedFinalClose:
+    """Portfolio accounting with `close_ledger` skipped for one session; everything else
+    delegates."""
+
+    def __init__(self, inner: PortfolioAccounting, skipped: Session) -> None:
+        self._inner = inner
+        self._skipped = skipped
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._inner, name)
+
+    def close_ledger(self, session: Session) -> None:
+        if session != self._skipped:
+            self._inner.close_ledger(session)
+
+
 class _MisroutingBackend(NativeBackend):
     TIMES = 1
     WRAPPER: type[_Misrouting] | type[_MisroutedCrosses] = _Misrouting
@@ -97,3 +116,36 @@ class DoubledCrossSettlementBackend(_MisroutingBackend):
 
     TIMES = 2
     WRAPPER = _MisroutedCrosses
+
+
+class DroppedFinalLedgerCloseBackend(NativeBackend):
+    """Never closes the ledger rows of `period_end`."""
+
+    def run(
+        self,
+        config: RunConfig,
+        snapshot: Snapshot,
+        pipeline: DecisionPipeline,
+        accounting: PortfolioAccounting,
+        order_management: OrderManagement,
+    ) -> None:
+        dropped = cast(PortfolioAccounting, _DroppedFinalClose(accounting, config.period_end))
+        super().run(
+            config, snapshot, pipeline, accounting=dropped, order_management=order_management
+        )
+
+
+class ExtraLedgerSessionBackend(NativeBackend):
+    """Marks and closes the history start (no marks, no positions) before the native loop."""
+
+    def run(
+        self,
+        config: RunConfig,
+        snapshot: Snapshot,
+        pipeline: DecisionPipeline,
+        accounting: PortfolioAccounting,
+        order_management: OrderManagement,
+    ) -> None:
+        accounting.mark_to_market(config.history_start, {}, {})
+        accounting.close_ledger(config.history_start)
+        super().run(config, snapshot, pipeline, accounting, order_management)
