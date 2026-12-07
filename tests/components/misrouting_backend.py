@@ -1,4 +1,5 @@
-"""Backends that misroute the commission of a fill (ADR 0007, Test components; D12 on #60).
+"""Backends that misroute what a backend reports to the engine's components (ADR 0007, Test
+components; D12 on #60).
 
 Each is the native backend with one fault in what it reports to Order management, so
 tests can drive Order management's guards through Run: `DroppedCommissionBackend` never
@@ -60,7 +61,7 @@ class _MisroutedCrosses:
             self._inner.settle_crosses(decision_session, slot, reference_price)
 
 
-class _DroppedFinalClose:
+class _SkippedLedgerClose:
     """Portfolio accounting with `close_ledger` skipped for one session; everything else
     delegates."""
 
@@ -129,10 +130,8 @@ class DroppedFinalLedgerCloseBackend(NativeBackend):
         accounting: PortfolioAccounting,
         order_management: OrderManagement,
     ) -> None:
-        dropped = cast(PortfolioAccounting, _DroppedFinalClose(accounting, config.period_end))
-        super().run(
-            config, snapshot, pipeline, accounting=dropped, order_management=order_management
-        )
+        dropped = cast(PortfolioAccounting, _SkippedLedgerClose(accounting, config.period_end))
+        super().run(config, snapshot, pipeline, dropped, order_management)
 
 
 class ExtraLedgerSessionBackend(NativeBackend):
