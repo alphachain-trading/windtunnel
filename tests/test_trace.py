@@ -109,7 +109,7 @@ def test_an_invalid_declaration_fails_the_run_before_the_first_step(
     assert message.startswith(f"strategy '{STRATEGY_ID}' declares invalid trace kinds: ")
     assert repr(DECLARATION_FAULTS[fault]) in message
     assert ("reserved" in message) is fault.startswith("reserved")
-    assert "session " not in run_log(data_root)
+    assert "orders placed" not in run_log(data_root)
 
 
 # --- storage and reader (ADR 0006, Trace records; D5 on #41) ----------------------------
@@ -301,7 +301,7 @@ def test_a_selected_kind_no_component_declares_fails_the_run(
     )
     log = run_log(data_root)
     assert message in log
-    assert "session " not in log
+    assert "orders placed" not in log
     assert not (data_root / "runs").exists() or not any((data_root / "runs").iterdir())
 
 
