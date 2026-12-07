@@ -8,19 +8,36 @@ reports a fill's commission lines, `DoubledCommissionBackend` reports them twice
 `DoubledCrossSettlementBackend` triggers it twice (D1 on #61). Towards Portfolio
 accounting, which Run's ledger check catches (#92): `DroppedFinalLedgerCloseBackend` skips
 the close of `period_end`, `ExtraLedgerSessionBackend` closes the history start before the
-period. Tests register them in `windtunnel.run.backend_registry.BACKENDS`; they provide no
-path beyond that.
+period. Towards the result tables, which Run's session check catches (#254): the native
+loop expires an order whose fill slot lies after `period_end` with `fill_session` None;
+`LateFillBackend` (and `ReversedLateFillBackend`, which books in reverse session order)
+instead books such a fill in the first session after `period_end` (fill, order, allocation
+and cost line rows), `LateMarkBackend` marks that session (borrow and dividend lines, no
+ledger row), `LateDecisionBackend` decides in each session after `period_end` and then
+expires the orders "after end of period" itself (decision-session rows only). Tests
+register them in `windtunnel.run.backend_registry.BACKENDS`; they provide no path beyond
+that.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from datetime import date
 from decimal import Decimal
-from typing import cast
+from typing import ClassVar, cast
 
 from windtunnel.backends.native import NativeBackend
-from windtunnel.engine import DecisionPipeline
-from windtunnel.kernel import CostKind, FillSlot, Instrument, RunConfig, Session
+from windtunnel.engine import DecisionPipeline, data_view, load_market_data, mark_prices
+from windtunnel.kernel import (
+    CostKind,
+    ExpiryReason,
+    FillSlot,
+    Instrument,
+    Order,
+    PriceField,
+    RunConfig,
+    Session,
+)
 from windtunnel.order_management import OrderManagement
 from windtunnel.portfolio_accounting import PortfolioAccounting
 from windtunnel.snapshot import Snapshot
@@ -148,3 +165,146 @@ class ExtraLedgerSessionBackend(NativeBackend):
         accounting.mark_to_market(config.history_start, {}, {})
         accounting.close_ledger(config.history_start)
         super().run(config, snapshot, pipeline, accounting, order_management)
+
+
+def _sessions_after_period_end(config: RunConfig, snapshot: Snapshot) -> list[Session]:
+    calendar = cast("list[date]", snapshot.calendar.column("session").to_pylist())
+    return [Session(s) for s in calendar if s > config.period_end]
+
+
+class _RecordingPipeline:
+    """Decision pipeline that remembers the orders `decide` returns; everything else
+    delegates."""
+
+    def __init__(self, inner: DecisionPipeline) -> None:
+        self._inner = inner
+        self.orders: dict[int, Order] = {}
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._inner, name)
+
+    def decide(self, *args: object, **kwargs: object) -> list[Order]:
+        orders = cast("list[Order]", self._inner.decide(*args, **kwargs))  # type: ignore[arg-type]  # delegating wrapper
+        for order in orders:
+            self.orders[order.order_id] = order
+        return orders
+
+
+class _DeferredExpiry:
+    """Order management that holds back the expiries "after end of period" (their order
+    IDs, in call order); everything else delegates."""
+
+    def __init__(self, inner: OrderManagement) -> None:
+        self._inner = inner
+        self.deferred: list[int] = []
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._inner, name)
+
+    def record_expiry(
+        self,
+        order_id: int,
+        fill_session: Session | None,
+        price_field: PriceField,
+        reason: ExpiryReason,
+    ) -> None:
+        if reason is ExpiryReason.AFTER_END_OF_PERIOD:
+            self.deferred.append(order_id)
+        else:
+            self._inner.record_expiry(order_id, fill_session, price_field, reason)
+
+
+class LateFillBackend(NativeBackend):
+    """Books the orders that expire "after end of period" as fills, after the final close:
+    in the first session after `period_end` (the next one in the calendar), at the
+    snapshot's constant prices (AAA 10, BBB 20) without slippage, with the run's commission."""
+
+    PRICES: ClassVar[Mapping[str, Decimal]] = {
+        "AAA": Decimal("10.000000"),
+        "BBB": Decimal("20.000000"),
+    }
+    REVERSED: ClassVar[bool] = False
+
+    def run(
+        self,
+        config: RunConfig,
+        snapshot: Snapshot,
+        pipeline: DecisionPipeline,
+        accounting: PortfolioAccounting,
+        order_management: OrderManagement,
+    ) -> None:
+        recording = _RecordingPipeline(pipeline)
+        deferring = _DeferredExpiry(order_management)
+        super().run(
+            config,
+            snapshot,
+            cast(DecisionPipeline, recording),
+            accounting,
+            cast(OrderManagement, deferring),
+        )
+        late = _sessions_after_period_end(config, snapshot)
+        # Reversed: the i-th deferred order fills in the i-th latest session.
+        sessions = late[::-1] if self.REVERSED else late[:1] * len(deferring.deferred)
+        for order_id, session in zip(deferring.deferred, sessions, strict=True):
+            order = recording.orders[order_id]
+            price = self.PRICES[order.instrument]
+            fill = order_management.record_fill(
+                order_id, session, config.fill_convention.price_field, order.quantity, price, price
+            )
+            lines = accounting.book_fill(fill)
+            order_management.record_commission(fill.fill_id, lines)
+
+
+class ReversedLateFillBackend(LateFillBackend):
+    """`LateFillBackend` booking the first deferred order in the last session of the
+    calendar, the next one in the session before, and so on (needs as many sessions after
+    `period_end` as deferred orders)."""
+
+    REVERSED = True
+
+
+class LateMarkBackend(NativeBackend):
+    """Marks the first session after `period_end` with a dividend of 0.50 on AAA, without
+    closing its ledger rows: borrow and dividend lines, no `ledger_cash` row."""
+
+    def run(
+        self,
+        config: RunConfig,
+        snapshot: Snapshot,
+        pipeline: DecisionPipeline,
+        accounting: PortfolioAccounting,
+        order_management: OrderManagement,
+    ) -> None:
+        super().run(config, snapshot, pipeline, accounting, order_management)
+        late = _sessions_after_period_end(config, snapshot)
+        accounting.mark_to_market(late[0], {}, {Instrument("AAA"): Decimal("0.500000")})
+
+
+class LateDecisionBackend(NativeBackend):
+    """Decides in each session after `period_end`, then expires the orders and crosses
+    "after end of period" itself: decision-session rows after `period_end`, no fill, no
+    booking."""
+
+    def run(
+        self,
+        config: RunConfig,
+        snapshot: Snapshot,
+        pipeline: DecisionPipeline,
+        accounting: PortfolioAccounting,
+        order_management: OrderManagement,
+    ) -> None:
+        super().run(config, snapshot, pipeline, accounting, order_management)
+        for session in _sessions_after_period_end(config, snapshot):
+            view = data_view(
+                load_market_data(snapshot, config.instruments, config.history_start, session),
+                session,
+            )
+            orders = pipeline.decide(session, view, accounting.portfolio_view(), mark_prices(view))
+            order_management.expire_crosses(session)
+            for order in orders:
+                order_management.record_expiry(
+                    order.order_id,
+                    None,
+                    config.fill_convention.price_field,
+                    ExpiryReason.AFTER_END_OF_PERIOD,
+                )
