@@ -259,7 +259,7 @@ class LateFillBackend(NativeBackend):
 
 class ReversedLateFillBackend(LateFillBackend):
     """`LateFillBackend` booking the first deferred order in the last session of the
-    calendar, the next one in the session before, and so on (needs as many sessions after
+    calendar, the next one in the session before, and so on (needs exactly as many sessions after
     `period_end` as deferred orders)."""
 
     def _fill_sessions(self, late: list[Session], orders: int) -> list[Session]:
