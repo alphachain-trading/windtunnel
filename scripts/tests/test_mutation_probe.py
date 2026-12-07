@@ -7,6 +7,7 @@ repository with both files added.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -239,6 +240,51 @@ def test_the_file_is_changed_as_utf8_whatever_the_locale_encoding_is(
     monkeypatch.setattr(Path, "write_text", write_latin1)
     assert probe(root, "a + b", "a - b", "test_utf8.py") == 0
     assert capsys.readouterr().out.splitlines()[1] == "pytest test_utf8.py: survived (all passed)"
+
+
+def probe_with_untracked_helper(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The probed test needs the untracked helper.py in the copy: a lost file gives "caught"."""
+    (root / "helper.py").write_text("")
+    (root / "test_helper.py").write_text(
+        "from pathlib import Path\n\n\ndef test_helper():\n    assert Path('helper.py').exists()\n"
+    )
+    assert probe(root, "a + b", "b + a", "test_helper.py") == 0
+    assert capsys.readouterr().out.splitlines()[1] == "pytest test_helper.py: survived (all passed)"
+
+
+def test_a_system_git_configuration_cannot_change_the_copy(
+    root: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A git wrapper on PATH sets GIT_CONFIG_SYSTEM after the probe strips GIT_*."""
+    tools = tmp_path_factory.mktemp("tools")
+    (tools / "hooks").mkdir()
+    hook = tools / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nrm -f helper.py\n")  # a succeeding hook that changes the copy
+    hook.chmod(0o755)
+    system = tools / "gitconfig"
+    system.write_text(f"[core]\n\thooksPath = {tools / 'hooks'}\n")
+    wrapper = tools / "git"
+    real_git = shutil.which("git")
+    wrapper.write_text(f'#!/bin/sh\nexport GIT_CONFIG_SYSTEM="{system}"\nexec "{real_git}" "$@"\n')
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    probe_with_untracked_helper(root, capsys)
+
+
+def test_the_default_user_ignore_file_cannot_change_the_copy(
+    root: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    xdg = tmp_path_factory.mktemp("xdg")
+    (xdg / "git").mkdir()
+    (xdg / "git" / "ignore").write_text("helper.py\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    probe_with_untracked_helper(root, capsys)
 
 
 def test_the_copy_holds_exactly_the_files_git_lists(
