@@ -27,8 +27,8 @@ e.g. a collection error)"; any other exit "inconclusive (pytest exit N)", e.g. a
 that does not exist.
 
 Exit codes: 0 the probe ran to a verdict of caught or survived; 2 nothing to run (no such
-file, outside the root or ignored by git, a git command failed, e.g. the root is not a git
-repository, `old` not exactly once, `old` equal to `new`) or an inconclusive pytest run.
+file, outside the root or ignored by git; a git command failed, e.g. the root is not a git
+repository; `old` not exactly once; `old` equal to `new`) or an inconclusive pytest run.
 
 Usage: python scripts/mutation_probe.py <file> <old> <new> <pytest target>...
                                          [--root <project root>]
