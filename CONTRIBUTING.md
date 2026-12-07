@@ -44,7 +44,7 @@ issue → branch → commits → PR → merge.
   docs; status lives only in native GitHub data. Generated content (the map graph) is
   allowed.
 - Discarded issues are closed as "not planned".
-- Findings outside the task are not fixed: open an issue with label `needs-triage` and
+- Findings outside the task are not fixed: if an issue already covers a finding, add the new evidence there as a comment; otherwise open an issue with label `needs-triage` and
   a priority suggestion, and state the origin in the issue body ("Found while working
   on #n").
 - Substantive decisions about an issue (approach, intended behavior, scope, discard,

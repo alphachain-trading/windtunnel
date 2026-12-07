@@ -42,7 +42,7 @@ controller dispatches; no subagent dispatches subagents.
 
 | Role | Runs as | Model | Writes |
 |---|---|---|---|
-| Controller | this session | owner's choice | ledger, decision comment, plan commit, draft PR, question comments, PR body with the report |
+| Controller | this session | owner's choice | ledger, decision comments, plan commit, draft PR, question comments, PR body with the report |
 | Planner | subagent | per issue | plan |
 | Reviewer | subagent, fresh per pass | Opus | preparation, review, question check |
 | Implementer | subagent | per issue | commits, `pr.md`, report |
@@ -84,13 +84,14 @@ wrong choice.
 The model question of Start is exempt; every other question arises after step 2, so the draft PR exists.
 
 1. Write the question to `question-<k>.md`; dispatch a fresh reviewer (question check).
-2. Post the question and the check's result as a comment on the draft PR. In the
+2. If the check does not hold, the controller revises the recommendation and has it checked again; a revised recommendation that keeps the approved plan and spec needs no question: the controller rules and records it (ledger `Decision:`).
+3. Post the question and the check's result as a comment on the draft PR. In the
    selection dialog ask a short question, understandable on its own, that links to
    that comment.
-3. An answer that is itself a question is not a decision: answer it with evidence and
+4. An answer that is itself a question is not a decision: answer it with evidence and
    ask the same question again.
-4. Ledger: `Decision:` with the answer and whether it followed the recommendation.
-5. An answer given after Flow step 5 is posted at once as a decision comment on the issue, numbered after the last D-number there and marked `(autopilot, supervised)`; read it back (CLAUDE.md). Answers before step 5 go into the comment of Flow step 5.
+5. An answer covers the consequences its question named (options, if wrong); a consequence it did not name that meets a trigger is a new question, asked together with the others from the same answer.
+6. Ledger: `Decision:` with the answer and whether it followed the recommendation.
 
 ## Workspace and ledger
 
@@ -109,7 +110,7 @@ ledger line.
    `<type>/<n>-<slug>` from `main`, adds an empty commit `chore: plan for #<n>` with
    the body line `refs #<n>` (`git commit --allow-empty`), pushes it and opens a draft
    PR with `plan.md` as its body
-   (`gh pr create --draft --title "<type>: <issue title>" --body-file`).
+   (`gh pr create --draft --title "<type>: <summary>" --body-file`; the summary in the style of the commit subjects).
 3. **Reviewer pass A**, in two steps: first with `issue.md` only → `prep-A.md` (this
    step may run in parallel with the planner); then, resumed with `plan.md` →
    `review-A.md`. If the reviewer cannot be resumed, dispatch a fresh one with
@@ -119,15 +120,19 @@ ledger line.
    owner), and the answer goes along with the findings. After each round the controller
    sets the draft PR's body to the current `plan.md`.
 5. **Controller:** classify every decision in the plan and every rejected finding by
-   trigger; in `supervised` ask what is still open (Questions to the owner). Post the
+   trigger.
+   A D-number goes to each decision a reader of the issue needs (approach, behaviour, scope, every trigger case); layout details such as file and test names stay in the plan; findings filed as issues share one D-number.
+   In `supervised` ask what is still open (Questions to the owner). Post the
    decisions as one comment on the issue, numbered after the last D-number there, each
    with its plan number, and marked `(autopilot, <mode>)`; read it back (CLAUDE.md).
+   Later decisions, owner answers and controller rulings alike, are posted at once as further decision comments, numbered on and marked the same way; read each back.
 6. **Implementer**, on the controller's branch → commits, `pr.md` (template sections),
    `report.md`, status.
 7. **Controller:** run `/mattpocock-skills:code-review` on the branch as in
    CONTRIBUTING.md (only if the diff touches the paths listed there), with `issue.md` and
-   `pr.md`; the skill dispatches its own reviewers, which only the controller may do, with
-   model Opus. Its findings go to the implementer as a fix round (Fix loop).
+   `pr.md`; the skill dispatches its own reviewers, which only the controller may do,
+   naming model Opus in each dispatch. Its findings go to the implementer as a fix
+   round (Fix loop).
 8. **Reviewer pass B** (fresh) with `issue.md`, `plan.md`, `report.md`, `pr.md` and the
    review package of the whole branch → `review-B.md`.
 9. **Code fix loop**: findings go to the same implementer.
@@ -143,13 +148,65 @@ Review package: `git log --oneline`, `git diff --stat` and `git diff -U10` of
 `<base>..<head>` in one file `.autopilot/<n>/review-<base7>..<head7>.diff`, written by
 the controller without reading it.
 
+A scoped re-review gets the package of the fix diff (from the head before the fix to the new head).
+
+The flow as a sequence: who acts, with which artifact, by step number. The text above
+holds the rules; a change to the flow changes this diagram in the same PR.
+
+```mermaid
+sequenceDiagram
+    participant O as Owner
+    participant C as Controller
+    participant P as Planner
+    participant R as Reviewer
+    participant I as Implementer
+    participant G as GitHub/CI
+    Note over O,C: Q = question to the owner, after step 2
+    O->>C: start prompt (issue, mode, models)
+    G->>C: 1 issue and comments to issue.md
+    C->>P: 1 issue.md
+    C->>R: 3 pass A step 1: issue.md
+    R->>C: 3 prep-A.md
+    P->>C: 2 plan.md
+    C->>G: 2 branch, plan commit, draft PR with plan.md
+    C->>R: 3 pass A step 2: plan.md
+    R->>C: 3 review-A.md
+    C->>P: 4 findings and owner answers
+    P->>C: 4 plan.md fixed
+    C->>R: 4 scoped re-review: fix-diff package
+    R->>C: 4 re-review
+    C->>G: 4 PR body set to plan.md
+    C->>R: Q question-k.md
+    R->>C: Q question-k-check.md
+    C->>G: Q question comment on the draft PR
+    O->>C: Q answer
+    C->>G: 5 decision comment on the issue, later ones as further comments
+    C->>I: 6 plan.md and branch
+    I->>G: 6 commits pushed
+    I->>C: 6 pr.md, report.md, status
+    C->>R: 7 code-review skill: issue.md, pr.md, model Opus
+    R->>C: 7 code-review skill findings
+    C->>I: 7 fix round
+    C->>R: 7 scoped re-review: fix-diff package
+    C->>R: 8 pass B: issue.md, plan.md, report.md, pr.md, branch package
+    R->>C: 8 review-B.md
+    C->>I: 9 findings
+    I->>G: 9 fix commits pushed
+    C->>R: 9 scoped re-review: fix-diff package
+    C->>G: 10 PR body (report, pr.md, plan), title, ready
+    G->>C: 10 CI on the head
+    C->>O: 10 report and next step
+```
+
 ## Fix loop
 
 Critical and Important findings enter the loop. Minor ones go along with the fix
 request: the author fixes them where cheap; the rest go to the ledger and into the
-report. A round is one fix by the author (planner or implementer, resumed with the
+report.
+If a review has only Minor findings, there is no round: the author fixes the cheap ones without a re-review; the rest go to the ledger and into the report.
+A round is one fix by the author (planner or implementer, resumed with the
 findings verbatim) and one scoped re-review by a fresh reviewer: each finding ADDRESSED
-or NOT ADDRESSED, new breakage in the fix diff only. At most three rounds; then in
+or NOT ADDRESSED, new breakage in the fix diff only. At most three rounds per loop (steps 4, 7 and 9 each); then in
 `supervised` stop, in `autonomous` rule on each open finding (ledger `Decision:`).
 
 A finding the author rejects needs a ruling by the controller, recorded as a decision;
@@ -163,7 +220,7 @@ suspicion goes only into the report.
 Read `issue.md`, `CODING_STANDARDS.md`, `docs/agents/review-checklist.md` (sections A and
 windtunnel), the ADRs, tests and code the issue touches. Write `plan.md` as in the usual
 implement prompt: approach; decisions with alternatives, numbered P1, P2, … (only the
-controller's issue comment assigns D-numbers); tests with the fault variant each catches;
+controller's issue comments assign D-numbers); tests with the fault variant each catches;
 mutation probes; parallel texts (`git grep`); implicit checks; existing test expectations
 that change; expected values from an independent scratch script (script in the plan). Run
 scratch code only outside the repo or in a separate `git worktree`. Do not create the
