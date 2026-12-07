@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import mutation_probe as mp
@@ -28,8 +29,7 @@ def test_other():
 
 
 def git(repo: Path, *args: str) -> None:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}
     subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True, check=True)
 
 
@@ -130,6 +130,18 @@ def test_a_file_that_does_not_exist_or_is_ignored_by_git_cannot_be_probed(
     assert capsys.readouterr().err.startswith("mutation probe not run: no such file: missing.py")
 
 
+def test_a_root_whose_files_are_all_ignored_is_refused_not_a_git_failure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    git(tmp_path, "init", "-q")
+    (tmp_path / ".git" / "info" / "exclude").write_text("*\n")
+    (tmp_path / "only.py").write_text("X = 1\n")
+    assert probe(tmp_path, "X = 1", "X = 2", "only.py", file="only.py") == 2
+    assert capsys.readouterr().err.startswith(
+        "mutation probe not run: only.py is not in the git file list"
+    )
+
+
 def test_a_root_that_is_not_a_git_repository_cannot_be_probed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -162,6 +174,43 @@ def test_a_probe_adds_nothing_to_and_changes_nothing_in_the_checkout(root: Path)
     before = checkout_state(root)
     assert probe(root, "a + b", "a * b") == 0  # test_calc imports calc: bytecode would appear
     assert checkout_state(root) == before
+
+
+def test_the_checkout_state_check_sees_bytecode_and_a_changed_mtime(root: Path) -> None:
+    """Positive control: the check of the "nothing changed" tests fails for an in-place run."""
+    before = checkout_state(root)
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "test_calc.py"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+    in_place = checkout_state(root)
+    assert any("__pycache__" in name for name in in_place.keys() - before.keys())
+    os.utime(root / "calc.py", ns=(1, 1))
+    assert checkout_state(root)["calc.py"] != before["calc.py"]
+
+
+def test_a_user_git_configuration_cannot_break_the_copy(
+    root: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path_factory.mktemp("home")
+    (home / ".gitconfig").write_text("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n")
+    monkeypatch.setenv("HOME", str(home))
+    assert probe(root, "a + b", "a - b") == 0
+
+
+def test_the_file_is_changed_byte_for_byte_line_endings_included(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (root / "calc.py").write_bytes(b"def add(a, b):\r\n    return a + b\r\n")
+    (root / "test_crlf.py").write_text(
+        "from pathlib import Path\n\n\n"
+        "def test_crlf():\n"
+        "    assert Path('calc.py').read_bytes() == b'def add(a, b):\\r\\n    return a - b\\r\\n'\n"
+    )
+    assert probe(root, "a + b", "a - b", "test_crlf.py") == 0
+    assert capsys.readouterr().out.splitlines()[1] == "pytest test_crlf.py: survived (all passed)"
 
 
 def test_the_copy_holds_exactly_the_files_git_lists(
