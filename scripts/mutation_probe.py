@@ -10,14 +10,15 @@ checkout, and no bytecode compiled from it is left behind.
 The copy holds the files `git ls-files --cached --others --exclude-standard` lists
 (tracked and untracked, not ignored) that exist in the working tree, so `.gitignore` is the
 only list of exclusions. It is a git repository of its own with one commit, made before the
-change, with the git configuration isolated; windtunnel's provenance needs a repository.
+change, with the user's global git configuration out; windtunnel's provenance needs a repository.
 `<copy>/src` is put first on `PYTHONPATH`, ahead of an inherited value; otherwise the
 editable install would load the checkout's `src` and every probe of it would survive.
 
 Known gap: the subprocess test
 `test_install_sources_decide_local_code_environment_and_reproducibility` in
 tests/test_provenance.py sets its own `PYTHONPATH` and so loads the checkout's `src`, not the
-copy's: a change that only that test can catch survives.
+copy's: a change that only that test can catch survives
+(https://github.com/alphachain-trading/windtunnel/issues/258).
 
 The printed block is ready for the PR's Evidence section (.github/pull_request_template.md).
 
@@ -26,8 +27,8 @@ e.g. a collection error)"; any other exit "inconclusive (pytest exit N)", e.g. a
 that does not exist.
 
 Exit codes: 0 the probe ran to a verdict of caught or survived; 2 nothing to run (no such
-file or outside the root, not a git repository, `old` not exactly once, `old` equal to
-`new`) or an inconclusive pytest run.
+file, outside the root or ignored by git, a git command failed, e.g. the root is not a git
+repository, `old` not exactly once, `old` equal to `new`) or an inconclusive pytest run.
 
 Usage: python scripts/mutation_probe.py <file> <old> <new> <pytest target>...
                                          [--root <project root>]
@@ -78,9 +79,9 @@ def mutated(text: str, old: str, new: str) -> str:
 
 
 def git(repo: Path, *args: str) -> str:
-    """Run git in `repo` with the caller's GIT_* variables and the user's configuration out."""
+    """Run git in `repo` without the caller's GIT_* variables or the user's global config."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
     identity = ["-c", "user.name=probe", "-c", "user.email=probe@example.invalid"]
     done = subprocess.run(
         ["git", *identity, *args], cwd=repo, env=env, capture_output=True, text=True, check=False
@@ -112,13 +113,13 @@ def run_probe(root: Path, file: str, old: str, new: str, targets: list[str]) -> 
         relative = path.resolve().relative_to(root.resolve())
     except ValueError:
         raise ProbeError(f"{file} is outside the project root") from None
-    changed = mutated(path.read_text(), old, new)
+    changed = mutated(path.read_bytes().decode(), old, new)
     with tempfile.TemporaryDirectory(prefix="mutation-probe-") as tmp:
         copy = Path(tmp)
         copy_tree(root, copy)
         if not (copy / relative).is_file():
             raise ProbeError(f"{file} is not in the git file list (ignored by git?)")
-        (copy / relative).write_text(changed)
+        (copy / relative).write_bytes(changed.encode())
         inherited = os.environ.get("PYTHONPATH")
         python_path = os.pathsep.join([str(copy / "src"), *([inherited] if inherited else [])])
         result = subprocess.run(
