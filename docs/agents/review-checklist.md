@@ -46,6 +46,7 @@ items marked I; reviewer pass B checks sections B and C and all windtunnel items
 12. Name every existing test expectation that will change, before the code; an unnamed
     change later is a stop (#215, #224).
 13. Back a cost claim about new computation with a measurement (#226).
+14. After a gap is found, search the same cause in neighbouring places (same-kind fields, other tables, other callers of the same check), not only the reported symptom (#200: the missing check for split `ratio`, PR #247).
 
 ### B. PR
 
@@ -66,6 +67,7 @@ items marked I; reviewer pass B checks sections B and C and all windtunnel items
    `grep -n -i -E "(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+"` on the body and on
    texts to post after the merge.
 9. Read CI back on the PR head, and after the merge on the merge commit (#58).
+10. For a gap found here, apply A.14.
 
 ### C. Test integrity
 
