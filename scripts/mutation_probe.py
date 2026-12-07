@@ -10,7 +10,8 @@ checkout, and no bytecode compiled from it is left behind.
 The copy holds the files `git ls-files --cached --others --exclude-standard` lists
 (tracked and untracked, not ignored) that exist in the working tree, so `.gitignore` is the
 only list of exclusions. It is a git repository of its own with one commit, made before the
-change, with the user's global git configuration out; windtunnel's provenance needs a repository.
+change, with the system and the user's git configuration and ignore file out; windtunnel's
+provenance needs a repository.
 `<copy>/src` is put first on `PYTHONPATH`, ahead of an inherited value; otherwise the
 editable install would load the checkout's `src` and every probe of it would survive.
 
@@ -79,12 +80,18 @@ def mutated(text: str, old: str, new: str) -> str:
 
 
 def git(repo: Path, *args: str) -> str:
-    """Run git in `repo` without the caller's GIT_* variables or the user's global config."""
+    """Run git in `repo` without the caller's GIT_* variables or any user or system config."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env["GIT_CONFIG_GLOBAL"] = os.devnull
-    identity = ["-c", "user.name=probe", "-c", "user.email=probe@example.invalid"]
+    env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    # The default ignore file ($XDG_CONFIG_HOME/git/ignore) is not config; an explicit empty
+    # core.excludesFile is the smallest way to keep it out of the listing.
+    config = [
+        "-c", "core.excludesFile=" + os.devnull,
+        "-c", "user.name=probe",
+        "-c", "user.email=probe@example.invalid",
+    ]  # fmt: skip
     done = subprocess.run(
-        ["git", *identity, *args], cwd=repo, env=env, capture_output=True, text=True, check=False
+        ["git", *config, *args], cwd=repo, env=env, capture_output=True, text=True, check=False
     )
     if done.returncode != 0:
         raise ProbeError(f"git {args[0]} failed in {repo}: {done.stderr.strip()}")
