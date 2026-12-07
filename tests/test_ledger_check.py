@@ -25,6 +25,7 @@ from tests.test_walking_skeleton import (
     S1,
     S2,
     S3,
+    S4,
     SESSIONS,
     make_config,
     visible_entries,
@@ -62,8 +63,8 @@ def test_a_backend_that_skips_the_final_ledger_close_fails_the_run(
 def test_the_native_backend_leaves_one_ledger_row_per_period_session(
     data_root: Path, snapshot_id: str
 ) -> None:
-    # period_end is S3 in a snapshot through S4: a range ending at the calendar's last
-    # session would fail the run.
+    # period_end is S3 in a snapshot through S4: pins the range to period_end, not to the
+    # calendar's last session.
     config = replace(make_config(snapshot_id, LONG_AND_SHORT), period_end=S3)
     completed = run(config, data_root=data_root)
     assert [r.session for r in read_run_result(completed.run_dir).tables.ledger_cash] == [
@@ -83,8 +84,7 @@ def test_a_session_without_bars_still_has_a_ledger_row(data_root: Path) -> None:
     snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, bars)
     completed = run(make_config(snapshot_id, LONG_AND_SHORT), data_root=data_root)
     sessions = [r.session for r in read_run_result(completed.run_dir).tables.ledger_cash]
-    assert S2 in sessions
-    assert len(sessions) == 4
+    assert sessions == [S1, S2, S3, S4]
 
 
 def test_a_backend_that_closes_a_session_outside_the_period_fails_the_run(
