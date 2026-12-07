@@ -95,8 +95,10 @@ def test_a_record_that_breaks_its_schema_fails_the_run(
     assert message.startswith(f"strategy '{STRATEGY_ID}', trace kind '{kind}', session {S2}: ")
     assert RECORD_FAULTS[fault] in message
     # The record of S1 passed, so the run reached S2; it stored nothing.
-    assert f"session {S1}" in run_log(data_root)
-    assert "orders placed" in run_log(data_root)
+    log = run_log(data_root)
+    assert f"session {S1}" in log
+    # Positive control of the "orders placed" checks: the session line carries the summary.
+    assert any(f"session {S1}: " in line and "orders placed" in line for line in log.splitlines())
     assert not (data_root / "runs").exists() or not any((data_root / "runs").iterdir())
 
 

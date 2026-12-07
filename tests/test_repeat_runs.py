@@ -97,7 +97,10 @@ def test_a_repeat_run_is_reproduced_and_the_existing_result_stays(
     _, repeat_started_at = started_ats(data_root, first.run_id)
     log = log_of(data_root, first.run_id, repeat_started_at)
     assert "session 2026-03-05" in log
-    assert "orders placed" in log
+    # Positive control of the "orders placed" checks: the session line carries the summary.
+    assert any(
+        "session 2026-03-05: " in line and "orders placed" in line for line in log.splitlines()
+    )
     fingerprint = manifest(first.run_dir)["fingerprint"]
     assert (
         f"run outcome reproduced: fingerprint {fingerprint}, run directory {first.run_dir}" in log
