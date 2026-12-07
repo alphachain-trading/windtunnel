@@ -92,8 +92,8 @@ items marked I; reviewer pass B checks sections B and C and all windtunnel items
 4. Golden references are regenerated only by the owner (ADR 0007); afterwards check that
    `local_modules[].commit` is a branch commit and that only the files expected for the
    reason changed (#67, #213, #224).
-5. [I] Mutation probes through `scripts/mutation_probe.py`, with
-   `PYTHONDONTWRITEBYTECODE=1` (#144: stale bytecode after a probe).
+5. [I] Mutation probes through `scripts/mutation_probe.py` (#144: stale bytecode after an
+   in-place probe).
 6. [I] The gate runs under bash with `set -o pipefail`; `git rebase --exec` runs `sh`, so
    wrap it in `bash -c '…'` (#41, #221).
 7. [P] Known answers on random paths: check that the case separates the fault variants

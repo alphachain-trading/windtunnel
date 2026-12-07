@@ -1,11 +1,17 @@
 """Tests for scripts/mutation_probe.py, driven through its entry point `main`.
 
-Each test probes a tiny project in a temporary root: `calc.py` and its test file.
+Each test probes a tiny project in a temporary root: `calc.py` and its test file, in a git
+repository with both files added.
 """
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
+from typing import Any
 
 import mutation_probe as mp
 import pytest
@@ -24,18 +30,43 @@ def test_other():
 """
 
 
+def git(repo: Path, *args: str) -> None:
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}
+    subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True, check=True)
+
+
+@pytest.fixture(autouse=True)
+def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The probes must not depend on the environment the suite runs in."""
+    for name in ("PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"):
+        monkeypatch.delenv(name, raising=False)
+    for name in [n for n in os.environ if n.startswith("GIT_")]:
+        monkeypatch.delenv(name)
+
+
 @pytest.fixture
 def root(tmp_path: Path) -> Path:
     (tmp_path / "calc.py").write_text(CALC)
     (tmp_path / "test_calc.py").write_text(TEST_CALC)
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "add", "calc.py", "test_calc.py")
     return tmp_path
 
 
-def probe(root: Path, old: str, new: str, *targets: str) -> int:
-    return mp.main(["calc.py", old, new, *(targets or ("test_calc.py",)), "--root", str(root)])
+def probe(root: Path, old: str, new: str, *targets: str, file: str = "calc.py") -> int:
+    return mp.main([file, old, new, *(targets or ("test_calc.py",)), "--root", str(root)])
 
 
-def test_a_caught_mutation_lists_each_failing_test_and_restores_the_file(
+def checkout_state(root: Path) -> dict[str, tuple[bytes, int]]:
+    """Every file of the checkout outside .git: content and modification time."""
+    return {
+        str(p.relative_to(root)): (p.read_bytes(), p.stat().st_mtime_ns)
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and ".git" not in p.relative_to(root).parts
+    }
+
+
+def test_a_caught_mutation_lists_each_failing_test(
     root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert probe(root, "a + b", "a - b") == 0
@@ -44,8 +75,7 @@ def test_a_caught_mutation_lists_each_failing_test_and_restores_the_file(
     assert out[1] == "pytest test_calc.py: caught"
     assert out[2].startswith("FAILED test_calc.py::test_add - assert ")
     assert out[3].startswith("1 failed, 1 passed in ")
-    assert out[4] == "restored: calc.py (byte-identical)"
-    assert (root / "calc.py").read_text() == CALC
+    assert len(out) == 4
 
 
 def test_a_surviving_mutation_is_reported(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -53,7 +83,6 @@ def test_a_surviving_mutation_is_reported(root: Path, capsys: pytest.CaptureFixt
     out = capsys.readouterr().out.splitlines()
     assert out[1] == "pytest test_calc.py: survived (all passed)"
     assert out[2].startswith("2 passed in ")
-    assert (root / "calc.py").read_text() == CALC
 
 
 def test_a_collection_error_is_caught_and_listed(
@@ -63,15 +92,12 @@ def test_a_collection_error_is_caught_and_listed(
     out = capsys.readouterr().out.splitlines()
     assert out[1] == "pytest test_calc.py: caught (run interrupted, e.g. a collection error)"
     assert "ERROR test_calc.py" in out
-    assert (root / "calc.py").read_text() == CALC
 
 
 def test_a_missing_target_is_inconclusive(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert probe(root, "a + b", "a - b", "test_missing.py") == 2
     out = capsys.readouterr().out.splitlines()
     assert out[1] == "pytest test_missing.py: inconclusive (pytest exit 4)"
-    assert out[-1] == "restored: calc.py (byte-identical)"
-    assert (root / "calc.py").read_text() == CALC
 
 
 @pytest.mark.parametrize(
@@ -85,29 +111,271 @@ def test_a_missing_target_is_inconclusive(root: Path, capsys: pytest.CaptureFixt
 def test_a_probe_that_cannot_run_changes_nothing(
     root: Path, capsys: pytest.CaptureFixture[str], old: str, new: str, reason: str
 ) -> None:
+    before = checkout_state(root)
     assert probe(root, old, new) == 2
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err.startswith(f"mutation probe not run: {reason}")
-    assert (root / "calc.py").read_text() == CALC
+    assert checkout_state(root) == before
 
 
-def test_a_failed_write_back_is_reported_not_silent(
+def test_a_file_that_does_not_exist_or_is_ignored_by_git_cannot_be_probed(
     root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # The run under probe makes calc.py read-only, so writing it back fails.
-    (root / "test_lock.py").write_text(
-        "import os\nfrom pathlib import Path\n\n\n"
-        "def test_lock():\n    os.chmod(Path(__file__).parent / 'calc.py', 0o444)\n"
+    (root / ".gitignore").write_text("ignored.py\n")
+    (root / "ignored.py").write_text("X = 1\n")
+    assert probe(root, "X = 1", "X = 2", file="ignored.py") == 2
+    assert capsys.readouterr().err.startswith(
+        "mutation probe not run: ignored.py is not in the git file list"
     )
-    try:
-        assert probe(root, "a + b", "a - b", "test_lock.py") == 1
-    finally:
-        (root / "calc.py").chmod(0o644)
-    captured = capsys.readouterr()
-    assert captured.err.startswith(
-        "NOT RESTORED: calc.py differs from its content before the probe"
-        " (write-back error: [Errno 13] Permission denied"
+    assert probe(root, "a", "b", file="missing.py") == 2
+    assert capsys.readouterr().err.startswith("mutation probe not run: no such file: missing.py")
+
+
+def test_a_root_whose_files_are_all_ignored_is_refused_not_a_git_failure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    git(tmp_path, "init", "-q")
+    (tmp_path / ".git" / "info" / "exclude").write_text("*\n")
+    (tmp_path / "only.py").write_text("X = 1\n")
+    assert probe(tmp_path, "X = 1", "X = 2", "only.py", file="only.py") == 2
+    assert capsys.readouterr().err.startswith(
+        "mutation probe not run: only.py is not in the git file list"
     )
-    assert "restored:" not in captured.out
-    assert (root / "calc.py").read_text() == CALC.replace("a + b", "a - b")
+
+
+def test_a_root_that_is_not_a_git_repository_cannot_be_probed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "calc.py").write_text(CALC)
+    (tmp_path / "test_calc.py").write_text(TEST_CALC)
+    assert probe(tmp_path, "a + b", "a - b") == 2
+    assert capsys.readouterr().err.startswith("mutation probe not run: git ls-files failed in ")
+
+
+def test_the_mutation_is_seen_by_the_run_and_never_by_the_checkout(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The probed test passes only if it runs the change (6, not 5) from a file other than
+    # the checkout's calc.py, and the checkout's calc.py still holds the original meanwhile.
+    checkout_calc = root / "calc.py"
+    (root / "test_peek.py").write_text(
+        f"from pathlib import Path\n\nimport calc\n\n\n"
+        f"def test_peek():\n"
+        f"    assert calc.add(2, 3) == 6\n"
+        f"    assert Path({str(checkout_calc)!r}).read_text() == {CALC!r}\n"
+        f"    assert Path(calc.__file__).resolve() != Path({str(checkout_calc)!r}).resolve()\n"
+        f"    names = {{p.name for p in Path({str(root)!r}).iterdir()}}\n"
+        f"    assert names == {{'.git', 'calc.py', 'test_calc.py', 'test_peek.py'}}, names\n"
+    )
+    assert probe(root, "a + b", "a * b", "test_peek.py") == 0
+    assert capsys.readouterr().out.splitlines()[1] == "pytest test_peek.py: survived (all passed)"
+
+
+def test_a_probe_adds_nothing_to_and_changes_nothing_in_the_checkout(root: Path) -> None:
+    before = checkout_state(root)
+    assert probe(root, "a + b", "a * b") == 0  # test_calc imports calc: bytecode would appear
+    assert checkout_state(root) == before
+
+
+def test_the_checkout_state_check_sees_bytecode_and_a_changed_mtime(root: Path) -> None:
+    """Positive control: the check of the "nothing changed" tests fails for an in-place run."""
+    before = checkout_state(root)
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "test_calc.py"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+    in_place = checkout_state(root)
+    assert any("__pycache__" in name for name in in_place.keys() - before.keys())
+    os.utime(root / "calc.py", ns=(1, 1))
+    assert checkout_state(root)["calc.py"] != before["calc.py"]
+
+
+def test_a_user_git_configuration_cannot_break_the_copy(
+    root: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path_factory.mktemp("home")
+    (home / ".gitconfig").write_text("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n")
+    monkeypatch.setenv("HOME", str(home))
+    assert probe(root, "a + b", "a - b") == 0
+
+
+def test_the_file_is_changed_byte_for_byte_line_endings_included(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (root / "calc.py").write_bytes(b"def add(a, b):\r\n    return a + b\r\n")
+    (root / "test_crlf.py").write_text(
+        "from pathlib import Path\n\n\n"
+        "def test_crlf():\n"
+        "    assert Path('calc.py').read_bytes() == b'def add(a, b):\\r\\n    return a - b\\r\\n'\n"
+    )
+    assert probe(root, "a + b", "a - b", "test_crlf.py") == 0
+    assert capsys.readouterr().out.splitlines()[1] == "pytest test_crlf.py: survived (all passed)"
+
+
+def test_the_file_is_changed_as_utf8_whatever_the_locale_encoding_is(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Text I/O without an explicit encoding is forced to Latin-1, as under a Latin-1 locale."""
+    (root / "calc.py").write_bytes("def add(a, b):\n    return a + b  # \u2192 \u20ac\n".encode())
+    (root / "test_utf8.py").write_bytes(
+        b"from pathlib import Path\n\n\n"
+        b"def test_utf8():\n"
+        b"    expected = 'def add(a, b):\\n    return a - b  # \\u2192 \\u20ac\\n'.encode()\n"
+        b"    assert Path('calc.py').read_bytes() == expected\n"
+    )
+    read_text, write_text = Path.read_text, Path.write_text
+
+    def read_latin1(self: Path, encoding: str | None = None, *args: Any, **kwargs: Any) -> str:
+        return read_text(self, encoding or "latin-1", *args, **kwargs)
+
+    def write_latin1(
+        self: Path, data: str, encoding: str | None = None, *args: Any, **kwargs: Any
+    ) -> int:
+        return write_text(self, data, encoding or "latin-1", *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_latin1)
+    monkeypatch.setattr(Path, "write_text", write_latin1)
+    assert probe(root, "a + b", "a - b", "test_utf8.py") == 0
+    assert capsys.readouterr().out.splitlines()[1] == "pytest test_utf8.py: survived (all passed)"
+
+
+def probe_with_untracked_helper(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The probed test needs the untracked helper.py in the copy: a lost file gives "caught"."""
+    (root / "helper.py").write_text("")
+    (root / "test_helper.py").write_text(
+        "from pathlib import Path\n\n\ndef test_helper():\n    assert Path('helper.py').exists()\n"
+    )
+    assert probe(root, "a + b", "b + a", "test_helper.py") == 0
+    assert capsys.readouterr().out.splitlines()[1] == "pytest test_helper.py: survived (all passed)"
+
+
+def test_a_system_git_configuration_cannot_change_the_copy(
+    root: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A git wrapper on PATH sets GIT_CONFIG_SYSTEM after the probe strips GIT_*."""
+    tools = tmp_path_factory.mktemp("tools")
+    (tools / "hooks").mkdir()
+    hook = tools / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nrm -f helper.py\n")  # a succeeding hook that changes the copy
+    hook.chmod(0o755)
+    system = tools / "gitconfig"
+    system.write_text(f"[core]\n\thooksPath = {tools / 'hooks'}\n")
+    wrapper = tools / "git"
+    real_git = shutil.which("git")
+    wrapper.write_text(f'#!/bin/sh\nexport GIT_CONFIG_SYSTEM="{system}"\nexec "{real_git}" "$@"\n')
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    probe_with_untracked_helper(root, capsys)
+
+
+def test_the_default_user_ignore_file_cannot_change_the_copy(
+    root: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    xdg = tmp_path_factory.mktemp("xdg")
+    (xdg / "git").mkdir()
+    (xdg / "git" / "ignore").write_text("helper.py\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    probe_with_untracked_helper(root, capsys)
+
+
+def test_the_copy_holds_exactly_the_files_git_lists(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (root / ".gitignore").write_text("ignored.py\n")
+    (root / "ignored.py").write_text("")
+    (root / "untracked.py").write_text("")
+    (root / "gone.py").write_text("")
+    git(root, "add", "gone.py")
+    (root / "gone.py").unlink()
+    (root / "test_files.py").write_text(
+        "from pathlib import Path\n\n\n"
+        "def test_files():\n"
+        "    found = {p.name for p in Path.cwd().iterdir() if p.is_file()}\n"
+        "    assert found == {'.gitignore', 'calc.py', 'test_calc.py', 'untracked.py',"
+        " 'test_files.py'}, found\n"
+    )
+    assert probe(root, "a + b", "b + a", "test_files.py") == 0
+    assert capsys.readouterr().out.splitlines()[1] == "pytest test_files.py: survived (all passed)"
+
+
+def test_the_copys_src_comes_before_the_inherited_python_path_and_keeps_it(
+    root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The inherited path stands for the editable install: it leads to the checkout's src.
+    (root / "src").mkdir()
+    (root / "src" / "lib.py").write_text("VALUE = 1\n")
+    git(root, "add", "src/lib.py")
+    other = root.parent / f"{root.name}-other"
+    other.mkdir()
+    (other / "helper.py").write_text("")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(root / "src"), str(other)]))
+    (root / "test_lib.py").write_text(
+        "import lib\n\n\ndef test_value():\n    assert lib.VALUE == 1\n"
+    )
+    (root / "test_helper.py").write_text("import helper\n\n\ndef test_helper():\n    pass\n")
+    assert (
+        probe(root, "VALUE = 1", "VALUE = 2", "test_lib.py", "test_helper.py", file="src/lib.py")
+        == 0
+    )
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "pytest test_lib.py test_helper.py: caught"
+    assert out[2].startswith("FAILED test_lib.py::test_value - assert ")
+    assert out[3].startswith("1 failed, 1 passed in ")
+
+
+def test_the_probe_does_not_depend_on_git_variables_of_the_caller(
+    root: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # As in a git hook: GIT_DIR and GIT_INDEX_FILE point elsewhere.
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    monkeypatch.setenv("GIT_DIR", str(elsewhere / "no-repository"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(elsewhere / "index"))
+    assert probe(root, "a + b", "a - b") == 0
+    assert capsys.readouterr().out.splitlines()[1] == "pytest test_calc.py: caught"
+
+
+def test_a_file_given_by_absolute_path_is_probed_in_the_copy_or_refused_outside_the_root(
+    root: Path, tmp_path_factory: pytest.TempPathFactory, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = checkout_state(root)
+    assert probe(root, "a + b", "a - b", file=str(root / "calc.py")) == 0
+    assert capsys.readouterr().out.splitlines()[1] == "pytest test_calc.py: caught"
+    assert checkout_state(root) == before
+    outside = tmp_path_factory.mktemp("outside") / "other.py"
+    outside.write_text("X = 1\n")
+    assert probe(root, "X = 1", "X = 2", file=str(outside)) == 2
+    assert capsys.readouterr().err.startswith(
+        f"mutation probe not run: {outside} is outside the project root"
+    )
+    assert outside.read_text() == "X = 1\n"
+
+
+def test_a_dot_dot_escape_is_refused_and_a_relative_root_is_resolved(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sibling = root.parent / "sibling"
+    sibling.mkdir()
+    (sibling / "other.py").write_text("X = 1\n")
+    assert probe(root, "X = 1", "X = 2", file="../sibling/other.py") == 2
+    assert capsys.readouterr().err.startswith(
+        "mutation probe not run: ../sibling/other.py is outside the project root"
+    )
+    assert (sibling / "other.py").read_text() == "X = 1\n"
+    monkeypatch.chdir(root.parent)
+    before = checkout_state(root)
+    argv = [str(root / "calc.py"), "a + b", "a - b", "test_calc.py", "--root", root.name]
+    assert mp.main(argv) == 0
+    assert capsys.readouterr().out.splitlines()[1] == "pytest test_calc.py: caught"
+    assert checkout_state(root) == before

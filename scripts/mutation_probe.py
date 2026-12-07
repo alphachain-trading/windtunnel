@@ -1,19 +1,35 @@
-"""Run one mutation probe: apply a single text change, run pytest, always restore the file.
+"""Run one mutation probe: apply a single text change to a copy of the tree, run pytest there.
 
-The change replaces `old` by `new` in one file, given relative to the project root; `old`
-must occur exactly once. pytest runs from the project root with
-`-q --tb=line --show-capture=no -rfE`; the file is written back in `finally` and then
-checked byte for byte against its content before the probe, so a failed write-back (e.g.
-the file was made read-only) is reported, never silent. The printed block is ready for the
-PR's Evidence section (.github/pull_request_template.md).
+The change replaces `old` by `new` in one file inside the project root (an absolute path is
+accepted, one outside the root is refused); `old` must occur exactly once. The project root
+must be a git repository. The probe never writes to it: it copies the working tree to a
+temporary directory, changes the file there and runs pytest from that copy with
+`-q --tb=line --show-capture=no -rfE`. So the change is seen by nothing else running in the
+checkout, and no bytecode compiled from it is left behind.
+
+The copy holds the files `git ls-files --cached --others --exclude-standard` lists
+(tracked and untracked, not ignored) that exist in the working tree, so `.gitignore` and the
+root's `.git/info/exclude` are the only lists of exclusions. It is a git repository of its
+own with one commit, made before the change, with the system and the user's git
+configuration and ignore file out; windtunnel's provenance needs a repository.
+`<copy>/src` is put first on `PYTHONPATH`, ahead of an inherited value; otherwise the
+editable install would load the checkout's `src` and every probe of it would survive.
+
+Known gap: the subprocess test
+`test_install_sources_decide_local_code_environment_and_reproducibility` in
+tests/test_provenance.py sets its own `PYTHONPATH` and so loads the checkout's `src`, not the
+copy's: a change that only that test can catch survives
+(https://github.com/alphachain-trading/windtunnel/issues/258).
+
+The printed block is ready for the PR's Evidence section (.github/pull_request_template.md).
 
 Verdicts: pytest exit 0 "survived (all passed)"; 1 "caught"; 2 "caught (run interrupted,
 e.g. a collection error)"; any other exit "inconclusive (pytest exit N)", e.g. a target
 that does not exist.
 
-Exit codes: 0 the probe ran to a verdict of caught or survived and the file is restored;
-1 the file is not byte-identical after the write-back; 2 nothing to run (no such file, `old`
-not exactly once, `old` equal to `new`) or an inconclusive pytest run.
+Exit codes: 0 the probe ran to a verdict of caught or survived; 2 nothing to run (no such
+file, outside the root or ignored by git; a git command failed, e.g. the root is not a git
+repository; `old` not exactly once; `old` equal to `new`) or an inconclusive pytest run.
 
 Usage: python scripts/mutation_probe.py <file> <old> <new> <pytest target>...
                                          [--root <project root>]
@@ -23,8 +39,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,19 +57,16 @@ VERDICTS = {
 
 
 class ProbeError(Exception):
-    """The probe cannot run; the file was not changed."""
+    """The probe cannot run; nothing was run."""
 
 
 @dataclass(frozen=True, slots=True)
 class ProbeResult:
-    """pytest's exit code, the report lines (each FAILED or ERROR line, then pytest's
-    final count line), whether the file is byte-identical afterwards, and the error of a
-    failed write-back."""
+    """pytest's exit code and the report lines (each FAILED or ERROR line, then pytest's
+    final count line)."""
 
     pytest_exit: int
     report: list[str]
-    restored: bool
-    restore_error: OSError | None
 
 
 def mutated(text: str, old: str, new: str) -> str:
@@ -64,38 +79,75 @@ def mutated(text: str, old: str, new: str) -> str:
     return text.replace(old, new)
 
 
+def git(repo: Path, *args: str) -> str:
+    """Run git in `repo` without the caller's GIT_* variables or any user or system config."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    # The default ignore file ($XDG_CONFIG_HOME/git/ignore) is not config; pointing
+    # core.excludesFile at an empty file (os.devnull) keeps it out of the listing.
+    config = [
+        "-c", "core.excludesFile=" + os.devnull,
+        "-c", "user.name=probe",
+        "-c", "user.email=probe@example.invalid",
+    ]  # fmt: skip
+    done = subprocess.run(
+        ["git", *config, *args], cwd=repo, env=env, capture_output=True, text=True, check=False
+    )
+    if done.returncode != 0:
+        raise ProbeError(f"git {args[0]} failed in {repo}: {done.stderr.strip()}")
+    return done.stdout
+
+
+def copy_tree(root: Path, copy: Path) -> None:
+    """Copy the files git lists for the working tree of `root` to `copy`, and commit them."""
+    listed = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    for name in sorted(set(listed.split("\0")) - {""}):
+        source = root / name
+        if source.is_file():  # a tracked file deleted in the working tree is still listed
+            (copy / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, copy / name)
+    git(copy, "init", "-q")
+    git(copy, "add", "-A")
+    git(copy, "commit", "-q", "--allow-empty", "-m", "probe")
+
+
 def run_probe(root: Path, file: str, old: str, new: str, targets: list[str]) -> ProbeResult:
-    """Apply the change, run pytest on `targets` and write the file back."""
+    """Change `file` in a copy of `root` and run pytest on `targets` there."""
     path = root / file
     if not path.is_file():
         raise ProbeError(f"no such file: {file}")
-    original = path.read_bytes()
-    changed = mutated(original.decode(), old, new).encode()
-    restore_error: OSError | None = None
     try:
-        path.write_bytes(changed)
+        relative = path.resolve().relative_to(root.resolve())
+    except ValueError:
+        raise ProbeError(f"{file} is outside the project root") from None
+    changed = mutated(path.read_bytes().decode(), old, new)
+    with tempfile.TemporaryDirectory(prefix="mutation-probe-") as tmp:
+        copy = Path(tmp)
+        copy_tree(root, copy)
+        if not (copy / relative).is_file():
+            raise ProbeError(f"{file} is not in the git file list (ignored by git?)")
+        (copy / relative).write_bytes(changed.encode())
+        inherited = os.environ.get("PYTHONPATH")
+        python_path = os.pathsep.join([str(copy / "src"), *([inherited] if inherited else [])])
         result = subprocess.run(
             [sys.executable, "-m", "pytest", *PYTEST_ARGS, *targets],
-            cwd=root,
-            env={**os.environ, "COLUMNS": COLUMNS},
+            cwd=copy,
+            env={**os.environ, "COLUMNS": COLUMNS, "PYTHONPATH": python_path},
             capture_output=True,
             text=True,
             check=False,
         )
-    finally:
-        try:
-            path.write_bytes(original)
-        except OSError as exc:
-            restore_error = exc
     lines = result.stdout.splitlines()
     report = [line for line in lines if line.startswith(("FAILED ", "ERROR "))]
     report += [line for line in lines if line.strip()][-1:]
-    return ProbeResult(result.returncode, report, path.read_bytes() == original, restore_error)
+    return ProbeResult(result.returncode, report)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
-    parser.add_argument("file", help="the file to change, relative to the project root")
+    parser.add_argument(
+        "file", help="the file to change, inside the project root (relative to it, or absolute)"
+    )
     parser.add_argument("old", help="the exact text to replace; must occur exactly once")
     parser.add_argument("new", help="the replacement text")
     parser.add_argument("targets", nargs="+", help="pytest targets, e.g. tests/test_x.py")
@@ -103,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
         "--root",
         type=Path,
         default=Path(__file__).resolve().parent.parent,
-        help="project root (default: the repository containing this script)",
+        help="project root, a git repository (default: the repository containing this script)",
     )
     args = parser.parse_args(argv)
     try:
@@ -115,14 +167,6 @@ def main(argv: list[str] | None = None) -> int:
     print(f"mutation probe: {args.file}: {args.old!r} -> {args.new!r}")
     print(f"pytest {' '.join(args.targets)}: {verdict}")
     print(*probe.report, sep="\n")
-    if not probe.restored:
-        print(
-            f"NOT RESTORED: {args.file} differs from its content before the probe"
-            f" (write-back error: {probe.restore_error})",
-            file=sys.stderr,
-        )
-        return 1
-    print(f"restored: {args.file} (byte-identical)")
     return 0 if probe.pytest_exit in VERDICTS else 2
 
 
