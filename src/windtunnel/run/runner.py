@@ -19,7 +19,7 @@ import platform
 import socket
 import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import cast
@@ -29,6 +29,7 @@ from windtunnel.cost_model import Borrow, Commission, Slippage
 from windtunnel.decision_pipeline import DecisionPipeline, PortfolioConstruction, RiskManager
 from windtunnel.kernel import (
     ComponentConfig,
+    LedgerCashRow,
     Provenance,
     ResultTables,
     RunConfig,
@@ -55,7 +56,7 @@ from windtunnel.run.logs import run_logging
 from windtunnel.run.normalization import normalize_run_config, resolve_component
 from windtunnel.run.preconditions import check_preconditions
 from windtunnel.run.provenance import local_modules_loaded_since, record_provenance
-from windtunnel.snapshot import read_snapshot
+from windtunnel.snapshot import Snapshot, read_snapshot
 from windtunnel.strategy_interface import Strategy
 
 _logger = logging.getLogger(__name__)
@@ -186,7 +187,8 @@ def run(
     failures of the data root or provenance happen before the run ID and produce no run
     log. Failures during the run are written to it (ADR 0004, Checks before and after
     the run ID), including local modules loaded during the run, which fail it before
-    the run result is written. Logging never affects the run result.
+    the run result is written, as does a ledger without one row per period session.
+    Logging never affects the run result.
 
     `on_existing_run` (a run option, ADR 0006, Repeat runs) decides what happens when the
     run ID already has a run result: `verify` (the default) runs in full and compares
@@ -246,6 +248,25 @@ def run(
             raise
         _logger.info("run finished: %s", completed.run_dir)
         return completed
+
+
+def _check_ledger_cash(
+    config: RunConfig, snapshot: Snapshot, ledger_cash: tuple[LedgerCashRow, ...]
+) -> None:
+    """Fail with `RunError` unless `ledger_cash` has one row per session of the snapshot's
+    calendar from `period_start` to `period_end` (ADR 0006, Ledger)."""
+    calendar = cast("list[date]", snapshot.calendar.column("session").to_pylist())
+    expected = {s for s in calendar if config.period_start <= s <= config.period_end}
+    actual = {row.session for row in ledger_cash}
+    missing = sorted(expected - actual)
+    unexpected = sorted(actual - expected)
+    if missing or unexpected:
+        raise RunError(
+            f"ledger_cash does not hold one row per session from "
+            f"{config.period_start.isoformat()} to {config.period_end.isoformat()}: "
+            f"missing {[s.isoformat() for s in missing]}, "
+            f"unexpected {[s.isoformat() for s in unexpected]}"
+        )
 
 
 def _execute(
@@ -309,13 +330,16 @@ def _execute(
             f"recorded: {loaded_during_run}; import them before the run starts"
         )
 
+    ledger_cash = accounting.ledger_cash_table()
+    _check_ledger_cash(config, snapshot, ledger_cash)
+
     result = RunResult(
         run_config=config,
         run_config_id=run_config_id,
         run_id=run_id,
         provenance=provenance,
         tables=ResultTables(
-            ledger_cash=accounting.ledger_cash_table(),
+            ledger_cash=ledger_cash,
             ledger_positions=accounting.ledger_positions_table(),
             cost_lines=accounting.cost_lines_table(),
             dividend_lines=accounting.dividend_lines_table(),
