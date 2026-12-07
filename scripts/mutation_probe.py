@@ -8,10 +8,10 @@ temporary directory, changes the file there and runs pytest from that copy with
 checkout, and no bytecode compiled from it is left behind.
 
 The copy holds the files `git ls-files --cached --others --exclude-standard` lists
-(tracked and untracked, not ignored) that exist in the working tree, so `.gitignore` is the
-only list of exclusions. It is a git repository of its own with one commit, made before the
-change, with the system and the user's git configuration and ignore file out; windtunnel's
-provenance needs a repository.
+(tracked and untracked, not ignored) that exist in the working tree, so `.gitignore` and the
+root's `.git/info/exclude` are the only lists of exclusions. It is a git repository of its
+own with one commit, made before the change, with the system and the user's git
+configuration and ignore file out; windtunnel's provenance needs a repository.
 `<copy>/src` is put first on `PYTHONPATH`, ahead of an inherited value; otherwise the
 editable install would load the checkout's `src` and every probe of it would survive.
 
@@ -83,8 +83,8 @@ def git(repo: Path, *args: str) -> str:
     """Run git in `repo` without the caller's GIT_* variables or any user or system config."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
-    # The default ignore file ($XDG_CONFIG_HOME/git/ignore) is not config; an explicit empty
-    # core.excludesFile is the smallest way to keep it out of the listing.
+    # The default ignore file ($XDG_CONFIG_HOME/git/ignore) is not config; pointing
+    # core.excludesFile at an empty file (os.devnull) keeps it out of the listing.
     config = [
         "-c", "core.excludesFile=" + os.devnull,
         "-c", "user.name=probe",
