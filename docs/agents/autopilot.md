@@ -10,8 +10,9 @@ obra/superpowers, `subagent-driven-development` and `requesting-code-review`, ad
 separate roles with fresh context that hand over only files, the implementer's status
 protocol, fixes by the same implementer, scoped re-reviews, a controller that never fixes,
 a ledger that survives compaction, and the list of decisions taken on the owner's behalf.
-Our own: the planner role, the two modes with hard stops, mutation probes, the review
-checklist, decision comments on the issue.
+From the GitHub Copilot coding agent: a draft PR opened early from an empty plan commit,
+with the plan as its body. Our own: the planner role, the two modes with hard stops,
+mutation probes, the review checklist, decision comments on the issue.
 
 ## Start
 
@@ -25,8 +26,9 @@ planner <model>, implementer <model>
 Without a mode: `supervised`. Without models: ask once, before anything else.
 
 Starting a run is the owner's approval to work by this doc: the plan approved in pass A
-stands in for the plan approval other instructions ask for; the merge stays with the
-owner.
+stands in for the plan approval other instructions ask for; the draft PR of Flow step 2
+is the PR that CONTRIBUTING.md#quality opens after the review: its final body is set in
+step 10; the merge stays with the owner.
 
 Suitable: a `p1`–`p3` issue without `wayfinder:*`, whose text and decision comments say
 what to build; in `supervised`, an open question may instead be settled by asking the
@@ -40,10 +42,10 @@ controller dispatches; no subagent dispatches subagents.
 
 | Role | Runs as | Model | Writes |
 |---|---|---|---|
-| Controller | this session | owner's choice | ledger, decision comment, PR, report |
+| Controller | this session | owner's choice | ledger, decision comment, plan commit, draft PR, question comments, PR body with the report |
 | Planner | subagent | per issue | plan |
-| Reviewer | subagent, fresh per pass | Opus | preparation, review |
-| Implementer | subagent | per issue | branch, commits, PR draft, report |
+| Reviewer | subagent, fresh per pass | Opus | preparation, review, question check |
+| Implementer | subagent | per issue | commits, `pr.md`, report |
 
 Every dispatch names the model explicitly, the role's section below, the input files and
 the output file. A subagent writes its full output to that file and returns only its
@@ -54,8 +56,8 @@ writes `none` with the reason.
 ## Modes
 
 - `supervised`: stop on any escalation trigger and on a surviving mutation probe that
-  is not shown to be equivalent (checklist C.3); ask one question with a recommendation;
-  continue after the answer.
+  is not shown to be equivalent (checklist C.3); ask one question as in Questions to
+  the owner; continue after the answer.
 - `autonomous`: the controller decides escalation-trigger cases itself and reports them.
 - **Hard stops in both modes** (a revert of the merge does not undo them, or existing
   rules require the owner's approval): ADR or glossary text; regenerating a golden
@@ -73,6 +75,23 @@ Escalation triggers; a decision belongs to the owner if one applies:
 4. Effect beyond the issue: several modules, other issues, milestone scope.
 5. Unverifiable: no role can recompute or test the claim.
 
+## Questions to the owner
+
+Each question carries its context: the topic in one sentence, the options, a
+recommendation with evidence (file:line, ADR, decision comment) and its precedent
+(literature, library, industry term, or "none"), and **if wrong**: the consequence of a
+wrong choice.
+The model question of Start is exempt; every other question arises after step 2, so the draft PR exists.
+
+1. Write the question to `question-<k>.md`; dispatch a fresh reviewer (question check).
+2. Post the question and the check's result as a comment on the draft PR. In the
+   selection dialog ask a short question, understandable on its own, that links to
+   that comment.
+3. An answer that is itself a question is not a decision: answer it with evidence and
+   ask the same question again.
+4. Ledger: `Decision:` with the answer and whether it followed the recommendation.
+5. An answer given after Flow step 5 is posted at once as a decision comment on the issue, numbered after the last D-number there and marked `(autopilot, supervised)`; read it back (CLAUDE.md). Answers before step 5 go into the comment of Flow step 5.
+
 ## Workspace and ledger
 
 All files of run `n` live in `.autopilot/<n>/` (git-ignored). The ledger
@@ -86,19 +105,25 @@ ledger line.
 1. **Controller:** save the issue and its comments to `issue.md` (`gh issue view <n>`
    and `--comments`); dispatch the planner.
 2. **Planner** → `plan.md`, status `PLANNED` or `UNSUITABLE` (with the reason; the
-   controller stops).
+   controller stops). On `PLANNED` the controller creates the branch
+   `<type>/<n>-<slug>` from `main`, adds an empty commit `chore: plan for #<n>` with
+   the body line `refs #<n>` (`git commit --allow-empty`), pushes it and opens a draft
+   PR with `plan.md` as its body
+   (`gh pr create --draft --title "<type>: <issue title>" --body-file`).
 3. **Reviewer pass A**, in two steps: first with `issue.md` only → `prep-A.md` (this
    step may run in parallel with the planner); then, resumed with `plan.md` →
    `review-A.md`. If the reviewer cannot be resumed, dispatch a fresh one with
    `prep-A.md` and `plan.md`.
 4. **Plan fix loop** (Fix loop): findings go to the planner. In `supervised`, a
-   question for the owner that the fix depends on is asked first, and the answer goes
-   along with the findings.
+   question for the owner that the fix depends on is asked first (Questions to the
+   owner), and the answer goes along with the findings. After each round the controller
+   sets the draft PR's body to the current `plan.md`.
 5. **Controller:** classify every decision in the plan and every rejected finding by
-   trigger; in `supervised` ask what is still open. Post the decisions as one comment
-   on the issue, numbered after the last D-number there, each with its plan number, and
-   marked `(autopilot, <mode>)`; read it back (CLAUDE.md).
-6. **Implementer** → branch, commits, `pr.md` (template sections), `report.md`, status.
+   trigger; in `supervised` ask what is still open (Questions to the owner). Post the
+   decisions as one comment on the issue, numbered after the last D-number there, each
+   with its plan number, and marked `(autopilot, <mode>)`; read it back (CLAUDE.md).
+6. **Implementer**, on the controller's branch → commits, `pr.md` (template sections),
+   `report.md`, status.
 7. **Controller:** run `/mattpocock-skills:code-review` on the branch as in
    CONTRIBUTING.md (only if the diff touches the paths listed there), with `issue.md` and
    `pr.md`; the skill dispatches its own reviewers, which only the controller may do, with
@@ -106,9 +131,13 @@ ledger line.
 8. **Reviewer pass B** (fresh) with `issue.md`, `plan.md`, `report.md`, `pr.md` and the
    review package of the whole branch → `review-B.md`.
 9. **Code fix loop**: findings go to the same implementer.
-10. **Controller:** open the PR with the report on top (Report) and `pr.md` below; wait
-    for CI on the head and read it back; a red CI is a finding for the implementer
-    (Code fix loop). End with Next step.
+10. **Controller:** set the draft PR's body to the report on top (Report), `pr.md` below
+    and the plan last in a collapsed `<details>` block (`gh pr edit --body-file`); run
+    checklist B.8 on that body; adjust the title if needed (`gh pr edit --title`); mark
+    the PR ready (`gh pr ready`); wait for CI on the head and read it back; a red CI is
+    a finding for the implementer (Code fix loop). End with Next step.
+
+If the run stops after step 2, the draft PR stays open as the record; the owner closes it or resumes the run.
 
 Review package: `git log --oneline`, `git diff --stat` and `git diff -U10` of
 `<base>..<head>` in one file `.autopilot/<n>/review-<base7>..<head7>.diff`, written by
@@ -148,6 +177,10 @@ to recompute, plausible fault variants, before seeing the plan. Step 2: review
 against checklist sections B, C and windtunnel; run the test-ID diff and the greps of
 section C yourself.
 
+Question check: verify the recommendation in `question-<k>.md` and its evidence against
+code, ADRs and decision comments → `question-<k>-check.md`: holds or does not hold, with
+evidence and a verdict.
+
 Always: do not trust a plan or report; verify each claim against code, ADRs, issue and
 the output of commands you run; recompute hand-derived values with your own script.
 Read-only on the checkout; scratch code outside the repo or in a separate
@@ -156,19 +189,22 @@ evidence; then a verdict.
 
 ## Implementer
 
-Implement the approved plan on branch `<type>/<n>-<slug>`; commits as in CONTRIBUTING.md;
-gate exactly as in CONTRIBUTING.md#quality; mutation probes from the plan. Do not run
-`/mattpocock-skills:code-review`: it dispatches subagents, so the controller runs it.
+Implement the approved plan on the branch the controller created; commits as in
+CONTRIBUTING.md; gate exactly as in CONTRIBUTING.md#quality; mutation probes from the
+plan. Do not run `/mattpocock-skills:code-review`: it dispatches subagents, so the
+controller runs it.
 Write `pr.md` and `report.md` (what was built, gate output, probe results, deviations
 from the plan). Status: `DONE`, `DONE_WITH_CONCERNS`, `NEEDS_CONTEXT` or `BLOCKED` with
-specifics. Push the branch; never push to `main`, never open the PR, never merge.
+specifics. Push the branch; never push to `main`, never open, edit or mark the PR ready,
+never merge.
 
 ## Report (top of the PR body)
 
 - **Autonomous decisions**, heaviest first: trigger class (1–5 or none), what was
   decided, the alternatives, why, the evidence, **if wrong**: the consequence and
   whether reverting the merge suffices. In `supervised` the owner's answers are listed
-  as such. Every `Decision:` line of the ledger appears here.
+  as such, each with whether it followed the recommendation. Every `Decision:` line of
+  the ledger appears here.
 - **Revert check**: one line, whether reverting the merge fully restores the previous
   state; if not, what has to be undone by hand. If the PR is closed unmerged: comment
   "superseded, PR closed unmerged" on the issue.
