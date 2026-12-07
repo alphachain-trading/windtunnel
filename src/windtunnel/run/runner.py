@@ -269,6 +269,33 @@ def _check_ledger_cash(
         )
 
 
+def _check_no_session_after_period_end(config: RunConfig, tables: ResultTables) -> None:
+    """Fail with `RunError` if a row of a result table carries a session after `period_end`
+    (ADR 0004, Period: an order whose fill slot lies after `period_end` expires "after end
+    of period" with `fill_session` None, see `OrderManagement.record_expiry`; #254).
+
+    Every date-valued column of every table counts, so a new table or column is covered.
+    """
+    late = []
+    for table in dataclasses.fields(tables):
+        rows = getattr(tables, table.name)
+        for column in dataclasses.fields(rows[0]) if rows else ():
+            sessions = sorted(
+                {
+                    v
+                    for row in rows
+                    if isinstance(v := getattr(row, column.name), date) and v > config.period_end
+                }
+            )
+            if sessions:
+                late.append(f"{table.name}.{column.name} {[s.isoformat() for s in sessions]}")
+    if late:
+        raise RunError(
+            f"result tables hold sessions after period_end {config.period_end.isoformat()}: "
+            + ", ".join(late)
+        )
+
+
 def _execute(
     config: RunConfig,
     root: ResolvedDataRoot,
@@ -333,22 +360,25 @@ def _execute(
     ledger_cash = accounting.ledger_cash_table()
     _check_ledger_cash(config, snapshot, ledger_cash)
 
+    tables = ResultTables(
+        ledger_cash=ledger_cash,
+        ledger_positions=accounting.ledger_positions_table(),
+        cost_lines=accounting.cost_lines_table(),
+        dividend_lines=accounting.dividend_lines_table(),
+        orders=order_management.orders_table(),
+        fills=order_management.fills_table(),
+        audit_records=order_management.audit_records_table(),
+        audit_legs=order_management.audit_legs_table(),
+        allocations=order_management.allocations_table(),
+    )
+    _check_no_session_after_period_end(config, tables)
+
     result = RunResult(
         run_config=config,
         run_config_id=run_config_id,
         run_id=run_id,
         provenance=provenance,
-        tables=ResultTables(
-            ledger_cash=ledger_cash,
-            ledger_positions=accounting.ledger_positions_table(),
-            cost_lines=accounting.cost_lines_table(),
-            dividend_lines=accounting.dividend_lines_table(),
-            orders=order_management.orders_table(),
-            fills=order_management.fills_table(),
-            audit_records=order_management.audit_records_table(),
-            audit_legs=order_management.audit_legs_table(),
-            allocations=order_management.allocations_table(),
-        ),
+        tables=tables,
         run_metadata=clock.run_metadata(),
     )
     try:
