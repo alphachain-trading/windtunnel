@@ -1,12 +1,12 @@
 """Backends that misroute what a backend reports to the engine's components (ADR 0007, Test
 components; D12 on #60).
 
-Each is the native backend with one fault in what it reports to Order management, so
-tests can drive Order management's guards through Run: `DroppedCommissionBackend` never
+Each is the native backend with one fault in what it reports to a component, so tests
+can drive the guards through Run. Towards Order management: `DroppedCommissionBackend` never
 reports a fill's commission lines, `DoubledCommissionBackend` reports them twice;
 `DroppedCrossSettlementBackend` never triggers the settlement of internal crosses,
-`DoubledCrossSettlementBackend` triggers it twice (D1 on #61). The same holds for the
-ledger rows reported to Portfolio accounting (#92): `DroppedFinalLedgerCloseBackend` skips
+`DoubledCrossSettlementBackend` triggers it twice (D1 on #61). Towards Portfolio
+accounting, which Run's ledger check catches (#92): `DroppedFinalLedgerCloseBackend` skips
 the close of `period_end`, `ExtraLedgerSessionBackend` closes the history start before the
 period. Tests register them in `windtunnel.run.backend_registry.BACKENDS`; they provide no
 path beyond that.
@@ -135,7 +135,7 @@ class DroppedFinalLedgerCloseBackend(NativeBackend):
 
 
 class ExtraLedgerSessionBackend(NativeBackend):
-    """Marks and closes the history start (no marks, no positions) before the native loop."""
+    """Marks and closes the history start (empty marks, no positions) before the native loop."""
 
     def run(
         self,
