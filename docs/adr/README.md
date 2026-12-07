@@ -22,3 +22,5 @@ accepted decision, write a new ADR and set the old one's status to "Superseded b
 
 If in doubt, start with an issue comment; promote it to an ADR when a second module
 depends on it.
+
+Without an ADR, a rejected option is an issue closed as not planned, with the reason, the evidence and the reopen trigger.
