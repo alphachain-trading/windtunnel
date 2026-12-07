@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import mutation_probe as mp
 import pytest
@@ -211,6 +212,33 @@ def test_the_file_is_changed_byte_for_byte_line_endings_included(
     )
     assert probe(root, "a + b", "a - b", "test_crlf.py") == 0
     assert capsys.readouterr().out.splitlines()[1] == "pytest test_crlf.py: survived (all passed)"
+
+
+def test_the_file_is_changed_as_utf8_whatever_the_locale_encoding_is(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Text I/O without an explicit encoding is forced to Latin-1, as under a Latin-1 locale."""
+    (root / "calc.py").write_bytes("def add(a, b):\n    return a + b  # \u2192 \u20ac\n".encode())
+    (root / "test_utf8.py").write_bytes(
+        b"from pathlib import Path\n\n\n"
+        b"def test_utf8():\n"
+        b"    expected = 'def add(a, b):\\n    return a - b  # \\u2192 \\u20ac\\n'.encode()\n"
+        b"    assert Path('calc.py').read_bytes() == expected\n"
+    )
+    read_text, write_text = Path.read_text, Path.write_text
+
+    def read_latin1(self: Path, encoding: str | None = None, *args: Any, **kwargs: Any) -> str:
+        return read_text(self, encoding or "latin-1", *args, **kwargs)
+
+    def write_latin1(
+        self: Path, data: str, encoding: str | None = None, *args: Any, **kwargs: Any
+    ) -> int:
+        return write_text(self, data, encoding or "latin-1", *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_latin1)
+    monkeypatch.setattr(Path, "write_text", write_latin1)
+    assert probe(root, "a + b", "a - b", "test_utf8.py") == 0
+    assert capsys.readouterr().out.splitlines()[1] == "pytest test_utf8.py: survived (all passed)"
 
 
 def test_the_copy_holds_exactly_the_files_git_lists(
