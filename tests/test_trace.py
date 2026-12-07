@@ -95,7 +95,10 @@ def test_a_record_that_breaks_its_schema_fails_the_run(
     assert message.startswith(f"strategy '{STRATEGY_ID}', trace kind '{kind}', session {S2}: ")
     assert RECORD_FAULTS[fault] in message
     # The record of S1 passed, so the run reached S2; it stored nothing.
-    assert f"session {S1}" in run_log(data_root)
+    log = run_log(data_root)
+    assert f"session {S1}" in log
+    # Positive control of the "orders placed" checks: the session line carries the summary.
+    assert any(f"session {S1}: " in line and "orders placed" in line for line in log.splitlines())
     assert not (data_root / "runs").exists() or not any((data_root / "runs").iterdir())
 
 
@@ -109,7 +112,7 @@ def test_an_invalid_declaration_fails_the_run_before_the_first_step(
     assert message.startswith(f"strategy '{STRATEGY_ID}' declares invalid trace kinds: ")
     assert repr(DECLARATION_FAULTS[fault]) in message
     assert ("reserved" in message) is fault.startswith("reserved")
-    assert "session " not in run_log(data_root)
+    assert "orders placed" not in run_log(data_root)
 
 
 # --- storage and reader (ADR 0006, Trace records; D5 on #41) ----------------------------
@@ -301,7 +304,7 @@ def test_a_selected_kind_no_component_declares_fails_the_run(
     )
     log = run_log(data_root)
     assert message in log
-    assert "session " not in log
+    assert "orders placed" not in log
     assert not (data_root / "runs").exists() or not any((data_root / "runs").iterdir())
 
 

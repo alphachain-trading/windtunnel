@@ -97,6 +97,10 @@ def test_a_repeat_run_is_reproduced_and_the_existing_result_stays(
     _, repeat_started_at = started_ats(data_root, first.run_id)
     log = log_of(data_root, first.run_id, repeat_started_at)
     assert "session 2026-03-05" in log
+    # Positive control of the "orders placed" checks: the session line carries the summary.
+    assert any(
+        "session 2026-03-05: " in line and "orders placed" in line for line in log.splitlines()
+    )
     fingerprint = manifest(first.run_dir)["fingerprint"]
     assert (
         f"run outcome reproduced: fingerprint {fingerprint}, run directory {first.run_dir}" in log
@@ -170,7 +174,7 @@ def test_skip_returns_the_stored_run_result_without_running(
     assert files_of(first.run_dir) == before
     _, skip_started_at = started_ats(data_root, first.run_id)
     log = log_of(data_root, first.run_id, skip_started_at)
-    assert "session " not in log
+    assert "orders placed" not in log
     fingerprint = manifest(first.run_dir)["fingerprint"]
     assert f"run outcome skipped: fingerprint {fingerprint}, run directory {first.run_dir}" in log
 

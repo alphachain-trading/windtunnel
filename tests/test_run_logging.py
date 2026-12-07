@@ -130,7 +130,7 @@ def test_the_run_log_is_kept_when_the_run_fails_at_run_start(
     failed = [p for p in (first, second) if "run failed" in p.read_text(encoding="utf-8")]
     assert len(failed) == 1
     assert "already exists" in failed[0].read_text(encoding="utf-8")
-    assert "session" not in failed[0].read_text(encoding="utf-8")
+    assert "orders placed" not in failed[0].read_text(encoding="utf-8")
 
 
 # An invalid run config yields no run: it fails before the run ID, with no run log and no
