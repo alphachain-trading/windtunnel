@@ -96,6 +96,7 @@ def test_a_record_that_breaks_its_schema_fails_the_run(
     assert RECORD_FAULTS[fault] in message
     # The record of S1 passed, so the run reached S2; it stored nothing.
     assert f"session {S1}" in run_log(data_root)
+    assert "orders placed" in run_log(data_root)
     assert not (data_root / "runs").exists() or not any((data_root / "runs").iterdir())
 
 
