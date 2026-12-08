@@ -1045,8 +1045,8 @@ LEVELS_B: Final[dict[Session, LevelRow]] = {
     day(18): ((4.039375, -0.000125), (3.50003, 0.00225)),
     day(19): ((4.042075, -0.000125), (3.49853, 0.00225)),
 }
-# STEPS_3, refits 03-13 (case a) and 03-20 (c 0.0009928706 / -0.001897594, b 1.2779379547 /
-# 0.8706687392, β -1.725509693, mean -0.0005211511653, sd 0.001514084749).
+# STEPS_3, refits 03-13 (case a) and 03-20 (constants and loadings in the test of the fit
+# records, β, mean and sd below).
 LEVELS_3: Final[dict[Session, LevelRow]] = {
     day(13): ((4.03253125, 0.00353125), (3.50403125, -0.00196875)),
     day(16): ((4.03013125, -0.00046875), (3.50243125, -0.00196875)),
@@ -1058,7 +1058,7 @@ LEVELS_3: Final[dict[Session, LevelRow]] = {
     day(24): ((4.04083125, -0.00068818385635), (3.49053125, 0.0017141673264)),
     day(25): ((4.04303125, -0.00075899242093), (3.48933125, 0.0015410925492)),
 }
-FIT_3_AT_20: Final = (-1.725509693, -0.0005211511653, 0.001514084749)
+FIT_3_AT_20: Final = (-1.7255096927911324, -0.000521151165281813, 0.0015140847486290582)
 
 
 def traced_levels(data_root: Path, design: Design, end: Session, **changes: Any) -> Traced:
@@ -1101,7 +1101,9 @@ def assert_levels(
 
 
 @pytest.mark.parametrize(
-    ("model", "two_factors", "expected"), [(CASE_A, False, LEVELS_A), (CASE_B, True, LEVELS_B)]
+    ("model", "two_factors", "expected"),
+    [(CASE_A, False, LEVELS_A), (CASE_B, True, LEVELS_B)],
+    ids=["case a", "case b"],
 )
 def test_levels_records_the_log_total_return_index_and_the_cumulative_residual_return(
     data_root: Path,
@@ -1146,6 +1148,8 @@ def test_levels_of_a_session_without_a_factor_close_are_none_for_both_legs(
 # From the refit of 03-20 the current fitted state, whose entry z-score the levels follow,
 # differs from the fitted state of pair-1, held 03-16..03-24: the cumulative residual
 # returns jump at 03-20 (new loadings, new anchor); the exit z-score runs on the old fit.
+# Positive control of that premise: `test_the_signal_trace_kind_is_stored` (fit_session
+# 03-20, intent pair-1, z_score != exit_z_score on 03-20).
 
 
 @pytest.mark.parametrize(
@@ -1164,16 +1168,6 @@ def test_levels_follow_the_current_fit_while_an_intent_is_held(
     assert_levels(traced_run.trace["levels"], LEVELS_3)
 
 
-def test_the_levels_of_a_held_intent_run_on_a_fit_other_than_the_one_of_its_exit(
-    data_root: Path,
-) -> None:
-    """The premise of the test above: on 03-20 the current fit is not the intent's."""
-    traced_run = traced_levels(data_root, Design(CASE_A, STEPS_3), day(25))
-    signal = row_at(traced_run.trace["signal"], day(20))
-    assert (signal["fit_session"], signal["intent_id"]) == (day(20), "pair-1")
-    assert signal["z_score"] != signal["exit_z_score"]
-
-
 def test_fit_and_factor_fit_have_a_record_per_refit_call_leg_and_factor(
     data_root: Path,
 ) -> None:
@@ -1187,8 +1181,8 @@ def test_fit_and_factor_fit_have_a_record_per_refit_call_leg_and_factor(
     assert fits[1]["hedge_ratio"] == pytest.approx(beta, rel=REL)
     assert fits[1]["mean"] == pytest.approx(mean, rel=REL)
     assert fits[1]["standard_deviation"] == pytest.approx(sd, rel=REL)
-    constants = {BBB: 0.0009928706, AAA: -0.001897594}
-    loadings = {BBB: 1.2779379547, AAA: 0.8706687392}
+    constants = {BBB: 0.0009928706098740478, AAA: -0.0018975939619988774}
+    loadings = {BBB: 1.27793795470997, AAA: 0.8706687391654987}
     rows = traced_run.trace["factor_fit"]
     assert [(r["session"], r["instrument"], r["factor"], r["intent_id"]) for r in rows] == [
         (s, str(leg), "MKT", None) for s in (day(13), day(20)) for leg in LEGS
@@ -1196,8 +1190,8 @@ def test_fit_and_factor_fit_have_a_record_per_refit_call_leg_and_factor(
     for row in rows:
         assert set(row) == FACTOR_FIT_FIELDS | {"session", "intent_id"}
     for row, leg in zip(rows[2:], LEGS, strict=True):
-        assert row["constant"] == pytest.approx(constants[leg], rel=1e-6)
-        assert row["loading"] == pytest.approx(loadings[leg], rel=1e-6)
+        assert row["constant"] == pytest.approx(constants[leg], rel=REL)
+        assert row["loading"] == pytest.approx(loadings[leg], rel=REL)
     for row, leg in zip(rows[:2], LEGS, strict=True):
         assert row["constant"] == pytest.approx(CASE_A[leg].constant, rel=REL)
         assert row["loading"] == pytest.approx(CASE_A[leg].loadings[MKT], rel=REL)
@@ -1254,6 +1248,37 @@ def test_an_invalid_refit_records_none_and_there_is_no_cumulative_residual_retur
         for s, (bbb, aaa) in LEVELS_3.items()
     }
     assert_levels(traced_run.trace["levels"], expected)
+
+
+# A session without a factor close before the first valid refit (history from 03-09, MKT
+# without bar on 03-16; the refit of 03-13 is invalid): both legs' values are None on 03-16;
+# on the valid 03-17 the log total-return index is there (the legs' index does not depend on
+# MKT's bar) and the cumulative residual return is still None. A validity taken from the
+# NaN of the z-score's row would write the log index on 03-16.
+
+
+def test_an_invalid_session_before_the_first_fit_has_no_values_at_all(data_root: Path) -> None:
+    missing = {day(16): frozenset({MKT})}
+    traced_run = traced_levels(
+        data_root,
+        Design(CASE_A, STEPS_3, missing=missing),
+        day(19),
+        history_start=day(9),
+    )
+    assert [(r["session"], r["valid"]) for r in traced_run.trace["fit"]] == [(day(13), False)]
+    expected: dict[Session, LevelRow] = {
+        s: ((bbb[0], None), (aaa[0], None)) for s, (bbb, aaa) in LEVELS_3.items() if s < day(20)
+    }
+    rows = traced_run.trace["levels"]
+    assert [r["session"] for r in rows] == [s for s in expected for _ in LEGS]
+    for row in level_rows(rows)[day(16)]:
+        assert row["log_total_return_index"] is None
+        assert row["cumulative_residual_return"] is None
+    del expected[day(16)]
+    for session, per_leg in expected.items():
+        for row, (index, cumulative) in zip(level_rows(rows)[session], per_leg, strict=True):
+            assert row["log_total_return_index"] == pytest.approx(index, rel=REL)
+            assert row["cumulative_residual_return"] is cumulative
 
 
 # The degenerate refit of 03-20 (D2 on #195; MKT constant from 03-12) is invalid and keeps
