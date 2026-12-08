@@ -52,6 +52,11 @@ Exit reasons (#224): a `close` states `z_score_exit` for the z-score exit, the k
 exit spec that fired (`time_stop`), or `unwind` for every `close` the unwind policy sends,
 including one sent again.
 
+Trace kind `fit` (#226; D3 on #236), declared by every user, with its builder `fit_record`:
+one record per refit call, valid or not. Its fields: `valid`, whether the refit was adopted
+(a valid level fit and, for a strategy with more, every other condition of its refit);
+`hedge_ratio`, `mean` and `standard_deviation`, the level fit's, None if `valid` is False.
+
 Trace kind `signal` (#226; D12 on #220), declared by every user: one record per decision,
 written after its intents are fixed, with the intent ID of the active intent, or of the
 new intent on an `open`, otherwise None. Its fields: `fit_session`, the refit session of
@@ -95,6 +100,7 @@ from windtunnel.strategy_interface import (
     IntentStatus,
     Leg,
     OpenIntent,
+    TraceScalar,
 )
 
 # The exit reasons of the z-score exit and of the unwind; an exit spec's is its kind.
@@ -113,7 +119,15 @@ _Z_SCORE_KEYS: Final = {
 # The smallest window with a nonzero residual after a fit with intercept and slope.
 _MIN_WINDOW: Final = 3
 
-# The trace kind of the pair signal, declared by both pair strategies (D2 on #226).
+# The trace kinds `fit` and `signal`, declared by both pair strategies (D2 on #226; D2 on #272
+# places `fit` here, superseding the placement part of D2 on #226).
+FIT: Final = "fit"
+FIT_SCHEMA: Final[TraceSchema] = {
+    "valid": TraceFieldType.BOOL,
+    "hedge_ratio": TraceFieldType.FLOAT,
+    "mean": TraceFieldType.FLOAT,
+    "standard_deviation": TraceFieldType.FLOAT,
+}
 SIGNAL: Final = "signal"
 SIGNAL_SCHEMA: Final[TraceSchema] = {
     "fit_session": TraceFieldType.SESSION,
@@ -335,6 +349,17 @@ def fit_levels(
     return LevelFit(hedge_ratio, float(spread.mean()), standard_deviation)
 
 
+def fit_record(level_fit: LevelFit | None) -> dict[str, TraceScalar | None]:
+    """The values of the `fit` record of a refit call: None values if the refit is invalid (not
+    adopted), whatever the cause."""
+    return {
+        "valid": level_fit is not None,
+        "hedge_ratio": None if level_fit is None else level_fit.hedge_ratio,
+        "mean": None if level_fit is None else level_fit.mean,
+        "standard_deviation": None if level_fit is None else level_fit.standard_deviation,
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class _ZScore:
     """A decision's z-score and the mean and standard deviation it used."""
@@ -520,6 +545,11 @@ class PairSignal[F: FittedState]:
         # The decision session of the last time stop with cooldown `until_refit`; one
         # field suffices with at most one active intent (D6 on #189).
         self._cooldown_session: Session | None = None
+
+    @property
+    def fitted(self) -> F | None:
+        """The current fitted state, None before the first valid refit."""
+        return self._fitted
 
     def refit(self, fitted: F | None) -> None:
         """Replace the fitted state by a valid refit's; None, an invalid refit, keeps it."""
