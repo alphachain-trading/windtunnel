@@ -209,8 +209,8 @@ def _prepare_explained_factor_pair_snapshot(
     The request is that of `demos/residual_pairs_trading_report.py`, the notebook's run being
     the report demo's. The notebook's own request is top-level code and cannot be loaded
     without running it, so nothing here checks that it equals this one; a drift would make
-    the notebook not find this snapshot. The
-    roles are passed explicitly, since the request's instruments are sorted (#276)."""
+    the notebook not find this snapshot. The roles are passed explicitly, since the
+    request's instruments are sorted (#276)."""
     request = _load(REPO_ROOT / "demos" / "residual_pairs_trading_report.py").snapshot_request()
     first, second, market, sector = (Instrument(i) for i in ("V", "MA", "SPY", "XLF"))
     return _build_from_responses(
