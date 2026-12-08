@@ -28,6 +28,7 @@ def test_add():
 def test_other():
     assert True
 """
+WIDE_MESSAGE = "m" * 300
 
 
 def git(repo: Path, *args: str) -> None:
@@ -38,7 +39,16 @@ def git(repo: Path, *args: str) -> None:
 @pytest.fixture(autouse=True)
 def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """The probes must not depend on the environment the suite runs in."""
-    for name in ("PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"):
+    # COLUMNS would mask a lost width pin; pytest 9.2 does not trim the short summary when CI
+    # or BUILD_NUMBER is non-empty, so on CI every probe line is whole whatever the width.
+    for name in (
+        "PYTHONPATH",
+        "PYTHONDONTWRITEBYTECODE",
+        "PYTHONPYCACHEPREFIX",
+        "COLUMNS",
+        "CI",
+        "BUILD_NUMBER",
+    ):
         monkeypatch.delenv(name, raising=False)
     for name in [n for n in os.environ if n.startswith("GIT_")]:
         monkeypatch.delenv(name)
@@ -75,6 +85,27 @@ def test_a_caught_mutation_lists_each_failing_test(
     assert out[1] == "pytest test_calc.py: caught"
     assert out[2].startswith("FAILED test_calc.py::test_add - assert ")
     assert out[3].startswith("1 failed, 1 passed in ")
+    assert len(out) == 4
+
+
+@pytest.mark.parametrize("callers_columns", [None, "40"])
+def test_a_failing_tests_first_error_is_listed_whole_whatever_the_callers_width_is(
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    callers_columns: str | None,
+) -> None:
+    if callers_columns is not None:
+        monkeypatch.setenv("COLUMNS", callers_columns)
+    (root / "test_wide.py").write_text(
+        f"from calc import add\n\n\ndef test_wide():\n    assert add(2, 3) == 5, {WIDE_MESSAGE!r}\n"
+    )
+    git(root, "add", "test_wide.py")
+    assert probe(root, "a + b", "a - b", "test_wide.py") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "pytest test_wide.py: caught"
+    assert out[2] == "FAILED test_wide.py::test_wide - AssertionError: " + WIDE_MESSAGE
+    assert out[3].startswith("1 failed in ")
     assert len(out) == 4
 
 
