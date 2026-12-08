@@ -106,29 +106,47 @@ def _prepare_yfinance_snapshot(
     )
 
 
-def _prepare_factor_pair_snapshot(
-    demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
-) -> pa.Table:
-    """Fill the demo's download cache from fixture responses with the closes of
-    `synthetic_factor_pair_bars`, so each ticker has its own return path and the factor
-    model's fit is valid (D4 on #198). The request's instruments are, in order, the two
-    legs, the market and the sector."""
-    request = _load(demo).snapshot_request()
-    first, second, market, sector = request.instruments
+def _factor_pair_responder(
+    first: Instrument,
+    second: Instrument,
+    market: Instrument,
+    sector: Instrument,
+    gap: tuple[date, date] | None,
+) -> Callable[[str, list[date]], pd.DataFrame]:
+    """The fixture responses with the closes of `synthetic_factor_pair_bars` for the given
+    roles, so each ticker has its own return path and the factor model's fit is valid (D4 on
+    #198). With `gap`, the second leg has no bars in that range of dates."""
 
     def respond(ticker: str, dates: list[date]) -> pd.DataFrame:
         bars = synthetic_factor_pair_bars(
             tuple(Session(d) for d in dates), first, second, market, sector, seed=0
         )
-        closes = [bar.close for bar in bars if bar.instrument == ticker]
-        return yr.response_from_closes(np.array(closes, dtype=np.float64), dates)
+        closes = np.array([bar.close for bar in bars if bar.instrument == ticker], dtype=np.float64)
+        if ticker != second or gap is None:
+            return yr.response_from_closes(closes, dates)
+        kept = [i for i, d in enumerate(dates) if not gap[0] <= d <= gap[1]]
+        return yr.response_from_closes(closes[kept], [dates[i] for i in kept])
 
-    return _build_from_responses(request, data_root, monkeypatch, respond)
+    return respond
+
+
+def _prepare_factor_pair_snapshot(
+    demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> pa.Table:
+    """Fill the demo's download cache from the responses of `_factor_pair_responder`, without
+    a gap."""
+    request = _load(demo).snapshot_request()
+    # The roles are the request's instruments in order, which `SnapshotRequest` sorts (#276);
+    # kept as they were so this fixture does not change.
+    first, second, market, sector = request.instruments
+    return _build_from_responses(
+        request, data_root, monkeypatch, _factor_pair_responder(first, second, market, sector, None)
+    )
 
 
 # The second leg has no bars in this range, so the refits whose hedge window holds fewer
 # than `hedge.min_observations` valid sessions are invalid (D20 on #220).
-_OU_PAIR_GAP: Final = (date(2019, 3, 1), date(2019, 4, 15))
+_PAIR_GAP: Final = (date(2019, 3, 1), date(2019, 4, 15))
 
 
 def _ou_pair_closes(count: int) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
@@ -152,7 +170,7 @@ def _prepare_ou_pair_snapshot(
     _demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> pa.Table:
     """Fill the download cache of `demos/pairs_trading_explained.py` from fixture responses
-    with the closes of `_ou_pair_closes`, the second leg without bars in `_OU_PAIR_GAP`.
+    with the closes of `_ou_pair_closes`, the second leg without bars in `_PAIR_GAP`.
     Each leg also has the dividend and the split of `tests/yfinance_responses.py` (D20 on
     #220).
 
@@ -172,7 +190,7 @@ def _prepare_ou_pair_snapshot(
         first_closes, second_closes = _ou_pair_closes(len(dates))
         if ticker == first:
             return yr.response_from_closes(first_closes, dates)
-        kept = [i for i, d in enumerate(dates) if not _OU_PAIR_GAP[0] <= d <= _OU_PAIR_GAP[1]]
+        kept = [i for i, d in enumerate(dates) if not _PAIR_GAP[0] <= d <= _PAIR_GAP[1]]
         return yr.response_from_closes(second_closes[kept], [dates[i] for i in kept])
 
     return _build_from_responses(request, data_root, monkeypatch, respond)
