@@ -332,8 +332,8 @@ fig_factor_model  # noqa: B018  # the cell's output in Jupyter
 # fitted state, so the two curves can start at different sessions); the shaded
 # difference between them is what the constant and the factors explain (the fitted constant
 # times the number of returns, and the loadings times the factor returns), plus the jumps
-# between fits. At every refit the factor model changes: the constant and the loadings are
-# new and the accumulation restarts at the new window's first valid session, so the
+# between fits. At every valid refit the factor model changes: the constant and the loadings
+# are new and the accumulation restarts at the new window's first valid session, so the
 # cumulative residual return jumps and the shaded difference with it.
 
 # %%
