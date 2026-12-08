@@ -70,7 +70,7 @@ into `tail`); without it a pipe returns only the last command's status.
 
 If the diff touches `src/`, `tests/`, `scripts/`, `demos/`, `docs/adr/` or `GLOSSARY.md`, then run `/mattpocock-skills:code-review` on the branch diff; fix each finding or justify it in the PR. Write the PR description as a draft file first (see PR description) and pass it to the review with the issue, so the spec axis checks the recorded decisions and evidence; then open the PR with `gh pr create --body-file <draft>`.
 
-After a merge, the owner starts `/mattpocock-skills:retro` in the same session only if a defect reached `main` or produced a silently wrong result, a PR needed more than one round of fixes after review, or a process step (tool, command, gate) failed or had to be repeated by hand. A defect caught in plan or PR review is the process working, not a trigger. A retro proposes at most one change, prefers a mechanical check over a written rule, and checks whether an existing rule can be removed or merged; no change is a valid result.
+After a merge, the owner starts `/mattpocock-skills:retro` in the same session only if a defect reached `main` or produced a silently wrong result, a PR needed more than one round of fixes after review, or a process step (tool, command, gate) failed or had to be repeated by hand because of the tool or the rules; a mis-invocation corrected on the next try is not a trigger. A defect caught in plan or PR review is the process working, not a trigger. A retro proposes at most one change, prefers a mechanical check over a written rule, and checks whether an existing rule can be removed or merged; no change is a valid result.
 
 `pre-commit` (ruff) runs on commit. Tests are never weakened or skipped to get green.
 
