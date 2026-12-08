@@ -443,7 +443,7 @@ _Avoid_: proxy, benchmark
 The part of an instrument's return that a factor model does not explain: the return minus
 the fitted constant and the loadings times the factor returns. Industry synonyms:
 idiosyncratic return, specific return.
-_Avoid_: residual (unqualified)
+_Avoid_: residual (unqualified), residual level
 
 **Exit**:
 A strategy's rule for closing an intent, e.g. a z-score crossing its exit threshold or a
