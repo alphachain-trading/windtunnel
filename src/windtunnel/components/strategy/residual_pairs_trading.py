@@ -87,6 +87,7 @@ from windtunnel.strategy_interface import (
     Intent,
     PriceBasis,
     RefitContext,
+    TraceScalar,
 )
 
 _KEYS: Final = frozenset({"pair", "factor_model", "hedge", "z_score", "entry_z", "exit_z", "exits"})
@@ -282,25 +283,33 @@ class ResidualPairsTrading:
         return _TRACE_KINDS
 
     def refit(self, ctx: RefitContext) -> None:
-        """Replace the fitted state by a valid fit of the window; otherwise keep it."""
+        """Replace the fitted state by a valid fit of the window; otherwise keep it. Writes the
+        `fit` record and the `factor_fit` records of the call."""
         window = self._lookback + 1
         index = total_return_index(ctx.data_view, self._instruments)[-window:]
         sessions = ctx.data_view.sessions[-window:]
         fitted = self._fit(index, sessions, ctx.session)
         ctx.trace_sink.record(FIT, fit_record(None if fitted is None else fitted.level_fit))
-        # Leg-major, the leg's constant repeated per factor; None values for an invalid refit.
-        for k, leg in enumerate(self._pair):
-            for j, factor in enumerate(self._factors):
-                ctx.trace_sink.record(
-                    _FACTOR_FIT,
-                    {
-                        "instrument": str(leg),
-                        "factor": str(factor),
-                        "constant": None if fitted is None else fitted.leg_fits[k].constant,
-                        "loading": None if fitted is None else fitted.leg_fits[k].loadings[j],
-                    },
-                )
+        for record in self._factor_fit_records(fitted):
+            ctx.trace_sink.record(_FACTOR_FIT, record)
         self._signal.refit(fitted)
+
+    def _factor_fit_records(
+        self, fitted: _FittedState | None
+    ) -> list[dict[str, TraceScalar | None]]:
+        """The values of the `factor_fit` records of a refit call, leg-major (first leg first,
+        factors in factor order), the leg's constant repeated per factor; None values if the
+        refit is invalid (not adopted), whatever the cause."""
+        return [
+            {
+                "instrument": str(leg),
+                "factor": str(factor),
+                "constant": None if fitted is None else fitted.leg_fits[k].constant,
+                "loading": None if fitted is None else fitted.leg_fits[k].loadings[j],
+            }
+            for k, leg in enumerate(self._pair)
+            for j, factor in enumerate(self._factors)
+        ]
 
     def _fit(
         self, index: NDArray[np.float64], sessions: Sequence[Session], refit_session: Session
@@ -341,6 +350,8 @@ class ResidualPairsTrading:
         )
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
+        """The pair signal's decision; writes the `levels` records of the decision session
+        (first leg first) after it."""
         index = total_return_index(ctx.data_view, self._instruments)
         # The decision session's row per fitted state (by refit session), taken from the
         # rows the z-scores are computed from, so the `levels` record needs no second pass.
