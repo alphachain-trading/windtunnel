@@ -24,7 +24,17 @@ residual return minus the residual returns that end after s up to the anchor. Th
 run between consecutive valid sessions, so an `open` freezes the
 whole model for its intent (D5 on #19; D8 on #18).
 
-Its trace kind is the pair signal's `signal` (module `pair_signal`; #226).
+Trace kinds (#272; D1, D3 on #236; #226), all written whatever the selection:
+- `levels`: per decision and leg (first leg first) `log_total_return_index`, the log of the
+  total-return index, and `cumulative_residual_return`, the leg's cumulative residual return
+  under the current fitted state (the entry z-score's); both None on a session that is not
+  valid, the cumulative residual return None also before the first valid refit.
+- `fit`: the pair signal's (module `pair_signal`): one record per refit call, `valid` False
+  and three None values for an invalid refit.
+- `factor_fit`: one record per refit call, leg (first leg first) and factor (in factor
+  order): `constant` (the leg's, repeated per factor) and `loading`; None values for an
+  invalid refit.
+- `signal`: the pair signal's (module `pair_signal`; #226).
 """
 
 from __future__ import annotations
@@ -48,6 +58,8 @@ from windtunnel.components.strategy.factor_model import (
     residual_returns,
 )
 from windtunnel.components.strategy.pair_signal import (
+    FIT,
+    FIT_SCHEMA,
     SIGNAL,
     SIGNAL_SCHEMA,
     HedgeParams,
@@ -55,13 +67,21 @@ from windtunnel.components.strategy.pair_signal import (
     PairSignal,
     ZScoreParams,
     fit_levels,
+    fit_record,
     hedge_param,
     pair_param,
     threshold_params,
     z_score_param,
 )
 from windtunnel.components.strategy.total_return import total_return_index
-from windtunnel.kernel import Instrument, ParamValue, Session, TraceSchema, check_param_keys
+from windtunnel.kernel import (
+    Instrument,
+    ParamValue,
+    Session,
+    TraceFieldType,
+    TraceSchema,
+    check_param_keys,
+)
 from windtunnel.strategy_interface import (
     DecisionContext,
     Intent,
@@ -70,6 +90,23 @@ from windtunnel.strategy_interface import (
 )
 
 _KEYS: Final = frozenset({"pair", "factor_model", "hedge", "z_score", "entry_z", "exit_z", "exits"})
+_LEVELS: Final = "levels"
+_FACTOR_FIT: Final = "factor_fit"
+_TRACE_KINDS: Final[Mapping[str, TraceSchema]] = {
+    _LEVELS: {
+        "instrument": TraceFieldType.STR,
+        "log_total_return_index": TraceFieldType.FLOAT,
+        "cumulative_residual_return": TraceFieldType.FLOAT,
+    },
+    FIT: FIT_SCHEMA,
+    _FACTOR_FIT: {
+        "instrument": TraceFieldType.STR,
+        "factor": TraceFieldType.STR,
+        "constant": TraceFieldType.FLOAT,
+        "loading": TraceFieldType.FLOAT,
+    },
+    SIGNAL: SIGNAL_SCHEMA,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,14 +273,28 @@ class ResidualPairsTrading:
 
     @property
     def trace_kinds(self) -> Mapping[str, TraceSchema]:
-        return {SIGNAL: SIGNAL_SCHEMA}
+        return _TRACE_KINDS
 
     def refit(self, ctx: RefitContext) -> None:
         """Replace the fitted state by a valid fit of the window; otherwise keep it."""
         window = self._lookback + 1
         index = total_return_index(ctx.data_view, self._instruments)[-window:]
         sessions = ctx.data_view.sessions[-window:]
-        self._signal.refit(self._fit(index, sessions, ctx.session))
+        fitted = self._fit(index, sessions, ctx.session)
+        ctx.trace_sink.record(FIT, fit_record(None if fitted is None else fitted.level_fit))
+        # Leg-major, the leg's constant repeated per factor; None values for an invalid refit.
+        for k, leg in enumerate(self._pair):
+            for j, factor in enumerate(self._factors):
+                ctx.trace_sink.record(
+                    _FACTOR_FIT,
+                    {
+                        "instrument": str(leg),
+                        "factor": str(factor),
+                        "constant": None if fitted is None else fitted.leg_fits[k].constant,
+                        "loading": None if fitted is None else fitted.leg_fits[k].loadings[j],
+                    },
+                )
+        self._signal.refit(fitted)
 
     def _fit(
         self, index: NDArray[np.float64], sessions: Sequence[Session], refit_session: Session
@@ -284,12 +335,45 @@ class ResidualPairsTrading:
         )
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
-        return self._signal.decide(
-            ctx, lambda fitted, sessions: self._cumulative_residual_returns(ctx, fitted, sessions)
-        )
+        index = total_return_index(ctx.data_view, self._instruments)
+        # The decision session's row per fitted state (by refit session), taken from the
+        # rows the z-scores are computed from, so the `levels` record needs no second pass.
+        decision_rows: dict[Session, NDArray[np.float64]] = {}
+
+        def cumulative_residual_returns_of(
+            fitted: _FittedState, sessions: int
+        ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+            rows, valid = self._cumulative_residual_returns(ctx, index, fitted, sessions)
+            decision_rows[fitted.refit_session] = rows[-1]
+            return rows, valid
+
+        intents = self._signal.decide(ctx, cumulative_residual_returns_of)
+        current = self._signal.fitted
+        # The row under the current fitted state, the entry z-score's; a missing key raises.
+        entry_row = None if current is None else decision_rows[current.refit_session]
+        # The validity rule of `_fit` and `_cumulative_residual_returns`, on the last row.
+        valid_session = bool((index[-1] > 0).all())
+        for k, leg in enumerate(self._pair):
+            ctx.trace_sink.record(
+                _LEVELS,
+                {
+                    "instrument": str(leg),
+                    "log_total_return_index": (
+                        float(np.log(index[-1, k])) if valid_session else None
+                    ),
+                    "cumulative_residual_return": (
+                        float(entry_row[k]) if valid_session and entry_row is not None else None
+                    ),
+                },
+            )
+        return intents
 
     def _cumulative_residual_returns(
-        self, ctx: DecisionContext, fitted: _FittedState, sessions: int
+        self,
+        ctx: DecisionContext,
+        total_return: NDArray[np.float64],
+        fitted: _FittedState,
+        sessions: int,
     ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
         """Both legs' cumulative residual returns under `fitted` over the last `sessions` calendar
         sessions of the data view (rows), NaN where a session is invalid, and the validity
@@ -299,7 +383,7 @@ class ResidualPairsTrading:
         anchor = view_sessions.index(fitted.anchor_session)
         first = max(len(view_sessions) - sessions, 0)
         start = min(anchor, first)
-        index = total_return_index(ctx.data_view, self._instruments)[start:]
+        index = total_return[start:]
         valid = (index > 0).all(axis=1)
         returns, ends = log_returns(index, valid)
         residuals = _residuals(returns, fitted.leg_fits)

@@ -61,6 +61,7 @@ from tests.test_pairs_trading import (
     OPEN,
     PASSED,
     REL,
+    Traced,
     allocations,
     assert_actions_follow_the_audit_trail,
     filled,
@@ -1014,3 +1015,357 @@ def test_a_factor_outside_the_universe_fails_the_run(data_root: Path) -> None:
         RunError,
         re.escape("the strategy requires instruments not in the universe: XLF"),
     )
+
+
+# --- Trace kinds `levels`, `fit` and `factor_fit` (#272; D1, D3 on #236) ---------------------
+#
+# Every run selects all four kinds. Expected values come from an independent scratch model
+# (numpy, without windtunnel or this module; kept outside the repo, see the PR of #272):
+# designed log returns chained into the log total-return index, the weighted fit of each refit
+# window, the cumulative residual returns anchored at the window's last valid session. The
+# paths are those of the tests above: case a / b with STEPS_1 (refit 03-13), STEPS_3 (refits
+# 03-13 and 03-20, pair-1 held 03-16..03-24), the degenerate refit of 03-20 (D2 on #195).
+
+TRACE_ALL: Final = frozenset({"levels", "fit", "factor_fit", "signal"})
+LEVEL_FIELDS: Final = {"instrument", "log_total_return_index", "cumulative_residual_return"}
+FACTOR_FIT_FIELDS: Final = {"instrument", "factor", "constant", "loading"}
+# (log total-return index, cumulative residual return) of BBB and of AAA per session.
+type LevelRow = tuple[tuple[float, float | None], tuple[float, float | None]]
+LEVELS_A: Final[dict[Session, LevelRow]] = {
+    day(13): ((4.03253125, 0.00353125), (3.50403125, -0.00196875)),
+    day(16): ((4.03013125, -0.00046875), (3.50243125, -0.00196875)),
+    day(17): ((4.03403125, 0.00003125), (3.50203125, -0.00196875)),
+    day(18): ((4.03733125, 0.00353125), (3.49923125, -0.00196875)),
+    day(19): ((4.03953125, 0.00353125), (3.49803125, -0.00196875)),
+}
+LEVELS_B: Final[dict[Session, LevelRow]] = {
+    day(13): ((4.033875, -0.000125), (3.50525, 0.00225)),
+    day(16): ((4.031675, -0.004125), (3.50353, 0.00225)),
+    day(17): ((4.035075, -0.003625), (3.50343, 0.00225)),
+    day(18): ((4.039375, -0.000125), (3.50003, 0.00225)),
+    day(19): ((4.042075, -0.000125), (3.49853, 0.00225)),
+}
+# STEPS_3, refits 03-13 (case a) and 03-20 (c 0.0009928706 / -0.001897594, b 1.2779379547 /
+# 0.8706687392, β -1.725509693, mean -0.0005211511653, sd 0.001514084749).
+LEVELS_3: Final[dict[Session, LevelRow]] = {
+    day(13): ((4.03253125, 0.00353125), (3.50403125, -0.00196875)),
+    day(16): ((4.03013125, -0.00046875), (3.50243125, -0.00196875)),
+    day(17): ((4.03403125, 0.00003125), (3.50203125, -0.00196875)),
+    day(18): ((4.03433125, 0.00053125), (3.49923125, -0.00196875)),
+    day(19): ((4.03933125, 0.00093125), (3.49993125, -0.00166875)),
+    day(20): ((4.03523125, -0.0043024426366), (3.49453125, 0.0019189794024)),
+    day(23): ((4.03923125, -0.0038511891559), (3.49413125, 0.0016752358861)),
+    day(24): ((4.04083125, -0.00068818385635), (3.49053125, 0.0017141673264)),
+    day(25): ((4.04303125, -0.00075899242093), (3.48933125, 0.0015410925492)),
+}
+FIT_3_AT_20: Final = (-1.725509693, -0.0005211511653, 0.001514084749)
+
+
+def traced_levels(data_root: Path, design: Design, end: Session, **changes: Any) -> Traced:
+    snapshot_id = snapshot(data_root, design)
+    two = changes.pop("two_factors", False)
+    history_start = changes.pop("history_start", HISTORY_START)
+    run_config = config(snapshot_id, end, params(two, **changes), history_start=history_start)
+    return traced(data_root, run_config, TRACE_ALL)
+
+
+def level_rows(rows: tuple[dict[str, object], ...]) -> dict[Session, list[dict[str, object]]]:
+    by_session: dict[Session, list[dict[str, object]]] = {}
+    for row in rows:
+        session = row["session"]
+        assert isinstance(session, date)
+        by_session.setdefault(Session(session), []).append(row)
+    return by_session
+
+
+def assert_levels(
+    rows: tuple[dict[str, object], ...], expected: Mapping[Session, LevelRow]
+) -> None:
+    """Two records per decision, first leg first, with the log total-return index and the
+    cumulative residual return of each leg; `intent_id` None."""
+    assert [r["session"] for r in rows] == [s for s in expected for _ in LEGS]
+    for row in rows:
+        assert set(row) == LEVEL_FIELDS | {"session", "intent_id"}
+        assert row["intent_id"] is None
+    for session, per_leg in expected.items():
+        first, second = level_rows(rows)[session]
+        for row, leg, (index, cumulative) in zip((first, second), LEGS, per_leg, strict=True):
+            assert row["instrument"] == str(leg)
+            assert row["log_total_return_index"] == pytest.approx(index, rel=REL)
+            if cumulative is None:
+                assert row["cumulative_residual_return"] is None
+            else:
+                assert row["cumulative_residual_return"] == pytest.approx(
+                    cumulative, rel=REL, abs=1e-12
+                )
+
+
+@pytest.mark.parametrize(
+    ("model", "two_factors", "expected"), [(CASE_A, False, LEVELS_A), (CASE_B, True, LEVELS_B)]
+)
+def test_levels_records_the_log_total_return_index_and_the_cumulative_residual_return(
+    data_root: Path,
+    model: Mapping[Instrument, LegModel],
+    two_factors: bool,
+    expected: Mapping[Session, LevelRow],
+) -> None:
+    traced_run = traced_levels(data_root, Design(model, STEPS_1), day(19), two_factors=two_factors)
+    assert_levels(traced_run.trace["levels"], expected)
+
+
+# A session on which a factor has no bar is invalid for the strategy: both legs' values are
+# None although both legs have a bar. The return from 03-13 to 03-17 over the invalid 03-16
+# is one observation with one constant, so the cumulative residual returns of 03-17 sit
+# +0.001 (BBB) and -0.002 (AAA) above test 1's: the constant of a skipped session stays in.
+# A validity mask over the legs only gives values on 03-16, 03-18 and 03-19.
+
+
+def test_levels_of_a_session_without_a_factor_close_are_none_for_both_legs(
+    data_root: Path,
+) -> None:
+    missing = {day(d): frozenset({MKT}) for d in (16, 18, 19)}
+    traced_run = traced_levels(data_root, Design(CASE_A, STEPS_1, missing=missing), day(19))
+    expected: dict[Session, LevelRow] = {
+        day(13): LEVELS_A[day(13)],
+        day(17): ((4.03403125, 0.00103125), (3.50203125, -0.00396875)),
+    }
+    rows = traced_run.trace["levels"]
+    assert [r["session"] for r in rows] == [s for s in sorted(LEVELS_A) for _ in LEGS]
+    for session in (day(16), day(18), day(19)):
+        for row in level_rows(rows)[session]:
+            assert row["log_total_return_index"] is None
+            assert row["cumulative_residual_return"] is None
+    for session, per_leg in expected.items():
+        for row, (index, cumulative) in zip(level_rows(rows)[session], per_leg, strict=True):
+            assert row["log_total_return_index"] == pytest.approx(index, rel=REL)
+            assert row["cumulative_residual_return"] == pytest.approx(
+                cumulative, rel=REL, abs=1e-12
+            )
+
+
+# From the refit of 03-20 the current fitted state, whose entry z-score the levels follow,
+# differs from the fitted state of pair-1, held 03-16..03-24: the cumulative residual
+# returns jump at 03-20 (new loadings, new anchor); the exit z-score runs on the old fit.
+
+
+@pytest.mark.parametrize(
+    "z_score",
+    [
+        {"kind": "frozen"},
+        {"kind": "rolling", "lookback": 4, "min_observations": 3},
+        {"kind": "ewm", "lookback": 4, "min_observations": 3, "half_life": 2},
+    ],
+    ids=["frozen", "rolling", "ewm"],
+)
+def test_levels_follow_the_current_fit_while_an_intent_is_held(
+    data_root: Path, z_score: dict[str, Any]
+) -> None:
+    traced_run = traced_levels(data_root, Design(CASE_A, STEPS_3), day(25), z_score=z_score)
+    assert_levels(traced_run.trace["levels"], LEVELS_3)
+
+
+def test_the_levels_of_a_held_intent_run_on_a_fit_other_than_the_one_of_its_exit(
+    data_root: Path,
+) -> None:
+    """The premise of the test above: on 03-20 the current fit is not the intent's."""
+    traced_run = traced_levels(data_root, Design(CASE_A, STEPS_3), day(25))
+    signal = row_at(traced_run.trace["signal"], day(20))
+    assert (signal["fit_session"], signal["intent_id"]) == (day(20), "pair-1")
+    assert signal["z_score"] != signal["exit_z_score"]
+
+
+def test_fit_and_factor_fit_have_a_record_per_refit_call_leg_and_factor(
+    data_root: Path,
+) -> None:
+    traced_run = traced_levels(data_root, Design(CASE_A, STEPS_3), day(25))
+    fits = traced_run.trace["fit"]
+    assert [(r["session"], r["valid"], r["intent_id"]) for r in fits] == [
+        (day(13), True, None),
+        (day(20), True, None),
+    ]
+    beta, mean, sd = FIT_3_AT_20
+    assert fits[1]["hedge_ratio"] == pytest.approx(beta, rel=REL)
+    assert fits[1]["mean"] == pytest.approx(mean, rel=REL)
+    assert fits[1]["standard_deviation"] == pytest.approx(sd, rel=REL)
+    constants = {BBB: 0.0009928706, AAA: -0.001897594}
+    loadings = {BBB: 1.2779379547, AAA: 0.8706687392}
+    rows = traced_run.trace["factor_fit"]
+    assert [(r["session"], r["instrument"], r["factor"], r["intent_id"]) for r in rows] == [
+        (s, str(leg), "MKT", None) for s in (day(13), day(20)) for leg in LEGS
+    ]
+    for row in rows:
+        assert set(row) == FACTOR_FIT_FIELDS | {"session", "intent_id"}
+    for row, leg in zip(rows[2:], LEGS, strict=True):
+        assert row["constant"] == pytest.approx(constants[leg], rel=1e-6)
+        assert row["loading"] == pytest.approx(loadings[leg], rel=1e-6)
+    for row, leg in zip(rows[:2], LEGS, strict=True):
+        assert row["constant"] == pytest.approx(CASE_A[leg].constant, rel=REL)
+        assert row["loading"] == pytest.approx(CASE_A[leg].loadings[MKT], rel=REL)
+
+
+def test_factor_fit_has_one_record_per_leg_and_factor_with_the_legs_constant_repeated(
+    data_root: Path,
+) -> None:
+    traced_run = traced_levels(data_root, Design(CASE_B, STEPS_1), day(19), two_factors=True)
+    rows = traced_run.trace["factor_fit"]
+    assert [(r["instrument"], r["factor"]) for r in rows] == [
+        ("BBB", "MKT"),
+        ("BBB", "SEC"),
+        ("AAA", "MKT"),
+        ("AAA", "SEC"),
+    ]
+    expected = [
+        (leg, CASE_B[leg].constant, CASE_B[leg].loadings[factor])
+        for leg in LEGS
+        for factor in (MKT, SEC)
+    ]
+    for row, (_, constant, loading) in zip(rows, expected, strict=True):
+        assert row["constant"] == pytest.approx(constant, rel=REL)
+        assert row["loading"] == pytest.approx(loading, rel=REL)
+    fit = traced_run.trace["fit"]
+    assert len(fit) == 1
+    assert fit[0]["hedge_ratio"] == pytest.approx(CASES["b"][2][0], rel=REL)
+
+
+# History from 03-09: the refit of 03-13 holds 3 returns < min_observations, so it is invalid
+# (test 5): its `fit` and `factor_fit` records hold None, and no decision before the valid
+# refit of 03-20 has a cumulative residual return, while the log total-return index is
+# there from 03-13. Positive control: with history from 03-05 the same days hold both
+# (`test_levels_follow_the_current_fit_while_an_intent_is_held`).
+
+
+def test_an_invalid_refit_records_none_and_there_is_no_cumulative_residual_return_before_a_fit(
+    data_root: Path,
+) -> None:
+    traced_run = traced_levels(data_root, Design(CASE_A, STEPS_3), day(25), history_start=day(9))
+    fits = traced_run.trace["fit"]
+    assert [(r["session"], r["valid"]) for r in fits] == [(day(13), False), (day(20), True)]
+    for key in ("hedge_ratio", "mean", "standard_deviation"):
+        assert fits[0][key] is None
+    rows = traced_run.trace["factor_fit"]
+    assert [(r["session"], r["constant"] is None, r["loading"] is None) for r in rows] == [
+        (day(13), True, True),
+        (day(13), True, True),
+        (day(20), False, False),
+        (day(20), False, False),
+    ]
+    expected: dict[Session, LevelRow] = {
+        s: ((bbb[0], None), (aaa[0], None)) if s < day(20) else (bbb, aaa)
+        for s, (bbb, aaa) in LEVELS_3.items()
+    }
+    assert_levels(traced_run.trace["levels"], expected)
+
+
+# The degenerate refit of 03-20 (D2 on #195; MKT constant from 03-12) is invalid and keeps
+# the fit of 03-13: its records hold None, and the cumulative residual returns go on under
+# the old fit and anchor. Taking the fit of the last refit call gives None from 03-20 on.
+
+LEVELS_DEGENERATE: Final[dict[Session, float]] = {
+    day(20): 0.00383125,
+    day(23): -0.00216875,
+}
+
+
+def test_an_invalid_refit_keeps_the_previous_fit_for_the_levels(data_root: Path) -> None:
+    steps = {
+        s: Step(bbb, aaa, mkt)
+        for (s, (bbb, aaa)), mkt in zip(D2_RESIDUALS.items(), D2_MKT["degenerate"], strict=True)
+    }
+    traced_run = traced_levels(data_root, Design(CASE_A, steps), day(23))
+    assert [(r["session"], r["valid"]) for r in traced_run.trace["fit"]] == [
+        (day(13), True),
+        (day(20), False),
+    ]
+    assert [r["constant"] is None for r in traced_run.trace["factor_fit"]] == [
+        False,
+        False,
+        True,
+        True,
+    ]
+    for session, expected in LEVELS_DEGENERATE.items():
+        bbb, _ = level_rows(traced_run.trace["levels"])[session]
+        assert bbb["cumulative_residual_return"] == pytest.approx(expected, rel=REL, abs=1e-12)
+
+
+# The third invalid path (#214, test 2): the leg regression of the refit of 03-20 succeeds,
+# but the hedge window (03-17..03-20) holds 2 valid levels < min_observations 3, so the level
+# fit is invalid and the refit is not adopted as a whole: `valid` False and no constant or
+# loading, although the leg regressions had values.
+
+
+def test_a_refit_with_too_few_levels_in_the_hedge_window_records_none(data_root: Path) -> None:
+    missing = {s: frozenset({MKT}) for s in (day(17), day(18))}
+    traced_run = traced_levels(
+        data_root,
+        Design(CASE_C, STEPS_2, missing=missing),
+        day(23),
+        hedge=hedge(lookback=4, min_observations=3),
+    )
+    assert [(r["session"], r["valid"]) for r in traced_run.trace["fit"]] == [
+        (day(13), True),
+        (day(20), False),
+    ]
+    assert [(r["session"], r["constant"], r["loading"]) for r in traced_run.trace["factor_fit"]][
+        2:
+    ] == [(day(20), None, None), (day(20), None, None)]
+
+
+# D2 on #236, cell 12: at each open the traced model is the reference's. The `fit` and
+# `factor_fit` records of its refit session equal its strategy reference, and the traced
+# cumulative residual returns give the open's z-score. The last path opens on 03-23 with
+# the fit of 03-20 (test of D2 on #195, control), so the refit session is looked up, not
+# assumed to be the first.
+
+OPEN_PATHS: Final = {
+    "case a": (CASE_A, STEPS_1, day(19), False),
+    "case b": (CASE_B, STEPS_1, day(19), True),
+    "refit 03-20": (
+        CASE_A,
+        {
+            s: Step(bbb, aaa, mkt)
+            for (s, (bbb, aaa)), mkt in zip(D2_RESIDUALS.items(), D2_MKT["control"], strict=True)
+        },
+        day(23),
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(OPEN_PATHS))
+def test_the_traced_model_of_an_open_is_its_reference_and_gives_its_z_score(
+    data_root: Path, name: str
+) -> None:
+    model, steps, end, two_factors = OPEN_PATHS[name]
+    traced_run = traced_levels(data_root, Design(model, steps), end, two_factors=two_factors)
+    (open_row,) = [r for r in traced_run.trace["signal"] if r["action"] == "open"]
+    assert isinstance(open_row["intent_id"], str)
+    parsed = reference(traced_run.tables, open_row["intent_id"])
+    refit_session = parsed["refit_session"]
+    (fit,) = [
+        r for r in traced_run.trace["fit"] if r["session"] == date.fromisoformat(refit_session)
+    ]
+    assert fit["valid"] is True
+    assert (fit["hedge_ratio"], fit["mean"], fit["standard_deviation"]) == (
+        parsed["hedge_ratio"],
+        parsed["mean"],
+        parsed["standard_deviation"],
+    )
+    factors = ("MKT", "SEC") if two_factors else ("MKT",)
+    for leg in ("BBB", "AAA"):
+        records = [
+            r
+            for r in traced_run.trace["factor_fit"]
+            if r["session"] == date.fromisoformat(refit_session) and r["instrument"] == leg
+        ]
+        assert [r["factor"] for r in records] == list(factors)
+        assert {r["constant"] for r in records} == {parsed["legs"][leg]["constant"]}
+        assert {r["factor"]: r["loading"] for r in records} == parsed["legs"][leg]["loadings"]
+    open_session = open_row["session"]
+    assert isinstance(open_session, date)
+    first, second = level_rows(traced_run.trace["levels"])[Session(open_session)]
+    spread = (
+        first["cumulative_residual_return"]
+        - parsed["hedge_ratio"] * (second["cumulative_residual_return"])
+    )
+    z = (spread - parsed["mean"]) / parsed["standard_deviation"]
+    assert open_row["z_score"] == pytest.approx(z, rel=REL)
