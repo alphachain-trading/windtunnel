@@ -327,7 +327,9 @@ fig_factor_model  # noqa: B018  # the cell's output in Jupyter
 # times the factor returns. The strategy accumulates them from the first valid session of
 # the factor window: the cumulative residual return (trace `levels`, under the fit in force,
 # that of the entry z-score). Per leg the figure shows the log total-return index and the
-# cumulative residual return, both from the first session of the period; the shaded
+# cumulative residual return, each from its first value (the log total-return index from the
+# first session of the period, the cumulative residual return from the first session with a
+# fitted state, so the two curves can start at different sessions); the shaded
 # difference between them is what the constant and the factors explain (the fitted constant
 # times the number of returns, and the loadings times the factor returns), plus the jumps
 # between fits. At every refit the factor model changes: the constant and the loadings are
