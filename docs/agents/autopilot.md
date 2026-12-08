@@ -70,7 +70,8 @@ Escalation triggers; a decision belongs to the owner if one applies:
 
 1. Hard to reverse: ADR or glossary text, stored formats, public interfaces.
 2. Deviation from the spec (issue, decision comments, approved plan); any change to an
-   existing test other than an addition.
+   existing test, other than an addition, that the issue or its decision comments do
+   not ask for.
 3. New concept: parameter, term, dependency, rule.
 4. Effect beyond the issue: several modules, other issues, milestone scope.
 5. Unverifiable: no role can recompute or test the claim.
@@ -119,20 +120,21 @@ ledger line.
    question for the owner that the fix depends on is asked first (Questions to the
    owner), and the answer goes along with the findings. After each round the controller
    sets the draft PR's body to the current `plan.md`.
-5. **Controller:** classify every decision in the plan and every rejected finding by
-   trigger.
+5. **Controller:** classify by trigger every decision in the plan and every controller
+   ruling so far, rejected findings included.
    A D-number goes to each decision a reader of the issue needs (approach, behaviour, scope, every trigger case); layout details such as file and test names stay in the plan; findings filed as issues share one D-number.
    In `supervised` ask what is still open (Questions to the owner). Post the
    decisions as one comment on the issue, numbered after the last D-number there, each
-   with its plan number, and marked `(autopilot, <mode>)`; read it back (CLAUDE.md).
-   Later decisions, owner answers and controller rulings alike, are posted at once as further decision comments, numbered on and marked the same way; read each back.
+   with its plan number or the finding it rules on, and marked `(autopilot, <mode>)`;
+   read it back (CLAUDE.md).
+   Later decisions of this kind, owner answers and controller rulings alike, are posted at once as further decision comments, numbered on and marked the same way; read each back.
 6. **Implementer**, on the controller's branch → commits, `pr.md` (template sections),
    `report.md`, status.
 7. **Controller:** run `/mattpocock-skills:code-review` on the branch as in
    CONTRIBUTING.md (only if the diff touches the paths listed there), with `issue.md` and
    `pr.md`; the skill dispatches its own reviewers, which only the controller may do,
-   naming model Opus in each dispatch. Its findings go to the implementer as a fix
-   round (Fix loop).
+   naming model Opus in each dispatch; foreground or background is free, the controller
+   acts after both reviewers have reported. Its findings go to the implementer (Fix loop).
 8. **Reviewer pass B** (fresh) with `issue.md`, `plan.md`, `report.md`, `pr.md` and the
    review package of the whole branch → `review-B.md`.
 9. **Code fix loop**: findings go to the same implementer.
@@ -148,7 +150,7 @@ Review package: `git log --oneline`, `git diff --stat` and `git diff -U10` of
 `<base>..<head>` in one file `.autopilot/<n>/review-<base7>..<head7>.diff`, written by
 the controller without reading it.
 
-A scoped re-review gets the package of the fix diff (from the head before the fix to the new head).
+A scoped re-review gets the package of the fix diff (from the head before the fix to the new head); for a plan fix in step 4, which is no commit, the package is `diff -U10` of the plan saved before the fix against the new `plan.md`, in `.autopilot/<n>/plan-r<k>.diff` for round k.
 
 The flow as a sequence: who acts, with which artifact, by step number. The text above
 holds the rules; a change to the flow changes this diagram in the same PR.
@@ -186,7 +188,7 @@ sequenceDiagram
     I->>C: 6 pr.md, report.md, status
     C->>R: 7 code-review skill: issue.md, pr.md, model Opus
     R->>C: 7 code-review skill findings
-    C->>I: 7 fix round
+    C->>I: 7 findings
     C->>R: 7 scoped re-review: fix-diff package
     C->>R: 8 pass B: issue.md, plan.md, report.md, pr.md, branch package
     R->>C: 8 review-B.md
@@ -218,8 +220,7 @@ suspicion goes only into the report.
 ## Planner
 
 Read `issue.md`, `CODING_STANDARDS.md`, `docs/agents/review-checklist.md` (sections A and
-windtunnel), the ADRs, tests and code the issue touches. Write `plan.md` as in the usual
-implement prompt: approach; decisions with alternatives, numbered P1, P2, … (only the
+windtunnel), the ADRs, tests and code the issue touches. Write `plan.md`: approach; decisions with alternatives, numbered P1, P2, … (only the
 controller's issue comments assign D-numbers); tests with the fault variant each catches;
 mutation probes; parallel texts (`git grep`); implicit checks; existing test expectations
 that change; expected values from an independent scratch script (script in the plan). Run
@@ -267,10 +268,11 @@ never merge.
   "superseded, PR closed unmerged" on the issue.
 - **Effects outside the PR**: every GitHub write, with links.
 - **Reviewer**: findings of passes A and B and what happened to each.
-- **Retro due**: yes or no, with the reason. Due if a step of the run failed or was
-  repeated by hand (a dispatch or resume failed, the gate was run by hand, the controller
-  fixed something itself), or a fix loop reached its cap with findings open. Fix rounds
-  within the cap are the process working. The owner starts `/mattpocock-skills:retro`;
+- **Retro due**: yes or no, with the reason. Due if a dispatch,
+  resume or controller command failed (even if its effect took place), the gate was run
+  by hand, the controller fixed something itself, or a fix loop reached its cap with
+  findings open. A check that sends work back to its author (pre-commit hook, gate, fix
+  rounds within the cap) is the process working. The owner starts `/mattpocock-skills:retro`;
   more than one fix round after the owner's review, or a defect found on `main` later,
   is judged by the owner.
 
