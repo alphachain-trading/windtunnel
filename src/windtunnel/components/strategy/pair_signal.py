@@ -119,7 +119,8 @@ _Z_SCORE_KEYS: Final = {
 # The smallest window with a nonzero residual after a fit with intercept and slope.
 _MIN_WINDOW: Final = 3
 
-# The trace kinds `fit` and `signal`, declared by both pair strategies (D2 on #226).
+# The trace kinds `fit` and `signal`, declared by both pair strategies (D2 on #226; D2 on #272
+# places `fit` here, superseding the placement part of D2 on #226).
 FIT: Final = "fit"
 FIT_SCHEMA: Final[TraceSchema] = {
     "valid": TraceFieldType.BOOL,
