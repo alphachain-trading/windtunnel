@@ -6,20 +6,22 @@ sessions of the data view; a session is valid if both legs and every factor have
 > 0 (D11 on #19). Its returns are the log returns of the total-return index (D3 on #19; D1 on #195)
 between consecutive valid sessions, a multi-session return over invalid ones. Per leg one
 weighted least-squares regression on a constant and the factors' returns with decay
-weights (module `factor_model`); the residual levels are the cumulative residual returns,
-0 at the factor window's first valid session. The level fit runs on the residual levels in
-the hedge window: the last `hedge.lookback` calendar sessions, ending at the refit session.
-Those levels keep the factor window's origin (D6, D14 on #212; D2 on #214). The level fit,
-the z-score of every `z_score` kind, the decisions with the unwind policy and the exits come
-from the pair signal (module `pair_signal`; #194, #215), on the residual levels.
+weights (module `factor_model`); the cumulative residual returns start at 0 at the factor
+window's first valid session. The level fit runs on the cumulative residual returns in the
+hedge window: the last `hedge.lookback` calendar sessions, ending at the refit session.
+Those cumulative residual returns keep the factor window's origin (D6, D14 on #212; D2 on
+#214). The level fit, the z-score of every `z_score` kind, the decisions with the unwind
+policy and the exits come from the pair signal (module `pair_signal`; #194, #215), on the
+cumulative residual returns.
 
 The fitted state keeps the constants and loadings and the anchor: the factor window's last
-valid session and both legs' residual levels there. At a decision, the residual levels of a
-fitted state are anchored at its anchor over any span, with its constants and loadings,
-also before the factor window (D9, D14 on #212; D4 on #215): at a valid session s at or
-after the anchor, the anchor level plus the residual returns that end after the anchor up
-to s; before the anchor, the anchor level minus the residual returns that end after s up
-to the anchor. The returns run between consecutive valid sessions, so an `open` freezes the
+valid session and both legs' cumulative residual returns there. At a decision, the
+cumulative residual returns of a fitted state are anchored at its anchor over any span, with
+its constants and loadings, also before the factor window (D9, D14 on #212; D4 on #215): at
+a valid session s at or after the anchor, the anchor cumulative residual return plus the
+residual returns that end after the anchor up to s; before the anchor, the anchor cumulative
+residual return minus the residual returns that end after s up to the anchor. The returns
+run between consecutive valid sessions, so an `open` freezes the
 whole model for its intent (D5 on #19; D8 on #18).
 
 Its trace kind is the pair signal's `signal` (module `pair_signal`; #226).
@@ -102,9 +104,9 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
 
 @dataclass(frozen=True, slots=True)
 class _FittedState:
-    """A valid refit: its session, the level fit of the residual levels, per leg the
+    """A valid refit: its session, the level fit of the cumulative residual returns, per leg the
     constant and loadings, and the anchor (the factor window's last valid session and both
-    legs' residual levels there). The leg and factor IDs key the strategy reference."""
+    legs' cumulative residual returns there). The leg and factor IDs key the strategy reference."""
 
     refit_session: Session
     level_fit: LevelFit
@@ -112,7 +114,7 @@ class _FittedState:
     factors: tuple[Instrument, ...]
     leg_fits: tuple[FactorFit, ...]
     anchor_session: Session
-    anchor_levels: tuple[float, float]
+    anchor_cumulative_residual_returns: tuple[float, float]
 
     def strategy_reference(self, mean: float, standard_deviation: float) -> str:
         """The canonical form recorded with an `open` (D6 on #161; D6 on #195): a JSON
@@ -166,10 +168,10 @@ class ResidualPairsTrading:
       - `min_observations`: int with number of factors + 2 ≤ `min_observations` ≤
         `lookback`, the returns a refit needs.
       - `half_life`: int ≥ 1, the decay half-life in calendar sessions (D3 on #195).
-    - `hedge`: a table with `kind` `"ols"`, OLS with intercept on the residual levels, the
-      only kind so far; `lookback` and `min_observations` as in `PairsTrading`, counted in
-      levels, and `lookback` ≤ `factor_model.lookback` + 1: the hedge window, the last
-      `lookback` calendar sessions, lies inside the factor window (D9 on #212).
+    - `hedge`: a table with `kind` `"ols"`, OLS with intercept on the cumulative residual
+      returns, the only kind so far; `lookback` and `min_observations` as in `PairsTrading`,
+      counted in levels, and `lookback` ≤ `factor_model.lookback` + 1: the hedge window, the
+      last `lookback` calendar sessions, lies inside the factor window (D9 on #212).
     - `z_score`: a table as in `PairsTrading`, `"frozen"`, `"rolling"` or `"ewm"`, counted
       in levels; its window is free of the factor window, and outside it the fitted
       state's constants and loadings apply (D9 on #212). Under `"rolling"` the decision
@@ -259,12 +261,15 @@ class ResidualPairsTrading:
         if leg_fits is None:
             return None
         cumulative = np.cumsum(_residuals(returns, leg_fits), axis=0)
-        levels = np.vstack([np.zeros((1, 2)), cumulative])
-        # Level 0 belongs to the first valid session, level k to ends[k-1] (D2 on #214). The
-        # hedge window is the last hedge.lookback calendar sessions up to the refit session
-        # (D6 on #212); its levels keep the factor window's origin (D14 on #212).
+        cumulative_residual_returns = np.vstack([np.zeros((1, 2)), cumulative])
+        # Cumulative residual return 0 belongs to the first valid session, k to ends[k-1] (D2
+        # on #214). The hedge window is the last hedge.lookback calendar sessions up to the
+        # refit session (D6 on #212); its cumulative residual returns keep the factor window's
+        # origin (D14 on #212).
         in_hedge_window = np.flatnonzero(valid) >= len(index) - self._hedge_lookback
-        level_fit = fit_levels(levels, in_hedge_window, self._hedge_min_observations)
+        level_fit = fit_levels(
+            cumulative_residual_returns, in_hedge_window, self._hedge_min_observations
+        )
         if level_fit is None:
             return None
         return _FittedState(
@@ -275,21 +280,21 @@ class ResidualPairsTrading:
             leg_fits,
             # The count check leaves at least factor_model.min_observations >= 3 returns.
             sessions[ends[-1]],
-            (float(levels[-1, 0]), float(levels[-1, 1])),
+            (float(cumulative_residual_returns[-1, 0]), float(cumulative_residual_returns[-1, 1])),
         )
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
         return self._signal.decide(
-            ctx, lambda fitted, sessions: self._levels(ctx, fitted, sessions)
+            ctx, lambda fitted, sessions: self._cumulative_residual_returns(ctx, fitted, sessions)
         )
 
-    def _levels(
+    def _cumulative_residual_returns(
         self, ctx: DecisionContext, fitted: _FittedState, sessions: int
     ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-        """Both legs' residual levels under `fitted` over the last `sessions` calendar
+        """Both legs' cumulative residual returns under `fitted` over the last `sessions` calendar
         sessions of the data view (rows), NaN where a session is invalid, and the validity
-        mask: a session is valid if both legs and every factor have a close > 0. The levels
-        are anchored at the fitted state's anchor (D14 on #212; D4 on #215)."""
+        mask: a session is valid if both legs and every factor have a close > 0. The cumulative
+        residual returns are anchored at the fitted state's anchor (D14 on #212; D4 on #215)."""
         view_sessions = ctx.data_view.sessions
         anchor = view_sessions.index(fitted.anchor_session)
         first = max(len(view_sessions) - sessions, 0)
@@ -298,15 +303,19 @@ class ResidualPairsTrading:
         valid = (index > 0).all(axis=1)
         returns, ends = log_returns(index, valid)
         residuals = _residuals(returns, fitted.leg_fits)
-        anchor_levels = np.array(fitted.anchor_levels)
+        anchor_cumulative_residual_returns = np.array(fitted.anchor_cumulative_residual_returns)
         # Rows of `index`; the returns are ordered by the row they end at.
         anchor_row = anchor - start
         after_anchor = int(np.searchsorted(ends, anchor_row, side="right"))
-        levels = np.full((len(index), 2), np.nan)
+        cumulative_residual_returns = np.full((len(index), 2), np.nan)
         for row in np.flatnonzero(valid[first - start :]) + (first - start):
             through_row = int(np.searchsorted(ends, row, side="right"))
             if row >= anchor_row:
-                levels[row] = anchor_levels + residuals[after_anchor:through_row].sum(axis=0)
+                cumulative_residual_returns[row] = anchor_cumulative_residual_returns + residuals[
+                    after_anchor:through_row
+                ].sum(axis=0)
             else:
-                levels[row] = anchor_levels - residuals[through_row:after_anchor].sum(axis=0)
-        return levels[first - start :], valid[first - start :]
+                cumulative_residual_returns[row] = anchor_cumulative_residual_returns - residuals[
+                    through_row:after_anchor
+                ].sum(axis=0)
+        return cumulative_residual_returns[first - start :], valid[first - start :]
