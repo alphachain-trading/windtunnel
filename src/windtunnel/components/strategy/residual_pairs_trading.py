@@ -139,6 +139,12 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
     return _Params(pair, factor_model, hedge, z_score, entry_z, exit_z, exit_specs(params["exits"]))
 
 
+def _valid_sessions(index: NDArray[np.float64]) -> NDArray[np.bool_]:
+    """The validity mask of the rows of a total-return index (legs and factors): a session is
+    valid if both legs and every factor have a close > 0."""
+    return np.asarray((index > 0).all(axis=1), dtype=np.bool_)
+
+
 @dataclass(frozen=True, slots=True)
 class _FittedState:
     """A valid refit: its session, the level fit of the cumulative residual returns, per leg the
@@ -300,7 +306,7 @@ class ResidualPairsTrading:
         self, index: NDArray[np.float64], sessions: Sequence[Session], refit_session: Session
     ) -> _FittedState | None:
         """The fitted state of a window's total-return index, or None if it is invalid."""
-        valid = (index > 0).all(axis=1)
+        valid = _valid_sessions(index)
         returns, ends = log_returns(index, valid)
         # The factor model's own count (D1 on #214); the rank check needs only 1 + number
         # of factors returns.
@@ -351,8 +357,7 @@ class ResidualPairsTrading:
         current = self._signal.fitted
         # The row under the current fitted state, the entry z-score's; a missing key raises.
         entry_row = None if current is None else decision_rows[current.refit_session]
-        # The validity rule of `_fit` and `_cumulative_residual_returns`, on the last row.
-        valid_session = bool((index[-1] > 0).all())
+        valid_session = bool(_valid_sessions(index[-1:])[0])
         for k, leg in enumerate(self._pair):
             ctx.trace_sink.record(
                 _LEVELS,
@@ -384,7 +389,7 @@ class ResidualPairsTrading:
         first = max(len(view_sessions) - sessions, 0)
         start = min(anchor, first)
         index = total_return[start:]
-        valid = (index > 0).all(axis=1)
+        valid = _valid_sessions(index)
         returns, ends = log_returns(index, valid)
         residuals = _residuals(returns, fitted.leg_fits)
         anchor_cumulative_residual_returns = np.array(fitted.anchor_cumulative_residual_returns)
