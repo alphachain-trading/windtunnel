@@ -29,6 +29,13 @@ def test_other():
     assert True
 """
 WIDE_MESSAGE = "m" * 300
+TEST_WIDE = f"""\
+from calc import add
+
+
+def test_wide():
+    assert add(2, 3) == 5, {WIDE_MESSAGE!r}
+"""
 
 
 def git(repo: Path, *args: str) -> None:
@@ -39,8 +46,8 @@ def git(repo: Path, *args: str) -> None:
 @pytest.fixture(autouse=True)
 def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """The probes must not depend on the environment the suite runs in."""
-    # COLUMNS would mask a lost width pin; pytest 9.2 does not trim the short summary when CI
-    # or BUILD_NUMBER is non-empty, so on CI every probe line is whole whatever the width.
+    # COLUMNS would mask a lost width pin; pytest's running_on_ci() (CI or BUILD_NUMBER non-empty)
+    # disables trimming of the short summary, so on CI every probe line is whole whatever the width.
     for name in (
         "PYTHONPATH",
         "PYTHONDONTWRITEBYTECODE",
@@ -97,9 +104,7 @@ def test_a_failing_tests_first_error_is_listed_whole_whatever_the_callers_width_
 ) -> None:
     if callers_columns is not None:
         monkeypatch.setenv("COLUMNS", callers_columns)
-    (root / "test_wide.py").write_text(
-        f"from calc import add\n\n\ndef test_wide():\n    assert add(2, 3) == 5, {WIDE_MESSAGE!r}\n"
-    )
+    (root / "test_wide.py").write_text(TEST_WIDE)
     git(root, "add", "test_wide.py")
     assert probe(root, "a + b", "a - b", "test_wide.py") == 0
     out = capsys.readouterr().out.splitlines()
