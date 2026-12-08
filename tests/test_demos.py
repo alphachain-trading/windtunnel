@@ -145,8 +145,9 @@ def _prepare_factor_pair_snapshot(
     )
 
 
-# The second leg has no bars in this range, so the refits whose hedge window holds fewer
-# than `hedge.min_observations` valid sessions are invalid (D20 on #220).
+# The second leg (MA for the factor pair) has no bars in this range, so the refits whose
+# hedge window holds fewer than `hedge.min_observations` valid sessions are invalid (D20 on
+# #220; the same gap for the residual pair's explained demo, #273).
 _PAIR_GAP: Final = (date(2019, 3, 1), date(2019, 4, 15))
 
 
@@ -205,16 +206,13 @@ def _prepare_explained_factor_pair_snapshot(
     refits become invalid. Each ticker also has the dividend and the split of
     `tests/yfinance_responses.py`.
 
-    As for `_prepare_ou_pair_snapshot`, the notebook's request is stated here; it is that of
-    `demos/residual_pairs_trading_report.py`, the notebook's run being the report demo's."""
+    The request is that of `demos/residual_pairs_trading_report.py`, the notebook's run being
+    the report demo's. The notebook's own request is top-level code and cannot be loaded
+    without running it, so nothing here checks that it equals this one; a drift would make
+    the notebook not find this snapshot. The
+    roles are passed explicitly, since the request's instruments are sorted (#276)."""
+    request = _load(REPO_ROOT / "demos" / "residual_pairs_trading_report.py").snapshot_request()
     first, second, market, sector = (Instrument(i) for i in ("V", "MA", "SPY", "XLF"))
-    request = SnapshotRequest(
-        instruments=(first, second, market, sector),
-        period_start=Session(date(2014, 10, 1)),
-        period_end=Session(date(2025, 12, 31)),
-        exchange="XNYS",
-        source_parameters=YfinanceParameters(),
-    )
     return _build_from_responses(
         request,
         data_root,
