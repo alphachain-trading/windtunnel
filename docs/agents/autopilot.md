@@ -2,7 +2,10 @@
 
 One small, well-defined issue from triage to an open PR, without the owner in between.
 The owner starts the run, reads the report and merges. Design and decisions:
-[drydock#29](https://github.com/alphachain-trading/drydock/issues/29).
+[drydock#29](https://github.com/alphachain-trading/drydock/issues/29). This doc changes
+only when a run shows a defect on `main`, a wrong result, or a stop or owner
+intervention caused by a gap in its rules
+([#269](https://github.com/alphachain-trading/windtunnel/issues/269)).
 
 Borrowed patterns. From Ralph (Geoffrey Huntley; Matt Pocock's version): one issue per
 run, a human-in-the-loop run before unattended ones, a recommended next step. From
@@ -58,7 +61,8 @@ writes `none` with the reason.
 - `supervised`: stop on any escalation trigger and on a surviving mutation probe that
   is not shown to be equivalent (checklist C.3); ask one question as in Questions to
   the owner; continue after the answer.
-- `autonomous`: the controller decides escalation-trigger cases itself and reports them.
+- `autonomous`: the controller decides these cases itself (ledger `Decision:`) and
+  reports them.
 - **Hard stops in both modes** (a revert of the merge does not undo them, or existing
   rules require the owner's approval): ADR or glossary text; regenerating a golden
   reference; changing a stored format (schema version, pins); merge, push to `main`,
@@ -205,7 +209,7 @@ sequenceDiagram
 Critical and Important findings enter the loop. Minor ones go along with the fix
 request: the author fixes them where cheap; the rest go to the ledger and into the
 report.
-If a review has only Minor findings, there is no round: the author fixes the cheap ones without a re-review; the rest go to the ledger and into the report.
+If a review has only Minor findings, there is no round: they go to the ledger and into the report.
 A round is one fix by the author (planner or implementer, resumed with the
 findings verbatim) and one scoped re-review by a fresh reviewer: each finding ADDRESSED
 or NOT ADDRESSED, new breakage in the fix diff only. At most three rounds per loop (steps 4, 7 and 9 each); then in
