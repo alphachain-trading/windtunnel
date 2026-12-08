@@ -30,6 +30,8 @@ from numpy.typing import NDArray
 
 from windtunnel.components.strategy.exits import TimeStop, exit_specs
 from windtunnel.components.strategy.pair_signal import (
+    FIT,
+    FIT_SCHEMA,
     SIGNAL,
     SIGNAL_SCHEMA,
     HedgeParams,
@@ -37,6 +39,7 @@ from windtunnel.components.strategy.pair_signal import (
     PairSignal,
     ZScoreParams,
     fit_levels,
+    fit_record,
     hedge_param,
     pair_param,
     threshold_params,
@@ -60,15 +63,9 @@ from windtunnel.strategy_interface import (
 )
 
 _KEYS: Final = frozenset({"pair", "hedge", "z_score", "entry_z", "exit_z", "exits"})
-_FIT: Final = "fit"
 _LEVELS: Final = "levels"
 _TRACE_KINDS: Final[Mapping[str, TraceSchema]] = {
-    _FIT: {
-        "valid": TraceFieldType.BOOL,
-        "hedge_ratio": TraceFieldType.FLOAT,
-        "mean": TraceFieldType.FLOAT,
-        "standard_deviation": TraceFieldType.FLOAT,
-    },
+    FIT: FIT_SCHEMA,
     _LEVELS: {"instrument": TraceFieldType.STR, "level": TraceFieldType.FLOAT},
     SIGNAL: SIGNAL_SCHEMA,
 }
@@ -218,15 +215,7 @@ class PairsTrading:
         the `fit` record of the call."""
         logs, valid = _log_index(ctx.data_view, self._pair, self._lookback)
         level_fit = fit_levels(logs, valid, self._min_observations)
-        ctx.trace_sink.record(
-            _FIT,
-            {
-                "valid": level_fit is not None,
-                "hedge_ratio": None if level_fit is None else level_fit.hedge_ratio,
-                "mean": None if level_fit is None else level_fit.mean,
-                "standard_deviation": None if level_fit is None else level_fit.standard_deviation,
-            },
-        )
+        ctx.trace_sink.record(FIT, fit_record(level_fit))
         self._signal.refit(None if level_fit is None else _FittedState(ctx.session, level_fit))
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
