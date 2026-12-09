@@ -38,8 +38,9 @@ An entry of `REPORT_DEMOS` also names the demo's trace selection (D24 on #220). 
 with one, each selected kind is written on the first run and reused, equal, on the second,
 as its run log states; the demo plots at least one figure; and the run shows what the
 explained demo's cells need: an `open`, a signal blocked by the cooldown, an invalid fit,
-a `z_score_exit` and a `time_stop`, and a level that differs from the log close after a
-dividend.
+a `z_score_exit` and a `time_stop`, and a level that equals the log close before the first
+dividend and differs from it after. An entry may also name the demo whose run it explains,
+and its run then has that demo's run config ID (D4 on #236).
 """
 
 from __future__ import annotations
@@ -78,7 +79,7 @@ from tests.synthetic_factor_pair import synthetic_factor_pair_bars
 from windtunnel.importers import build_yfinance_snapshot
 from windtunnel.kernel import Instrument, Session
 from windtunnel.persistence import read_run_result, read_trace, trace_kind_dir
-from windtunnel.run import resolve_data_root
+from windtunnel.run import resolve_data_root, run_config_id
 from windtunnel.snapshot import SnapshotRequest, YfinanceParameters, read_snapshot
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -106,29 +107,48 @@ def _prepare_yfinance_snapshot(
     )
 
 
-def _prepare_factor_pair_snapshot(
-    demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
-) -> pa.Table:
-    """Fill the demo's download cache from fixture responses with the closes of
-    `synthetic_factor_pair_bars`, so each ticker has its own return path and the factor
-    model's fit is valid (D4 on #198). The request's instruments are, in order, the two
-    legs, the market and the sector."""
-    request = _load(demo).snapshot_request()
-    first, second, market, sector = request.instruments
+def _factor_pair_responder(
+    first: Instrument,
+    second: Instrument,
+    market: Instrument,
+    sector: Instrument,
+    gap: tuple[date, date] | None,
+) -> Callable[[str, list[date]], pd.DataFrame]:
+    """The fixture responses with the closes of `synthetic_factor_pair_bars` for the given
+    roles, so each ticker has its own return path and the factor model's fit is valid (D4 on
+    #198). With `gap`, the second leg has no bars in that range of dates."""
 
     def respond(ticker: str, dates: list[date]) -> pd.DataFrame:
         bars = synthetic_factor_pair_bars(
             tuple(Session(d) for d in dates), first, second, market, sector, seed=0
         )
-        closes = [bar.close for bar in bars if bar.instrument == ticker]
-        return yr.response_from_closes(np.array(closes, dtype=np.float64), dates)
+        closes = np.array([bar.close for bar in bars if bar.instrument == ticker], dtype=np.float64)
+        if ticker != second or gap is None:
+            return yr.response_from_closes(closes, dates)
+        kept = [i for i, d in enumerate(dates) if not gap[0] <= d <= gap[1]]
+        return yr.response_from_closes(closes[kept], [dates[i] for i in kept])
 
-    return _build_from_responses(request, data_root, monkeypatch, respond)
+    return respond
 
 
-# The second leg has no bars in this range, so the refits whose hedge window holds fewer
-# than `hedge.min_observations` valid sessions are invalid (D20 on #220).
-_OU_PAIR_GAP: Final = (date(2019, 3, 1), date(2019, 4, 15))
+def _prepare_factor_pair_snapshot(
+    demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> pa.Table:
+    """Fill the demo's download cache from the responses of `_factor_pair_responder`, without
+    a gap."""
+    request = _load(demo).snapshot_request()
+    # The roles are the request's instruments in order, which `SnapshotRequest` sorts (#276);
+    # kept as they were so this fixture does not change.
+    first, second, market, sector = request.instruments
+    return _build_from_responses(
+        request, data_root, monkeypatch, _factor_pair_responder(first, second, market, sector, None)
+    )
+
+
+# The second leg (MA for the factor pair) has no bars in this range, so the refits whose
+# hedge window holds fewer than `hedge.min_observations` valid sessions are invalid (D20 on
+# #220; the same gap for the residual pair's explained demo, #273).
+_PAIR_GAP: Final = (date(2019, 3, 1), date(2019, 4, 15))
 
 
 def _ou_pair_closes(count: int) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
@@ -152,7 +172,7 @@ def _prepare_ou_pair_snapshot(
     _demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> pa.Table:
     """Fill the download cache of `demos/pairs_trading_explained.py` from fixture responses
-    with the closes of `_ou_pair_closes`, the second leg without bars in `_OU_PAIR_GAP`.
+    with the closes of `_ou_pair_closes`, the second leg without bars in `_PAIR_GAP`.
     Each leg also has the dividend and the split of `tests/yfinance_responses.py` (D20 on
     #220).
 
@@ -172,10 +192,33 @@ def _prepare_ou_pair_snapshot(
         first_closes, second_closes = _ou_pair_closes(len(dates))
         if ticker == first:
             return yr.response_from_closes(first_closes, dates)
-        kept = [i for i, d in enumerate(dates) if not _OU_PAIR_GAP[0] <= d <= _OU_PAIR_GAP[1]]
+        kept = [i for i, d in enumerate(dates) if not _PAIR_GAP[0] <= d <= _PAIR_GAP[1]]
         return yr.response_from_closes(second_closes[kept], [dates[i] for i in kept])
 
     return _build_from_responses(request, data_root, monkeypatch, respond)
+
+
+def _prepare_explained_factor_pair_snapshot(
+    _demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> pa.Table:
+    """Fill the download cache of `demos/residual_pairs_trading_explained.py` from the
+    responses of `_factor_pair_responder`, the second leg without bars in `_PAIR_GAP` so that
+    refits become invalid. Each ticker also has the dividend and the split of
+    `tests/yfinance_responses.py`.
+
+    The request is that of `demos/residual_pairs_trading_report.py`, the notebook's run being
+    the report demo's. The notebook's own request is top-level code and is not compared with
+    this one here; a drift makes the notebook build another snapshot, which the instruments
+    check of the test catches. The roles are passed explicitly, since the request's
+    instruments are sorted (#276)."""
+    request = _load(REPO_ROOT / "demos" / "residual_pairs_trading_report.py").snapshot_request()
+    first, second, market, sector = (Instrument(i) for i in ("V", "MA", "SPY", "XLF"))
+    return _build_from_responses(
+        request,
+        data_root,
+        monkeypatch,
+        _factor_pair_responder(first, second, market, sector, _PAIR_GAP),
+    )
 
 
 def _build_from_responses(
@@ -220,6 +263,10 @@ class ReportDemo:
 
     prepare: Callable[[Path, Path, pytest.MonkeyPatch], pa.Table]
     trace: frozenset[str]
+    # The field of the `levels` records that holds the log total-return index.
+    level_field: str = "level"
+    # The demo whose run config this demo's run has (D4 on #236): the same run config ID.
+    same_run_as: str | None = None
 
 
 # The demos with their own in-process test below.
@@ -228,6 +275,12 @@ REPORT_DEMOS: dict[str, ReportDemo] = {
         _prepare_ou_pair_snapshot, frozenset({"fit", "levels", "signal"})
     ),
     "pairs_trading_report": ReportDemo(_prepare_yfinance_snapshot, frozenset()),
+    "residual_pairs_trading_explained": ReportDemo(
+        _prepare_explained_factor_pair_snapshot,
+        frozenset({"factor_fit", "fit", "levels", "signal"}),
+        level_field="log_total_return_index",
+        same_run_as="residual_pairs_trading_report",
+    ),
     "residual_pairs_trading_report": ReportDemo(_prepare_factor_pair_snapshot, frozenset()),
 }
 
@@ -333,12 +386,12 @@ def _assert_trace_logged(data_root: Path, run_dir: Path, kinds: frozenset[str], 
 
 
 def _assert_the_trace_shows_the_cells(
-    snapshot_store: Path, snapshot_id: str, run_dir: Path
+    snapshot_store: Path, snapshot_id: str, run_dir: Path, level_field: str
 ) -> None:
     """What the explained demo's cells need (D24 on #220): an `open`, a signal blocked by
     the cooldown, an invalid fit, the exit reasons `z_score_exit` and `time_stop`, and per
-    leg a level that differs from the log close after a dividend, which the total-return
-    index credits."""
+    leg a level that equals the log close before the first dividend and differs from it after,
+    which the total-return index credits."""
     strategy_id = _strategy_id(run_dir)
     signal = read_trace(run_dir, strategy_id, "signal").rows
     assert [r for r in signal if r["action"] == "open"]
@@ -355,13 +408,28 @@ def _assert_the_trace_shows_the_cells(
         ]
         assert ex_sessions, leg
         after = [
-            (r["level"], closes[(leg, r["session"])])
+            (r[level_field], closes[(leg, r["session"])])
             for r in levels
             if r["instrument"] == leg
-            and r["level"] is not None
+            and r[level_field] is not None
             and r["session"] >= min(ex_sessions)
         ]
-        # A dividend of the fixture moves the log index by ~1e-3; float rounding by ~1e-15.
+        before = [
+            (r[level_field], closes[(leg, r["session"])])
+            for r in levels
+            if r["instrument"] == leg
+            and r[level_field] is not None
+            and r["session"] < min(ex_sessions)
+        ]
+        assert before, leg
+        # Before the first dividend the log total-return index is the log close, up to float
+        # rounding (~1e-15; the tolerance leaves room for another order of operations). Any
+        # other field, e.g. a cumulative residual return, is far from it.
+        assert all(
+            isinstance(level, float) and math.isclose(level, math.log(close), abs_tol=1e-9)
+            for level, close in before
+        ), leg
+        # A dividend of the fixture moves the log index by more than 1e-4; float rounding by ~1e-15.
         assert [
             1
             for level, close in after
@@ -416,4 +484,9 @@ def test_a_report_demo_writes_its_report(
     # The report is built from trades, not from a run that stayed flat.
     assert read_run_result(run_dir).tables.fills
     if spec.trace:
-        _assert_the_trace_shows_the_cells(snapshot_store, snapshot_id, run_dir)
+        _assert_the_trace_shows_the_cells(snapshot_store, snapshot_id, run_dir, spec.level_field)
+    if spec.same_run_as is not None:
+        reference = _load(REPO_ROOT / "demos" / f"{spec.same_run_as}.py")
+        assert read_run_result(run_dir).run_config_id == run_config_id(
+            reference.run_config(snapshot_id)
+        )
