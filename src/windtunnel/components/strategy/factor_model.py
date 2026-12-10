@@ -4,10 +4,10 @@ path. It stays the strategy's own building block until a second strategy needs i
 #19); for the demos the fit is public from `windtunnel.components` until #279 (#280).
 
 Pure functions on arrays: the log returns of the total-return index between consecutive
-valid sessions, one weighted least-squares regression per instrument with decay weights, and
-the residual returns for given constants and loadings. Window, anchor, level fit and signal
-belong to the strategy (D4 on #195). The parameter group `factor_model` is parsed here
-(module `param_groups`; #213).
+valid sessions, one weighted least-squares regression per instrument with decay weights and
+its diagnostics, and the residual returns for given constants and loadings. Window, anchor,
+level fit and signal belong to the strategy (D4 on #195). The parameter group `factor_model`
+is parsed here (module `param_groups`; #213).
 """
 
 from __future__ import annotations
@@ -103,7 +103,15 @@ def _factors(value: ParamValue, pair: tuple[str, str]) -> tuple[str, ...]:
 @dataclass(frozen=True, slots=True, eq=False)
 class FactorModelFit:
     """A valid fit of the factor model to the returns of k instruments on m factors over n
-    returns, oldest first (D3 on #278). The arrays are read-only copies."""
+    returns, oldest first, and its diagnostics, computed on access (D3, D4 on #278; the
+    precedent is `RegressionResults` of statsmodels). The arrays are read-only copies.
+
+    The weights are decay weights: they say how much a return counts, not how precise it is.
+    So they enter the diagnostics of the regression only by their ratios (Stata's `aweight`),
+    the standard errors are robust, and the four properties of the residual returns
+    (`residual_return_skewness` to `squared_residual_return_autocorrelation`) count every
+    return once (#280). The diagnostics need n > 1 + m and returns that are not constant.
+    """
 
     # The inputs of the fit: (n, k) and (n, m).
     returns: NDArray[np.float64]
@@ -115,6 +123,93 @@ class FactorModelFit:
     loadings: NDArray[np.float64]
     # (n, k).
     residual_returns: NDArray[np.float64]
+
+    @property
+    def effective_sample_size(self) -> float:
+        """n_eff = (Σw)² / Σw² (Kish 1965): the number of equally weighted returns whose
+        weighted mean has the same variance."""
+        total = float(self.weights.sum())
+        return total * total / float(self.weights @ self.weights)
+
+    @property
+    def r_squared(self) -> NDArray[np.float64]:
+        """Per instrument (k,): the weighted R², 1 - Σwe² / Σw(r - r̄)², with the weighted
+        mean r̄."""
+        centred = self.returns - np.average(self.returns, axis=0, weights=self.weights)
+        unexplained = self.weights @ self.residual_returns**2
+        ratio: NDArray[np.float64] = unexplained / (self.weights @ centred**2)
+        return 1 - ratio
+
+    @property
+    def residual_standard_deviation(self) -> NDArray[np.float64]:
+        """Per instrument (k,): √(Σwe² / Σw · n / (n - 1 - m)), in the unit of the returns."""
+        mean_square = np.average(self.residual_returns**2, axis=0, weights=self.weights)
+        deviation: NDArray[np.float64] = np.sqrt(mean_square * self._degrees_of_freedom_factor)
+        return deviation
+
+    @property
+    def constant_standard_errors(self) -> NDArray[np.float64]:
+        """The HC1 standard errors of `constants` (k,)."""
+        return self._standard_errors()[:, 0]
+
+    @property
+    def loading_standard_errors(self) -> NDArray[np.float64]:
+        """The HC1 standard errors of `loadings` (k, m)."""
+        return self._standard_errors()[:, 1:]
+
+    @property
+    def residual_return_skewness(self) -> NDArray[np.float64]:
+        """Per instrument (k,): m₃ / m₂^1.5 of the residual returns, with the central
+        moments m_j = mean((e - ē)^j)."""
+        return self._standardized_moment(3)
+
+    @property
+    def residual_return_excess_kurtosis(self) -> NDArray[np.float64]:
+        """Per instrument (k,): m₄ / m₂² - 3 of the residual returns, 0 for a normal
+        distribution."""
+        return self._standardized_moment(4) - 3
+
+    @property
+    def residual_return_autocorrelation(self) -> NDArray[np.float64]:
+        """Per instrument (k,): the lag-1 sample autocorrelation of the residual returns."""
+        return _lag_1_autocorrelation(self.residual_returns)
+
+    @property
+    def squared_residual_return_autocorrelation(self) -> NDArray[np.float64]:
+        """Per instrument (k,): the lag-1 sample autocorrelation of the squared residual
+        returns (McLeod and Li 1983); positive if volatility clusters."""
+        return _lag_1_autocorrelation(self.residual_returns**2)
+
+    @property
+    def _degrees_of_freedom_factor(self) -> float:
+        n, m = self.factor_returns.shape
+        factor: float = n / (n - 1 - m)
+        return factor
+
+    def _standard_errors(self) -> NDArray[np.float64]:
+        """Per instrument (row) the HC1 standard errors (MacKinnon and White 1985) of the
+        constant and the loadings. With X = [1, factor returns], the covariance matrix is
+        n / (n - 1 - m) · (X'WX)⁻¹ X'W diag(e²) WX (X'WX)⁻¹."""
+        root = np.sqrt(self.weights)[:, None]
+        # (X'WX)⁻¹ X'W^½, one row per coefficient.
+        inverse = np.linalg.pinv(_design(self.factor_returns) * root)
+        variances = inverse**2 @ (self.residual_returns * root) ** 2
+        errors: NDArray[np.float64] = np.sqrt(variances * self._degrees_of_freedom_factor)
+        return errors.T
+
+    def _standardized_moment(self, order: int) -> NDArray[np.float64]:
+        centred = self.residual_returns - self.residual_returns.mean(axis=0)
+        variance = (centred**2).mean(axis=0)
+        moment: NDArray[np.float64] = (centred**order).mean(axis=0) / variance ** (order / 2)
+        return moment
+
+
+def _lag_1_autocorrelation(values: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Per column Σ(x_t - x̄)(x_{t-1} - x̄) / Σ(x_t - x̄)², with one mean and the full sum of
+    squares (Box and Jenkins)."""
+    centred = values - values.mean(axis=0)
+    ratio: NDArray[np.float64] = (centred[1:] * centred[:-1]).sum(axis=0) / (centred**2).sum(axis=0)
+    return ratio
 
 
 def _design(factor_returns: NDArray[np.float64]) -> NDArray[np.float64]:

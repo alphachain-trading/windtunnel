@@ -1,0 +1,141 @@
+"""The public fit of the factor model and its diagnostics (#280), called from where demos
+call it. That an invalid fit gives None, and the fit's use by a strategy, are in
+`test_residual_pairs_trading`.
+
+Two instruments against two factors over five returns with ages 10, 8, 4, 2, 0 and
+half-life 2, so weights 1/32, 1/16, 1/4, 1/2, 1 (case b of `test_residual_pairs_trading`
+with ages and half-life doubled, so that they are not interchangeable). Each instrument's
+returns are its constant plus its loadings times the factor returns plus designed residual
+returns e with Σwe = 0 and Σwfe = 0 for both factors f (exact in fractions), so these are
+the result of the fit. The diagnostics come from an independent script in exact fractions
+(in the PR of #280), which shows that each variant named at a test changes its values.
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+import numpy as np
+import pytest
+from numpy.typing import NDArray
+
+from windtunnel.components import FactorModelFit, fit_factor_model, residual_returns
+
+pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
+
+REL: Final = 1e-9
+
+AGES: Final = np.array([10, 8, 4, 2, 0])
+WEIGHTS: Final = [1 / 32, 1 / 16, 1 / 4, 1 / 2, 1.0]
+FACTOR_RETURNS: Final = np.array(
+    [[0.02, -0.01], [-0.01, -0.01], [0.03, 0.03], [-0.02, -0.01], [0.0, 0.01]]
+)
+CONSTANTS: Final = np.array([0.001, -0.002])
+LOADINGS: Final = np.array([[1.2, 0.5], [0.8, -0.3]])
+RESIDUAL_RETURNS: Final = np.array(
+    [
+        [0.004, -0.002],
+        [-0.003, 0.005],
+        [-0.00125, -0.00025],
+        [-0.0005, -0.000625],
+        [0.000625, 0.000125],
+    ]
+)
+RETURNS: Final = CONSTANTS + FACTOR_RETURNS @ LOADINGS.T + RESIDUAL_RETURNS
+
+
+def fitted(returns: NDArray[np.float64] = RETURNS) -> FactorModelFit:
+    fit = fit_factor_model(returns, FACTOR_RETURNS, AGES, half_life=2, min_observations=5)
+    assert fit is not None
+    return fit
+
+
+def test_the_fit_holds_the_designed_model_per_instrument() -> None:
+    fit = fitted()
+    assert fit.weights.tolist() == WEIGHTS
+    assert fit.constants == pytest.approx(CONSTANTS, rel=REL)
+    assert fit.loadings == pytest.approx(LOADINGS, rel=REL)
+    assert fit.residual_returns == pytest.approx(RESIDUAL_RETURNS, rel=REL)
+
+
+def test_residual_returns_apply_the_model_to_other_returns() -> None:
+    # Out of sample: 0.03 - 0.001 - 1.2·0.01 - 0.5·0.02 = 0.007 and
+    # -0.01 + 0.002 - 0.8·0.01 + 0.3·0.02 = -0.01.
+    fit = fitted()
+    later = residual_returns(
+        np.array([[0.03, -0.01]]), np.array([[0.01, 0.02]]), fit.constants, fit.loadings
+    )
+    assert later == pytest.approx(np.array([[0.007, -0.01]]), rel=REL)
+
+
+def test_residual_returns_refuse_a_model_of_another_number_of_instruments() -> None:
+    # Not the first instrument's model applied to the second one's returns.
+    fit = fitted()
+    with pytest.raises(ValueError, match="zip"):
+        residual_returns(RETURNS[:, [1]], FACTOR_RETURNS, fit.constants, fit.loadings)
+
+
+def test_residual_returns_are_bit_identical_per_instrument() -> None:
+    # One matrix product for all instruments rounds differently, which would change the
+    # fingerprints of stored runs (#280).
+    rng = np.random.default_rng(0)
+    factor_returns, returns = rng.normal(0, 0.01, (252, 2)), rng.normal(0, 0.01, (252, 2))
+    both = residual_returns(returns, factor_returns, CONSTANTS, LOADINGS)
+    for k in range(2):
+        alone = residual_returns(returns[:, [k]], factor_returns, CONSTANTS[[k]], LOADINGS[[k]])
+        assert np.array_equal(both[:, [k]], alone)
+
+
+def test_the_effective_sample_size_is_kishs() -> None:
+    # Σw = 59/32 and Σw² = 1349/1024, so n_eff = 59² / 1349. Not n = 5 or Σw = 1.84.
+    assert fitted().effective_sample_size == pytest.approx(3481 / 1349, rel=REL)
+
+
+# Per diagnostic the values of the two instruments.
+DIAGNOSTICS: Final = {
+    # Not unweighted (0.993), about the unweighted mean (0.99830), uncentred (0.99826) or
+    # adjusted (0.996).
+    "r_squared": [0.998246675783135, 0.9870921710959287],
+    # Not unweighted (0.0037), without the factor n/(n - 3) (0.0010), or Σwe²/(n - 3), which
+    # changes with the scale of the weights (0.0010).
+    "residual_standard_deviation": [0.0016338578657348775, 0.001611005581322066],
+    # Not classical (0.00128, 0.120, 0.143), HC0 (0.00085, 0.084, 0.099), unweighted (0.0015,
+    # 0.161, 0.184) or with the weights once instead of squared (0.0067, 0.667, 0.797).
+    "constant_standard_errors": [0.0013388978318132647, 0.0011824445521343152],
+    "loading_standard_errors": [
+        [0.13250456371539157, 0.15724714216758126],
+        [0.08805028750274134, 0.12078897160481428],
+    ],
+    # Not weighted (0.003) or bias-corrected (0.874).
+    "residual_return_skewness": [0.5864698930886527, 1.1470759151845915],
+    # Not weighted (3.59), bias-corrected (1.28) or without the -3 (2.32).
+    "residual_return_excess_kurtosis": [-0.6800720320440901, -0.12129954984148661],
+    # Not weighted (0.095), at lag 2 (-0.159) or without the mean (-0.292).
+    "residual_return_autocorrelation": [-0.29620863970588235, -0.4649461893257193],
+    # Not weighted (0.743), at lag 2 (-0.208), without the mean (0.467), of the absolute
+    # values (0.443) or of the squared deviations from the mean (0.358).
+    "squared_residual_return_autocorrelation": [0.3658856218108963, -0.177886678085218],
+}
+
+
+@pytest.mark.parametrize("name", list(DIAGNOSTICS))
+def test_a_diagnostic_has_its_hand_derived_value_per_instrument(name: str) -> None:
+    assert getattr(fitted(), name) == pytest.approx(np.array(DIAGNOSTICS[name]), rel=REL)
+
+
+def test_the_result_is_a_read_only_copy() -> None:
+    returns = RETURNS.copy()
+    fit = fitted(returns)
+    before = fit.r_squared
+    returns[0] = 0.0
+    assert fit.r_squared.tolist() == before.tolist()
+    for name in (
+        "returns",
+        "factor_returns",
+        "weights",
+        "constants",
+        "loadings",
+        "residual_returns",
+    ):
+        with pytest.raises(ValueError, match="read-only"):
+            getattr(fit, name)[0] = 0.0
