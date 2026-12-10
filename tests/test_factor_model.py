@@ -87,6 +87,12 @@ def test_the_fit_holds_the_designed_model_per_instrument() -> None:
     assert fit.residual_returns == pytest.approx(RESIDUAL_RETURNS, rel=REL)
 
 
+def test_the_fit_refuses_a_single_age_for_all_returns() -> None:
+    # Not the one weight broadcast to every return, which would fit without weights.
+    with pytest.raises(ValueError, match="dimension"):
+        fit_factor_model(RETURNS, FACTOR_RETURNS, AGES[:1], half_life=2, min_observations=5)
+
+
 def test_residual_returns_apply_the_model_to_other_returns() -> None:
     # Out of sample: 0.03 - 0.001 - 1.2·0.01 - 0.5·0.02 = 0.007 and
     # -0.01 + 0.002 - 0.8·0.01 + 0.3·0.02 = -0.01.

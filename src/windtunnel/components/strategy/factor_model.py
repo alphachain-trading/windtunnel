@@ -192,7 +192,7 @@ class FactorModelFit:
         n / (n - 1 - m) · (X'WX)⁻¹ X'W diag(e²) WX (X'WX)⁻¹."""
         root = np.sqrt(self.weights)[:, None]
         # (X'WX)⁻¹ X'W^½, one row per coefficient.
-        inverse = np.linalg.pinv(_design(self.factor_returns) * root)
+        inverse = np.linalg.pinv(_weighted_design(self.factor_returns, self.weights))
         variances = inverse**2 @ (self.residual_returns * root) ** 2
         errors: NDArray[np.float64] = np.sqrt(variances * self._degrees_of_freedom_factor)
         return errors.T
@@ -212,9 +212,14 @@ def _lag_1_autocorrelation(values: NDArray[np.float64]) -> NDArray[np.float64]:
     return ratio
 
 
-def _design(factor_returns: NDArray[np.float64]) -> NDArray[np.float64]:
-    """The design matrix [1, factor returns]."""
-    return np.column_stack([np.ones(len(factor_returns)), factor_returns])
+def _weighted_design(
+    factor_returns: NDArray[np.float64], weights: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """The design matrix [1, factor returns], each row times the root of its weight. The ones
+    have the length of the weights, so a single weight is refused instead of broadcast."""
+    design = np.column_stack([np.ones(len(weights)), factor_returns])
+    weighted: NDArray[np.float64] = design * np.sqrt(weights)[:, None]
+    return weighted
 
 
 def log_returns(
@@ -253,9 +258,9 @@ def fit_factor_model(
     if len(returns) < min_observations:
         return None
     weights = 0.5 ** (ages / half_life)
-    root = np.sqrt(weights)[:, None]
-    design = _design(factor_returns)
-    coefficients, _, rank, _ = np.linalg.lstsq(design * root, returns * root, rcond=None)
+    design = _weighted_design(factor_returns, weights)
+    weighted_returns = returns * np.sqrt(weights)[:, None]
+    coefficients, _, rank, _ = np.linalg.lstsq(design, weighted_returns, rcond=None)
     if rank < design.shape[1]:
         return None
     constants, loadings = coefficients[0], coefficients[1:].T.copy()
