@@ -1,7 +1,7 @@
 """The factor model of the StatArb pair strategy (glossary: Factor, Residual return; D4,
 D11, D14 on #19; #195), plain library code a strategy calls (ADR 0005); not a component
 path. It stays the strategy's own building block until a second strategy needs it (D12 on
-#19).
+#19); for the demos the fit is public from `windtunnel.components` until #279 (#280).
 
 Pure functions on arrays: the log returns of the total-return index between consecutive
 valid sessions, one weighted least-squares regression per instrument with decay weights, and
