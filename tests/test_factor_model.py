@@ -8,7 +8,7 @@ with ages and half-life doubled, so that they are not interchangeable). Each ins
 returns are its constant plus its loadings times the factor returns plus designed residual
 returns e with Σwe = 0 and Σwfe = 0 for both factors f (exact in fractions), so these are
 the result of the fit. The diagnostics come from an independent script in exact fractions
-(in the PR of #280), which shows that each variant named at a test changes its values.
+(in PR #282), which shows that each variant named at a test changes its values.
 """
 
 from __future__ import annotations
