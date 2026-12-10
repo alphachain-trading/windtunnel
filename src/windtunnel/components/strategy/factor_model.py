@@ -13,7 +13,7 @@ is parsed here (module `param_groups`; #213).
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Final
 
 import numpy as np
@@ -123,6 +123,12 @@ class FactorModelFit:
     loadings: NDArray[np.float64]
     # (n, k).
     residual_returns: NDArray[np.float64]
+
+    def __post_init__(self) -> None:
+        for field in fields(self):
+            copy = getattr(self, field.name).copy()
+            copy.setflags(write=False)
+            object.__setattr__(self, field.name, copy)
 
     @property
     def effective_sample_size(self) -> float:
@@ -263,17 +269,15 @@ def fit_factor_model(
     coefficients, _, rank, _ = np.linalg.lstsq(design, weighted_returns, rcond=None)
     if rank < design.shape[1]:
         return None
-    constants, loadings = coefficients[0], coefficients[1:].T.copy()
-    residuals = residual_returns(returns, factor_returns, constants, loadings)
+    constants, loadings = coefficients[0], coefficients[1:].T
     return FactorModelFit(
-        *map(_read_only_copy, (returns, factor_returns, weights, constants, loadings, residuals))
+        returns=returns,
+        factor_returns=factor_returns,
+        weights=weights,
+        constants=constants,
+        loadings=loadings,
+        residual_returns=residual_returns(returns, factor_returns, constants, loadings),
     )
-
-
-def _read_only_copy(values: NDArray[np.float64]) -> NDArray[np.float64]:
-    copy = values.copy()
-    copy.setflags(write=False)
-    return copy
 
 
 def residual_returns(
