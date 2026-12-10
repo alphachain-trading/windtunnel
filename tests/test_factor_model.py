@@ -13,13 +13,25 @@ the result of the fit. The diagnostics come from an independent script in exact 
 
 from __future__ import annotations
 
+from datetime import date
+from pathlib import Path
 from typing import Final
 
 import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from windtunnel.components import FactorModelFit, fit_factor_model, residual_returns
+from tests.synthetic_snapshots import build_snapshot
+from windtunnel.components import (
+    FactorModelFit,
+    fit_factor_model,
+    log_returns,
+    residual_returns,
+    total_return_index,
+)
+from windtunnel.engine import data_view, load_market_data
+from windtunnel.kernel import Instrument, Session
+from windtunnel.snapshot import Bar, Dividend, read_snapshot
 
 pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
 
@@ -48,6 +60,23 @@ def fitted(returns: NDArray[np.float64] = RETURNS) -> FactorModelFit:
     fit = fit_factor_model(returns, FACTOR_RETURNS, AGES, half_life=2, min_observations=5)
     assert fit is not None
     return fit
+
+
+def test_the_returns_of_a_fit_come_from_a_snapshot_through_public_functions(tmp_path: Path) -> None:
+    # The total-return index of AAA: 10, then 12 + 0.5 cash; of BBB: 20, then 10.
+    aaa, bbb = Instrument("AAA"), Instrument("BBB")
+    s1, s2 = Session(date(2026, 3, 2)), Session(date(2026, 3, 3))
+    closes = {(aaa, s1): 10.0, (aaa, s2): 12.0, (bbb, s1): 20.0, (bbb, s2): 10.0}
+    bars = [Bar(i, s, close, close, close, close, 100.0) for (i, s), close in closes.items()]
+    store = tmp_path / "snapshots"
+    snapshot = read_snapshot(
+        store, build_snapshot(store, (s1, s2), bars, dividends=[Dividend(aaa, s2, 0.5)])
+    )
+    market_data = load_market_data(snapshot, (aaa, bbb), history_start=s1, period_end=s2)
+    index = total_return_index(data_view(market_data, s2), (aaa, bbb))
+    returns, ends = log_returns(index, np.array([True, True]))
+    assert returns == pytest.approx(np.log([[1.25, 0.5]]), rel=REL)
+    assert ends.tolist() == [1]
 
 
 def test_the_fit_holds_the_designed_model_per_instrument() -> None:
