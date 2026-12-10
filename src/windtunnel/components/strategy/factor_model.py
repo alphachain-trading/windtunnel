@@ -4,8 +4,8 @@ path. It stays the strategy's own building block until a second strategy needs i
 #19).
 
 Pure functions on arrays: the log returns of the total-return index between consecutive
-valid sessions, one weighted least-squares regression per leg with decay weights, and the
-residual returns for a given constant and loadings. Window, anchor, level fit and signal
+valid sessions, one weighted least-squares regression per instrument with decay weights, and
+the residual returns for given constants and loadings. Window, anchor, level fit and signal
 belong to the strategy (D4 on #195). The parameter group `factor_model` is parsed here
 (module `param_groups`; #213).
 """
@@ -100,12 +100,26 @@ def _factors(value: ParamValue, pair: tuple[str, str]) -> tuple[str, ...]:
     return factors
 
 
-@dataclass(frozen=True, slots=True)
-class FactorFit:
-    """One leg's regression: the constant and the loadings, in the order of the factors."""
+@dataclass(frozen=True, slots=True, eq=False)
+class FactorModelFit:
+    """A valid fit of the factor model to the returns of k instruments on m factors over n
+    returns, oldest first (D3 on #278). The arrays are read-only copies."""
 
-    constant: float
-    loadings: tuple[float, ...]
+    # The inputs of the fit: (n, k) and (n, m).
+    returns: NDArray[np.float64]
+    factor_returns: NDArray[np.float64]
+    # (n,), 0.5^(age / half-life).
+    weights: NDArray[np.float64]
+    # (k,) and (k, m), the loadings in the order of the factors.
+    constants: NDArray[np.float64]
+    loadings: NDArray[np.float64]
+    # (n, k).
+    residual_returns: NDArray[np.float64]
+
+
+def _design(factor_returns: NDArray[np.float64]) -> NDArray[np.float64]:
+    """The design matrix [1, factor returns]."""
+    return np.column_stack([np.ones(len(factor_returns)), factor_returns])
 
 
 def log_returns(
@@ -124,38 +138,59 @@ def log_returns(
 
 
 def fit_factor_model(
-    leg_returns: NDArray[np.float64],
+    returns: NDArray[np.float64],
     factor_returns: NDArray[np.float64],
     ages: NDArray[np.intp],
     half_life: int,
-) -> tuple[FactorFit, ...] | None:
-    """Per leg (column of `leg_returns`) the weighted least-squares regression of its
+    min_observations: int,
+) -> FactorModelFit | None:
+    """Per instrument (column of `returns`) the weighted least-squares regression of its
     return on a constant and the factor returns, or None if the fit is invalid.
 
-    The weight of a return is 0.5^(age / `half_life`), its age in calendar sessions from
-    its end session to the refit session (D4, D11 on #19). Invalid if the rank of the
-    weighted design matrix [1, factor returns] is below 1 + the number of factors (D2 on
-    #195): a factor with constant returns, exactly collinear factors, or too few returns.
-    Then the split between constant and loadings is not unique, and the frozen split
+    The rows are returns, oldest first. The weight of a return is 0.5^(age / `half_life`),
+    its age in calendar sessions from its end session to the refit session (D4, D11 on #19).
+    Invalid with fewer than `min_observations` returns (D1 on #214; D2 on #278), or if the
+    rank of the weighted design matrix [1, factor returns] is below 1 + the number of factors
+    (D2 on #195): a factor with constant returns, exactly collinear factors, or too few
+    returns. Then the split between constant and loadings is not unique, and the frozen split
     drives the residuals at later decisions.
     """
+    if len(returns) < min_observations:
+        return None
     weights = 0.5 ** (ages / half_life)
     root = np.sqrt(weights)[:, None]
-    design = np.column_stack([np.ones(len(ages)), factor_returns])
-    coefficients, _, rank, _ = np.linalg.lstsq(design * root, leg_returns * root, rcond=None)
+    design = _design(factor_returns)
+    coefficients, _, rank, _ = np.linalg.lstsq(design * root, returns * root, rcond=None)
     if rank < design.shape[1]:
         return None
-    return tuple(
-        FactorFit(float(column[0]), tuple(float(b) for b in column[1:]))
-        for column in coefficients.T
+    constants, loadings = coefficients[0], coefficients[1:].T.copy()
+    residuals = residual_returns(returns, factor_returns, constants, loadings)
+    return FactorModelFit(
+        *map(_read_only_copy, (returns, factor_returns, weights, constants, loadings, residuals))
     )
 
 
+def _read_only_copy(values: NDArray[np.float64]) -> NDArray[np.float64]:
+    copy = values.copy()
+    copy.setflags(write=False)
+    return copy
+
+
 def residual_returns(
-    leg_returns: NDArray[np.float64], factor_returns: NDArray[np.float64], fit: FactorFit
+    returns: NDArray[np.float64],
+    factor_returns: NDArray[np.float64],
+    constants: NDArray[np.float64],
+    loadings: NDArray[np.float64],
 ) -> NDArray[np.float64]:
-    """A leg's residual returns: its returns minus the constant and the loadings times the
-    factor returns (glossary: Residual return)."""
-    explained = factor_returns @ np.array(fit.loadings, dtype=np.float64)
-    residuals: NDArray[np.float64] = leg_returns - fit.constant - explained
-    return residuals
+    """The residual returns (glossary) of the instruments (columns of `returns`): their
+    returns minus the constants and the loadings times the factor returns. `constants` and
+    `loadings` are those of a `FactorModelFit`; the returns may be other ones than the fit's.
+    """
+    # One product per instrument: the matrix product of all of them at once can round the
+    # last bit differently, which would change the fingerprints of stored runs.
+    return np.column_stack(
+        [
+            column - constant - factor_returns @ loading
+            for column, constant, loading in zip(returns.T, constants, loadings, strict=True)
+        ]
+    )
