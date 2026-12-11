@@ -661,7 +661,7 @@ for ax, (title, table) in zip(fig_last.subplots(1, 2), yearly.items(), strict=Tr
     )
     ax.set(xlim=(min(this_year) - 0.1, max(this_year) + 0.1))
     ax.set(ylim=(min(next_year) - 0.1, max(next_year) + 0.1))
-    ax.legend(fontsize="small")
+ax.legend(loc="lower right", fontsize="small")  # the right one has room for it
 fig_last  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
