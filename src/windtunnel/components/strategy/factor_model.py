@@ -150,7 +150,8 @@ class FactorModelFit:
     once (#280). A return with weight 0 is excluded from every diagnostic, as if its row
     were dropped: it does not count for the degrees of freedom, and the neighbours of an
     excluded return become a lag-1 pair; `residual_returns` keeps its row. The diagnostics
-    need n > 1 + m positive weights and returns that are not constant.
+    need p > 1 + m, with p the number of returns with a positive weight, and returns that
+    are not constant.
     """
 
     # The inputs of the fit: (n, k) and (n, m).
@@ -188,7 +189,8 @@ class FactorModelFit:
 
     @property
     def residual_standard_deviation(self) -> NDArray[np.float64]:
-        """Per instrument (k,): √(Σwe² / Σw · n / (n - 1 - m)), in the unit of the returns."""
+        """Per instrument (k,): √(Σwe² / Σw · p / (p - 1 - m)), in the unit of the returns,
+        with p the number of returns with a positive weight."""
         mean_square = np.average(self.residual_returns**2, axis=0, weights=self.weights)
         deviation: NDArray[np.float64] = np.sqrt(mean_square * self._degrees_of_freedom_factor)
         return deviation
@@ -234,16 +236,17 @@ class FactorModelFit:
 
     @property
     def _degrees_of_freedom_factor(self) -> float:
-        # The returns with a positive weight; `int` keeps a division by zero at n = 1 + m an
-        # error, as with a row count.
-        n, m = int(np.count_nonzero(self.weights)), self.factor_returns.shape[1]
-        factor: float = n / (n - 1 - m)
+        # The returns with a positive weight; `int` keeps a division by zero at positive =
+        # 1 + m an error, as with a row count.
+        positive, m = int(np.count_nonzero(self.weights)), self.factor_returns.shape[1]
+        factor: float = positive / (positive - 1 - m)
         return factor
 
     def _standard_errors(self) -> NDArray[np.float64]:
         """Per instrument (row) the HC1 standard errors (MacKinnon and White 1985) of the
         constant and the loadings. With X = [1, factor returns], the covariance matrix is
-        n / (n - 1 - m) · (X'WX)⁻¹ X'W diag(e²) WX (X'WX)⁻¹."""
+        p / (p - 1 - m) · (X'WX)⁻¹ X'W diag(e²) WX (X'WX)⁻¹, with p the number of returns with a
+        positive weight."""
         root = np.sqrt(self.weights)[:, None]
         # (X'WX)⁻¹ X'W^½, one row per coefficient.
         inverse = np.linalg.pinv(_weighted_design(self.factor_returns, self.weights))
