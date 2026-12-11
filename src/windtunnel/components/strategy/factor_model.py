@@ -4,10 +4,10 @@ path. It stays the strategy's own building block until a second strategy needs i
 #19); for the demos the fit is public from `windtunnel.components` until #279 (#280).
 
 Pure functions on arrays: the log returns of the total-return index between consecutive
-valid sessions, one weighted least-squares regression per instrument with decay weights and
-its diagnostics, and the residual returns for given constants and loadings. Window, anchor,
-level fit and signal belong to the strategy (D4 on #195). The parameter group `factor_model`
-is parsed here (module `param_groups`; #213).
+valid sessions, one weighted least-squares regression per instrument with decay or unit
+weights and its diagnostics, and the residual returns for given constants and loadings.
+Window, anchor, level fit and signal belong to the strategy (D4 on #195). The parameter group
+`factor_model` is parsed here (module `param_groups`; #213).
 """
 
 from __future__ import annotations
@@ -26,16 +26,18 @@ _WLS: Final = "wls"
 _WLS_KEYS: Final = frozenset(
     {"kind", "factors", "return_type", "lookback", "min_observations", "half_life"}
 )
+_OLS: Final = "ols"
+_OLS_KEYS: Final = frozenset({"kind", "factors", "return_type", "lookback", "min_observations"})
 # The only return type so far (D1 on #195); another enters when it is implemented.
 _RETURN_TYPES: Final = ("log",)
 
 
 @dataclass(frozen=True, slots=True)
-class FactorModelParams:
-    """The parameter group `factor_model` of kind `"wls"`, the only kind so far (D3 on
-    #212), with `return_type` `"log"`, the only value so far: the factors, the regression
-    window in returns (the last `lookback` + 1 calendar sessions), the returns in it a
-    refit needs, and the decay half-life in calendar sessions."""
+class WlsFactorModel:
+    """The parameter group `factor_model` of kind `"wls"` (D3 on #212), with `return_type`
+    `"log"`, the only value so far: the factors, the regression window in returns (the last
+    `lookback` + 1 calendar sessions), the returns in it a refit needs, and the decay
+    half-life in calendar sessions."""
 
     factors: tuple[str, ...]
     lookback: int
@@ -54,14 +56,43 @@ class FactorModelParams:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class OlsFactorModel:
+    """The parameter group `factor_model` of kind `"ols"` (#286): as `WlsFactorModel` with
+    unit weights, so without `half_life`. Under `"ols"` the cumulative residual returns of
+    the factor window end at 0 at the anchor, so under a `"frozen"` z-score the z-score at
+    the refit is -mean/sd of the level fit."""
+
+    factors: tuple[str, ...]
+    lookback: int
+    min_observations: int
+
+    def normalized(self) -> Mapping[str, ParamValue]:
+        """The group in its normalized form, `kind` and `return_type` included."""
+        return {
+            "kind": _OLS,
+            "factors": self.factors,
+            "return_type": _RETURN_TYPES[0],
+            "lookback": self.lookback,
+            "min_observations": self.min_observations,
+        }
+
+
+FactorModelParams = WlsFactorModel | OlsFactorModel
+
+
 def factor_model_param(value: ParamValue, pair: tuple[str, str]) -> FactorModelParams:
-    """The parameter group `factor_model` (module `param_groups`): `kind` `"wls"`;
-    `factors` a non-empty array of distinct instrument IDs, none of them a leg of `pair`
-    (D4, D6 on #19); `lookback` an int; `min_observations` an int with number of factors
-    + 2 ≤ `min_observations` ≤ `lookback`; `half_life` an int ≥ 1 (D3 on #195);
-    `return_type` `"log"` (D1 on #195). Refuses anything else with a `ValueError`."""
+    """The parameter group `factor_model` (module `param_groups`): `kind` `"wls"` (decay
+    weights) or `"ols"` (unit weights, no `half_life`); `factors` a non-empty array of
+    distinct instrument IDs, none of them a leg of `pair` (D4, D6 on #19); `lookback` an
+    int; `min_observations` an int with number of factors + 2 ≤ `min_observations` ≤
+    `lookback`; under `"wls"` `half_life` an int ≥ 1 (D3 on #195); `return_type` `"log"`
+    (D1 on #195). Refuses anything else with a `ValueError`."""
     return group_param(
-        value, "factor_model", {_WLS: _WLS_KEYS}, lambda group: _factor_model(group, pair)
+        value,
+        "factor_model",
+        {_WLS: _WLS_KEYS, _OLS: _OLS_KEYS},
+        lambda group: _factor_model(group, pair),
     )
 
 
@@ -78,13 +109,16 @@ def _factor_model(group: Mapping[str, ParamValue], pair: tuple[str, str]) -> Fac
             f"min_observations must satisfy number of factors + 2 = {lower} <= "
             f"min_observations <= lookback ({lookback}), got {min_observations!r}"
         )
-    half_life = int_param(group["half_life"], "half_life")
-    if half_life < 1:
+    wls = group["kind"] == _WLS
+    half_life = int_param(group["half_life"], "half_life") if wls else None
+    if half_life is not None and half_life < 1:
         raise ValueError(f"half_life must be >= 1, got {half_life!r}")
     return_type = group["return_type"]
     if not isinstance(return_type, str) or return_type not in _RETURN_TYPES:
         raise ValueError(f"return_type must be one of {list(_RETURN_TYPES)}, got {return_type!r}")
-    return FactorModelParams(factors, lookback, min_observations, half_life)
+    if half_life is None:
+        return OlsFactorModel(factors, lookback, min_observations)
+    return WlsFactorModel(factors, lookback, min_observations, half_life)
 
 
 def _factors(value: ParamValue, pair: tuple[str, str]) -> tuple[str, ...]:
@@ -106,17 +140,18 @@ class FactorModelFit:
     returns, oldest first, and its diagnostics, computed on access (D3, D4 on #278; the
     precedent is `RegressionResults` of statsmodels). The arrays are read-only copies.
 
-    The weights are decay weights: they say how much a return counts, not how precise it is.
-    So they enter the diagnostics of the regression only by their ratios (Stata's `aweight`),
-    the standard errors are robust, and the four properties of the residual returns
-    (`residual_return_skewness` to `squared_residual_return_autocorrelation`) count every
-    return once (#280). The diagnostics need n > 1 + m and returns that are not constant.
+    The weights are decay weights under `"wls"`, all 1 under `"ols"` (then n_eff = n): they
+    say how much a return counts, not how precise it is. So they enter the diagnostics of the
+    regression only by their ratios (Stata's `aweight`), the standard errors are robust, and
+    the four properties of the residual returns (`residual_return_skewness` to
+    `squared_residual_return_autocorrelation`) count every return once (#280). The
+    diagnostics need n > 1 + m and returns that are not constant.
     """
 
     # The inputs of the fit: (n, k) and (n, m).
     returns: NDArray[np.float64]
     factor_returns: NDArray[np.float64]
-    # (n,), 0.5^(age / half-life).
+    # (n,), 0.5^(age / half-life), or 1 under `"ols"`.
     weights: NDArray[np.float64]
     # (k,) and (k, m), the loadings in the order of the factors.
     constants: NDArray[np.float64]
@@ -247,14 +282,16 @@ def fit_factor_model(
     returns: NDArray[np.float64],
     factor_returns: NDArray[np.float64],
     ages: NDArray[np.intp],
-    half_life: int,
+    half_life: int | None,
     min_observations: int,
 ) -> FactorModelFit | None:
     """Per instrument (column of `returns`) the weighted least-squares regression of its
     return on a constant and the factor returns, or None if the fit is invalid.
 
     The rows are returns, oldest first. The weight of a return is 0.5^(age / `half_life`),
-    its age in calendar sessions from its end session to the refit session (D4, D11 on #19).
+    its age in calendar sessions from its end session to the refit session (D4, D11 on #19);
+    with `half_life` None every weight is 1 (ordinary least squares, `ages` unused beyond
+    its length, which must be that of the returns).
     Invalid with fewer than `min_observations` returns (D1 on #214; D2 on #278), or if the
     rank of the weighted design matrix [1, factor returns] is below 1 + the number of factors
     (D2 on #195): a factor with constant returns, exactly collinear factors, or too few
@@ -263,7 +300,7 @@ def fit_factor_model(
     """
     if len(returns) < min_observations:
         return None
-    weights = 0.5 ** (ages / half_life)
+    weights = np.ones(len(ages)) if half_life is None else 0.5 ** (ages / half_life)
     design = _weighted_design(factor_returns, weights)
     weighted_returns = returns * np.sqrt(weights)[:, None]
     coefficients, _, rank, _ = np.linalg.lstsq(design, weighted_returns, rcond=None)

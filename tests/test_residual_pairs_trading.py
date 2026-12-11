@@ -897,7 +897,7 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
         ({"factor_model": 3}, "factor_model must be a table, got 3"),
         (
             {"factor_model": factor_model(kind="pca")},
-            "factor_model: kind must be one of ['wls'], got 'pca'",
+            "factor_model: kind must be one of ['wls', 'ols'], got 'pca'",
         ),
         # `return_type` is required: the return type is visible in the run config (D1 on
         # #195).
