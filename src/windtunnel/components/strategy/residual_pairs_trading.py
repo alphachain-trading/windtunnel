@@ -6,9 +6,12 @@ sessions of the data view; a session is valid if both legs and every factor have
 > 0 (D11 on #19). Its returns are the log returns of the total-return index (D3 on #19; D1 on #195)
 between consecutive valid sessions, a multi-session return over invalid ones. Per leg one
 weighted least-squares regression on a constant and the factors' returns with decay
-weights (module `factor_model`); the cumulative residual returns start at 0 at the factor
-window's first valid session. The level fit runs on the cumulative residual returns in the
-hedge window: the last `hedge.lookback` calendar sessions, ending at the refit session.
+weights (`"wls"`) or unit weights (`"ols"`; module `factor_model`); the cumulative residual
+returns start at 0 at the factor window's first valid session. Under `"ols"` the residuals
+of the window sum to 0, so the cumulative residual returns end at 0 at the anchor and, under
+a `"frozen"` z-score, the z-score at the anchor is -mean/sd of the level fit. The level fit
+runs on the cumulative residual returns in the hedge window: the last `hedge.lookback`
+calendar sessions, ending at the refit session.
 Those cumulative residual returns keep the factor window's origin (D6, D14 on #212; D2 on
 #214). The level fit, the z-score of every `z_score` kind, the decisions with the unwind
 policy and the exits come from the pair signal (module `pair_signal`; #194, #215), on the
@@ -51,6 +54,7 @@ from numpy.typing import NDArray
 from windtunnel.components.strategy.exits import TimeStop, exit_specs
 from windtunnel.components.strategy.factor_model import (
     FactorModelParams,
+    WlsFactorModel,
     factor_model_param,
     fit_factor_model,
     log_returns,
@@ -197,7 +201,7 @@ class ResidualPairsTrading:
 
     - `pair`: an array of two distinct instrument IDs; the first is the reference leg
       with weight 1. IDs are opaque (ADR 0002).
-    - `factor_model`: a table with `kind` `"wls"`, the only kind so far, and:
+    - `factor_model`: a table with `kind` `"wls"` (decay weights) or `"ols"` (unit weights), and:
       - `factors`: a non-empty array of distinct instrument IDs, none of them a leg. They
         are required instruments and never traded (D6 on #19).
       - `return_type`: `"log"`, the only value so far (D1 on #195).
@@ -205,7 +209,8 @@ class ResidualPairsTrading:
         calendar sessions.
       - `min_observations`: int with number of factors + 2 ≤ `min_observations` ≤
         `lookback`, the returns a refit needs.
-      - `half_life`: int ≥ 1, the decay half-life in calendar sessions (D3 on #195).
+      - `half_life`: int ≥ 1, the decay half-life in calendar sessions (D3 on #195); only
+        under `"wls"`, refused under `"ols"`.
     - `hedge`: a table with `kind` `"ols"`, OLS with intercept on the cumulative residual
       returns, the only kind so far; `lookback` and `min_observations` as in `PairsTrading`,
       counted in levels, and `lookback` ≤ `factor_model.lookback` + 1: the hedge window, the
@@ -252,7 +257,9 @@ class ResidualPairsTrading:
         self._instruments = (*self._pair, *self._factors)
         self._lookback = p.factor_model.lookback
         self._min_observations = p.factor_model.min_observations
-        self._half_life = p.factor_model.half_life
+        self._half_life = (
+            p.factor_model.half_life if isinstance(p.factor_model, WlsFactorModel) else None
+        )
         self._hedge_lookback = p.hedge.lookback
         self._hedge_min_observations = p.hedge.min_observations
         self._min_history = max(

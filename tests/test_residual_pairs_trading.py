@@ -89,6 +89,7 @@ from windtunnel.kernel import (
 )
 from windtunnel.persistence import read_run_result
 from windtunnel.run import RunError, run
+from windtunnel.run.normalization import normalize_run_config
 from windtunnel.snapshot import Bar, Dividend
 
 pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
@@ -272,6 +273,13 @@ def factor_model(two_factors: bool = False, **changes: Any) -> dict[str, Any]:
         "half_life": 1,
     }
     return base | changes
+
+
+def ols_factor_model(two_factors: bool = False, **changes: Any) -> dict[str, Any]:
+    """The group of kind `"ols"`: that of `factor_model` without `half_life` (#286); a
+    `half_life` passed in `changes` is kept."""
+    base = {k: v for k, v in factor_model(two_factors).items() if k != "half_life"}
+    return base | {"kind": "ols"} | changes
 
 
 def hedge(**changes: Any) -> dict[str, Any]:
@@ -538,6 +546,22 @@ def test_a_history_of_min_observations_sessions_fails(data_root: Path) -> None:
     )
 
 
+def test_a_history_of_min_observations_sessions_fails_under_ols(data_root: Path) -> None:
+    # As under "wls", min_history is min_observations + 1 = 5; the hedge's 3 is below it, so
+    # a min_history without the factor model's term (3) would let this history run.
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
+    strategy_params = params(factor_model=ols_factor_model(), hedge=hedge(min_observations=3))
+    assert_fails_without_run_result(
+        config(snapshot_id, day(19), strategy_params, history_start=day(10)),
+        data_root,
+        RunError,
+        re.escape(
+            "[history_start, period_start] = [2026-03-10, 2026-03-13] holds 4 sessions, "
+            "the strategy needs min_history 5"
+        ),
+    )
+
+
 @pytest.mark.parametrize(
     ("history_start", "expected"),
     [
@@ -749,6 +773,121 @@ def test_a_refit_needs_factor_model_min_observations_returns_in_the_factor_windo
     assert records(tables_of(data_root, run_config)) == expected
 
 
+# --- #286: the factor model of kind "ols" -------------------------------------------------
+#
+# Case o: case a's constants and loadings, with residuals orthogonal to the constant and the
+# MKT window returns under UNIT weights (Σe = 0, Σ MKT·e = 0, exact in fractions), solved
+# from the first three: so "ols" returns the designed model and "wls" with half_life 1 does
+# not. The cumulative residual returns of the factor window end at 0 at the anchor (to
+# rounding). Expected values from an independent numpy computation (a fit per leg on MKT,
+# cumulative residual levels, OLS level fit; a numpy script, not committed, derived from the
+# one in the collapsed plan of PR #287), both kinds, level fit on the hedge window = the
+# factor window. After the anchor the levels follow the FITTED model, so under "wls" they
+# drift from the designed steps by (c - c') + (b - b')·MKT per session:
+#   ols: β -1.276450511945393, mean 0.0010887372013651836, sd 0.0009941810219657454;
+#        z 03-13 -1.0951, 03-16 -5.1185 (open long), 03-17 -4.6156, 03-18 -1.0951: no close.
+#   wls: β -1.805547453950247, mean 0.001249744334663683, sd 0.0012957565197783943;
+#        z 03-13 0.1828, 03-16 -2.5861 (open long), 03-17 -1.9201, 03-18 1.1372: close.
+# Wrong implementations: "ols" with decay weights gives the wls column; the intercept left
+# out gives a BBB loading of 1.2111.
+
+CASE_O: Final = {
+    BBB: LegModel(0.001, {MKT: 1.2}, (0.002, -0.001, 0.001, 0.004, -0.006)),
+    AAA: LegModel(-0.002, {MKT: 0.8}, (-0.001, 0.002, -0.001, -0.0035, 0.0035)),
+}
+# The wls fit of case o with half_life 1, to the digit.
+CASE_O_WLS: Final = {
+    BBB: LegModel(-0.0011438537406783743, {MKT: 1.1189078662496994}, ()),
+    AAA: LegModel(-0.001050036083714218, {MKT: 0.863098388260765}, ()),
+}
+OLS_FIT_O: Final = (-1.276450511945393, 0.0010887372013651836, 0.0009941810219657454)
+WLS_FIT_O: Final = (-1.805547453950247, 0.001249744334663683, 0.0012957565197783943)
+KINDS_O: Final = {
+    "ols": (ols_factor_model(), CASE_O, OLS_FIT_O, [("pair-1", day(16), OPEN, PASSED)]),
+    "wls": (
+        factor_model(),
+        CASE_O_WLS,
+        WLS_FIT_O,
+        [("pair-1", day(16), OPEN, PASSED), ("pair-1", day(18), CLOSE, PASSED)],
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(KINDS_O))
+def test_the_fit_of_each_factor_model_kind_recovers_its_model_and_residual_levels(
+    data_root: Path, kind: str
+) -> None:
+    group, model, (beta, mean, sd), expected = KINDS_O[kind]
+    snapshot_id = snapshot(data_root, Design(CASE_O, STEPS_1))
+    tables = tables_of(data_root, config(snapshot_id, day(19), params(factor_model=group)))
+    assert records(tables) == expected
+    parsed = reference(tables, "pair-1")
+    assert_model(parsed, model)
+    assert_fit(parsed, day(13), beta, mean, sd)
+    assert open_weights(tables, "pair-1") == {BBB: 1.0, AAA: pytest.approx(-beta, rel=REL)}
+
+
+@pytest.mark.parametrize(
+    ("group", "normalized"),
+    [
+        (
+            factor_model(),
+            {
+                "kind": "wls",
+                "factors": ("MKT",),
+                "return_type": "log",
+                "lookback": 6,
+                "min_observations": 4,
+                "half_life": 1,
+            },
+        ),
+        (
+            ols_factor_model(),
+            {
+                "kind": "ols",
+                "factors": ("MKT",),
+                "return_type": "log",
+                "lookback": 6,
+                "min_observations": 4,
+            },
+        ),
+    ],
+)
+def test_the_normalized_factor_model_group(
+    group: dict[str, Any], normalized: dict[str, Any]
+) -> None:
+    # The snapshot ID is a literal: normalization does not read the snapshot.
+    run_config = normalize_run_config(config("a" * 64, day(19), params(factor_model=group)))
+    assert run_config.strategies[0].params["factor_model"] == normalized
+
+
+# Case c under "ols" (#286), the configuration of the test above: the window of 03-06 holds
+# 4 returns < 5: no fit and no intent (without the count check the "ols" fit opens on
+# 03-17). The positive control from 03-05 holds 5 returns: β 0.5425930125, open 03-17
+# (z-score under unit weights), no close by 03-19. The value comes from an independent
+# numpy recomputation of the case (unit-weight fit, levels, OLS level fit), not from a
+# script in the plan; the plan only quotes the value.
+
+
+@pytest.mark.parametrize(
+    ("history_start", "expected"),
+    [(day(6), []), (day(5), [("pair-1", day(17), OPEN, PASSED)])],
+)
+def test_an_ols_refit_needs_factor_model_min_observations_returns_in_the_factor_window(
+    data_root: Path, history_start: Session, expected: list[Any]
+) -> None:
+    snapshot_id = snapshot(data_root, Design(CASE_C, STEPS_C))
+    strategy_params = params(
+        factor_model=ols_factor_model(min_observations=5),
+        hedge=hedge(lookback=5, min_observations=3),
+    )
+    run_config = config(snapshot_id, day(19), strategy_params, history_start=history_start)
+    tables = tables_of(data_root, run_config)
+    assert records(tables) == expected
+    if expected:
+        assert reference(tables, "pair-1")["hedge_ratio"] == pytest.approx(0.5425930125, rel=REL)
+
+
 # --- #215: rolling z-score statistics on levels before the factor window ----------------
 #
 # Case a with pre-history from 02-26 (D10 on #215); MKT has no bar on 03-03, so one return
@@ -887,6 +1026,12 @@ FACTOR_MODEL_KEYS: Final = (
 )
 
 
+OLS_KEYS: Final = (
+    "factor_model: parameters must be exactly ['factors', 'kind', 'lookback', "
+    "'min_observations', 'return_type']"
+)
+
+
 def without(group: dict[str, Any], key: str) -> dict[str, Any]:
     return {k: v for k, v in group.items() if k != key}
 
@@ -897,7 +1042,7 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
         ({"factor_model": 3}, "factor_model must be a table, got 3"),
         (
             {"factor_model": factor_model(kind="pca")},
-            "factor_model: kind must be one of ['wls'], got 'pca'",
+            "factor_model: kind must be one of ['wls', 'ols'], got 'pca'",
         ),
         # `return_type` is required: the return type is visible in the run config (D1 on
         # #195).
@@ -967,6 +1112,41 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
         (
             {"hedge": hedge(lookback=8)},
             "hedge: lookback must be <= factor_model.lookback + 1 (7), got 8",
+        ),
+        # #286: the kind "ols" has the keys of "wls" without `half_life`, and the same checks.
+        (
+            {"factor_model": ols_factor_model(half_life=1)},
+            f"{OLS_KEYS}, got ['factors', 'half_life', 'kind', 'lookback', "
+            "'min_observations', 'return_type']",
+        ),
+        (
+            {"factor_model": without(ols_factor_model(), "return_type")},
+            f"{OLS_KEYS}, got ['factors', 'kind', 'lookback', 'min_observations']",
+        ),
+        (
+            {"factor_model": without(factor_model(), "half_life")},
+            f"{FACTOR_MODEL_KEYS}, got ['factors', 'kind', 'lookback', 'min_observations', "
+            "'return_type']",
+        ),
+        (
+            {"factor_model": ols_factor_model(min_observations=7)},
+            "factor_model: min_observations must satisfy number of factors + 2 = 3 <= "
+            "min_observations <= lookback (6), got 7",
+        ),
+        (
+            {"factor_model": ols_factor_model(factors=["MKT", "BBB"])},
+            "factor_model: factors must not hold a leg of the pair ('BBB', 'AAA'), "
+            "got ('MKT', 'BBB')",
+        ),
+        # Two wrong values of "wls": the message of `half_life`, as before #286.
+        (
+            {"factor_model": factor_model(half_life=0, return_type="simple")},
+            "factor_model: half_life must be >= 1, got 0",
+        ),
+        # The value check of `return_type` holds under "ols" too (#286).
+        (
+            {"factor_model": ols_factor_model(return_type="simple")},
+            "factor_model: return_type must be one of ['log'], got 'simple'",
         ),
     ],
 )
