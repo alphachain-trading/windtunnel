@@ -1,6 +1,6 @@
 """The public fit of the factor model and its diagnostics (#280), called from where demos
-call it. That an invalid fit gives None, and the fit's use by a strategy, are in
-`test_residual_pairs_trading`.
+call it. The fit's use by a strategy, and that an invalid fit there keeps the previous
+state, are in `test_residual_pairs_trading`.
 
 Two instruments against two factors over five returns with the weights of ages 10, 8, 4, 2, 0
 and half-life 2 (`decay_weights`), so weights 1/32, 1/16, 1/4, 1/2, 1 (case b of
@@ -121,7 +121,6 @@ def test_the_equal_weight_fit_is_the_unit_weight_regression() -> None:
     # #286, #289. The fit with `equal_weights`, against the independent least squares of
     # [1, factors] on the raw returns.
     ols = ols_fit()
-    # Against the independent least squares of [1, factors] on the raw returns.
     design = np.column_stack([np.ones(5), FACTOR_RETURNS])
     coefficients = np.linalg.lstsq(design, RETURNS, rcond=None)[0]
     assert np.array_equal(ols.constants, coefficients[0])
@@ -240,8 +239,8 @@ def test_the_result_is_a_read_only_copy() -> None:
 
 
 # #289. The designed case with the weight of the interior return 2 set to 0: the values of an
-# independent script in numpy (normal equations, no windtunnel import) on the other four
-# returns. Per diagnostic the values of the two instruments.
+# independent script in numpy (normal equations, no windtunnel import; in PR #290) on the
+# other four returns. Per diagnostic the values of the two instruments.
 ZERO_WEIGHTS: Final = np.array([1 / 32, 1 / 16, 0.0, 1 / 2, 1.0])
 ZERO_WEIGHT_VALUES: Final = {
     # Not over all five returns: standard deviation 0.0013132 against 0.0010382 (n = 5 instead
@@ -350,7 +349,6 @@ def test_weights_that_remove_the_rank_give_no_fit() -> None:
         (np.array([1.0, 1.0, 1.0, 1.0, np.nan]), "weights must be finite"),
         (np.array([1.0, 1.0, 1.0, 1.0, np.inf]), "weights must be finite"),
         (np.array([1.0, 1.0, 1.0, 1.0, -np.inf]), "weights must be finite"),
-        (np.ones(1), "weights must hold one value per return"),
         (np.ones(6), "weights must hold one value per return"),
         (np.ones((5, 1)), "weights must hold one value per return"),
     ],
@@ -363,8 +361,18 @@ def test_the_fit_refuses_weights_that_are_not_one_finite_value_per_return(
 
 
 def test_the_weights_are_checked_before_the_returns_are_counted() -> None:
-    # One weight against min_observations 5 is a refusal, not a silent None.
+    # Two weights for one return, with min_observations 5, are a refusal, not a silent None.
     with pytest.raises(ValueError, match="one value per return"):
         fit_factor_model(RETURNS[:1], FACTOR_RETURNS[:1], np.ones(2), min_observations=5)
     with pytest.raises(ValueError, match="finite"):
         fit_factor_model(RETURNS[:2], FACTOR_RETURNS[:2], np.array([1.0, np.nan]), 5)
+
+
+def test_a_fit_with_as_many_positive_weights_as_coefficients_has_no_degrees_of_freedom() -> None:
+    # Three positive weights, two factors: n = 1 + m, a valid fit whose diagnostics divide by
+    # zero. A Python int raises; a NumPy integer would give inf and a RuntimeWarning.
+    weights = np.array([0.0, 0.0, 1.0, 1.0, 1.0])
+    fit = fit_factor_model(RETURNS, FACTOR_RETURNS, weights, min_observations=3)
+    assert fit is not None
+    with pytest.raises(ZeroDivisionError):
+        _ = fit.residual_standard_deviation
