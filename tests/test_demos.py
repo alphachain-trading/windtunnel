@@ -1,10 +1,10 @@
 """Smoke test of the demos (#84): every script in `demos/` runs, twice in a row.
 
-Each demo not in `REPORT_DEMOS` runs as a script in its own process, as from the command
-line, with a temporary data root through `WINDTUNNEL_DATA` and a working directory outside
-the repo. Running it as a script puts its directory on `sys.path`, which makes the demo's
-own module importable for Run. A new demo is covered without test changes, unless it needs
-network data or writes a report.
+Each demo without an in-process test of its own (below) runs as a script in its own
+process, as from the command line, with a temporary data root through `WINDTUNNEL_DATA`
+and a working directory outside the repo. Running it as a script puts its directory on
+`sys.path`, which makes the demo's own module importable for Run. A new demo is covered
+without test changes, unless it needs network data or writes a report.
 
 Demos use the normal data root (ADR 0002, Data root; #64). Its snapshot store must be
 the same after both runs: a demo reuses its snapshot instead of building a new one on
@@ -41,6 +41,9 @@ explained demo's cells need: an `open`, a signal blocked by the cooldown, an inv
 a `z_score_exit` and a `time_stop`, and a level that equals the log close before the first
 dividend and differs from it after. An entry may also name the demo whose run it explains,
 and its run then has that demo's run config ID (D4 on #236).
+
+`factor_model_explained` neither runs nor reports. Its own in-process test, offline for the
+same reason, compares the figures and tables of the notebook with its model (#281).
 """
 
 from __future__ import annotations
@@ -56,9 +59,10 @@ import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import date
+from itertools import pairwise
 from pathlib import Path
 from types import ModuleType
-from typing import Final
+from typing import Any, Final
 
 import matplotlib
 import numpy as np
@@ -66,7 +70,10 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 import yfinance  # type: ignore[import-untyped]  # no stubs or py.typed
+from matplotlib.artist import Artist
+from matplotlib.collections import PathCollection
 from matplotlib.figure import Figure
+from matplotlib.lines import AxLine, Line2D
 from numpy.typing import NDArray
 
 from tests import yfinance_responses as yr
@@ -81,6 +88,7 @@ from windtunnel.kernel import Instrument, Session
 from windtunnel.persistence import read_run_result, read_trace, trace_kind_dir
 from windtunnel.run import resolve_data_root, run_config_id
 from windtunnel.snapshot import SnapshotRequest, YfinanceParameters, read_snapshot
+from windtunnel.strategy_interface import BarField
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEMOS = sorted(p for p in (REPO_ROOT / "demos").glob("*.py") if p.name != "__init__.py")
@@ -285,12 +293,50 @@ REPORT_DEMOS: dict[str, ReportDemo] = {
 }
 
 
+# The notebook with its own in-process test: no run and no report, but figures.
+FACTOR_MODEL_DEMO: Final = "factor_model_explained"
+_BANKS: Final = ("JPM", "BAC", "WFC", "C", "GS", "MS", "USB", "PNC")
+# Per bank the loadings on (SPY, XLF) of the fixture, all different.
+_BANK_LOADINGS: Final = {bank: (0.2 + 0.15 * k, 1.5 - 0.1 * k) for k, bank in enumerate(_BANKS)}
+
+
+def _prepare_bank_snapshot(data_root: Path, monkeypatch: pytest.MonkeyPatch) -> pa.Table:
+    """Fill the download cache of the factor-model notebook: the log returns of each bank are
+    its `_BANK_LOADINGS` times those of SPY and XLF plus noise. The notebook's request is
+    top-level code, so it is stated here; a drift makes the notebook fetch again, which the
+    instruments check of the test catches."""
+    request = SnapshotRequest(
+        instruments=tuple(Instrument(i) for i in (*_BANKS, "SPY", "XLF")),
+        period_start=Session(date(2014, 10, 1)),
+        period_end=Session(date(2025, 12, 31)),
+        exchange="XNYS",
+        source_parameters=YfinanceParameters(),
+    )
+
+    def respond(ticker: str, dates: list[date]) -> pd.DataFrame:
+        rng = np.random.default_rng(0)
+        market = 0.01 * rng.standard_normal(len(dates))
+        sector = market + 0.006 * rng.standard_normal(len(dates))
+        if ticker in _BANKS:
+            on_market, on_sector = _BANK_LOADINGS[ticker]
+            own = np.random.default_rng(1 + _BANKS.index(ticker))
+            noise = 0.002 * own.standard_normal(len(dates))
+            returns = on_market * market + on_sector * sector + noise
+        else:
+            returns = market if ticker == "SPY" else sector
+        return yr.response_from_closes(np.round(100 * np.exp(np.cumsum(returns)), 6), dates)
+
+    return _build_from_responses(request, data_root, monkeypatch, respond)
+
+
 def test_demos_are_found() -> None:
     assert DEMOS
 
 
 @pytest.mark.parametrize(
-    "demo", [d for d in DEMOS if d.stem not in REPORT_DEMOS], ids=lambda path: path.stem
+    "demo",
+    [d for d in DEMOS if d.stem not in REPORT_DEMOS and d.stem != FACTOR_MODEL_DEMO],
+    ids=lambda path: path.stem,
 )
 def test_a_demo_runs_twice_in_a_row(
     demo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -490,3 +536,245 @@ def test_a_report_demo_writes_its_report(
         assert read_run_result(run_dir).run_config_id == run_config_id(
             reference.run_config(snapshot_id)
         )
+
+
+def _weighted_slope(x: NDArray[np.float64], y: NDArray[np.float64]) -> float:
+    """The slope of y on x over a fit's returns, oldest first, with decay half-life 126."""
+    ages = np.arange(len(x) - 1, -1, -1)
+    return float(np.polyfit(x, y, 1, w=np.sqrt(0.5 ** (ages / 126)))[0])
+
+
+def _weighted_mean(points: NDArray[np.float64]) -> tuple[float, ...]:
+    """The mean x and y over a fit's returns, oldest first, with decay half-life 126."""
+    weights = 0.5 ** (np.arange(points.shape[1] - 1, -1, -1) / 126)
+    return tuple(float(value) for value in points @ weights / weights.sum())
+
+
+def _dots(collection: Artist) -> NDArray[np.float64]:
+    """The x and y of a scatter, as rows."""
+    assert isinstance(collection, PathCollection)
+    return np.asarray(collection.get_offsets(), dtype=np.float64).T
+
+
+def _line(artist: Line2D) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    return np.asarray(artist.get_xdata()), np.asarray(artist.get_ydata(), dtype=np.float64)
+
+
+def _slope(artist: Line2D) -> float:
+    assert isinstance(artist, AxLine)
+    slope = artist.get_slope()
+    assert slope is not None
+    return float(slope)
+
+
+def _through(artist: Line2D) -> tuple[float, float]:
+    """The point an infinite line is drawn through."""
+    assert isinstance(artist, AxLine)
+    point = artist.get_xy1()
+    assert point is not None
+    x, y = point
+    return float(x), float(y)
+
+
+def test_the_factor_model_notebook_shows_its_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refuse_network(monkeypatch)
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    prepared = _prepare_bank_snapshot(data_root, monkeypatch)
+    monkeypatch.setenv("WINDTUNNEL_DATA", str(data_root))
+    monkeypatch.chdir(tmp_path)
+    for _ in range(2):
+        shown = runpy.run_path(
+            str(REPO_ROOT / "demos" / f"{FACTOR_MODEL_DEMO}.py"), run_name="__main__"
+        )
+        (snapshot,) = (data_root / "snapshots").iterdir()
+        assert read_snapshot(data_root / "snapshots", snapshot.name).instruments == prepared
+    assert not (data_root / "runs").exists()
+    figures = [value for value in shown.values() if isinstance(value, Figure)]
+    assert figures
+    for figure in figures:
+        figure.savefig(io.BytesIO(), format="png")
+    _assert_the_model_and_its_panels(shown)
+    _assert_one_day_and_all_days(shown)
+    _assert_the_refits(shown)
+    _assert_the_new_days(shown)
+    _assert_the_years(shown)
+
+
+def _assert_the_model_and_its_panels(shown: dict[str, Any]) -> None:
+    """Cells 1, 2, 6 and 7."""
+    # Total returns: the fixture pays every ticker a dividend.
+    closes = shown["market_data"].bars[BarField.CLOSE]
+    total = shown["index"][-1] / shown["index"][0]
+    assert (total > closes[-1] / closes[0] * 1.0001).all()
+    for line, name in zip(shown["fig_prices"].axes[0].lines, ("PNC", "SPY", "XLF"), strict=True):
+        level = shown["index"][:, shown["SERIES"].index(name)]
+        assert _line(line)[1] == pytest.approx(100 * (level / level[0] - 1), abs=1e-9)
+    # The model of PNC, not of another bank or with the factors swapped, and its weights.
+    model, window = shown["model"], shown["window"]
+    assert model.weights == pytest.approx(0.5 ** (np.arange(251, -1, -1) / 126), rel=1e-12)
+    assert model.loadings[0] == pytest.approx(_BANK_LOADINGS["PNC"], abs=0.05)
+    # Every line has the slope of its dots; those of panels 4 and 5 are the loadings, and the
+    # distance to them the residual return.
+    far_apart = [shown["window_of"](refit) for refit in shown["FAR_APART"]]
+    for figure, windows in ((shown["fig_panels"], [window]), (shown["fig_far_apart"], far_apart)):
+        for ax, (x, y) in zip(
+            figure.axes[:3], (("SPY", "XLF"), ("SPY", "PNC"), ("XLF", "PNC")), strict=True
+        ):
+            for dots, returns in zip(ax.collections, windows, strict=True):
+                assert _dots(dots) == pytest.approx(100 * returns[[x, y]].to_numpy().T, abs=1e-9)
+        for ax in figure.axes:
+            for dots, line in zip(ax.collections, ax.lines, strict=True):
+                assert _slope(line) == pytest.approx(_weighted_slope(*_dots(dots)), rel=1e-6)
+                assert _through(line) == pytest.approx(_weighted_mean(_dots(dots)), abs=1e-9)
+    for ax, loading in zip(shown["fig_panels"].axes[3:], model.loadings[0], strict=True):
+        x, y = _dots(ax.collections[0])
+        assert _slope(ax.lines[0]) == pytest.approx(loading, rel=1e-9)
+        assert y - loading * x == pytest.approx(100 * model.residual_returns[:, 0], abs=1e-9)
+    # Adjacent refits: which days stay, drop out and come in, all in the newer fit's terms.
+    for name, figure in (("Calm", shown["fig_calm"]), ("Covid", shown["fig_covid"])):
+        before, after = (shown["window_of"](refit) for refit in shown["ADJACENT"][name])
+        stays = after.index.isin(before.index)
+        drops = ~before.index.isin(after.index)
+        assert drops.sum() == (~stays).sum() > 0
+        for ax, older, newer, slopes in zip(
+            figure.axes,
+            shown["panel_points"](before, after),
+            shown["panel_points"](after, after),
+            zip(shown["panel_slopes"](before), shown["panel_slopes"](after), strict=True),
+            strict=True,
+        ):
+            expected = (
+                (newer, stays),
+                (older, drops),
+                (newer, ~stays),
+            )
+            for dots, (points, mask) in zip(ax.collections, expected, strict=True):
+                assert _dots(dots) == pytest.approx(
+                    100 * np.array([values[mask] for values in points]), abs=1e-9
+                )
+            assert tuple(_slope(line) for line in ax.lines) == pytest.approx(slopes, rel=1e-9)
+            for line, points in zip(ax.lines, (older, newer), strict=True):
+                assert _through(line) == pytest.approx(
+                    _weighted_mean(100 * np.array(points)), abs=1e-9
+                )
+        # The older fit's own terms would give other dots.
+        own = shown["panel_points"](before, before)[4][0]
+        assert abs(own - shown["panel_points"](before, after)[4][0]).max() > 1e-6
+
+
+def _assert_one_day_and_all_days(shown: dict[str, Any]) -> None:
+    """Cell 4: one residual return as a bar, a distance and a step; the parts of every day."""
+    model, window, day = shown["model"], shown["window"], shown["day"]
+    residuals = model.residual_returns[:, 0]
+    assert abs(residuals[day]) == abs(residuals).max()
+    assert shown["parts"].sum(axis=1).to_numpy() == pytest.approx(
+        window["PNC"].to_numpy(), abs=1e-12
+    )
+    loadings = model.loadings[0]
+    parts = {
+        "constant": np.full(len(window), model.constants[0]),
+        "SPY": loadings[0] * window["SPY"].to_numpy(),
+        "XLF": loadings[1] * window["XLF"].to_numpy(),
+        "residual return": residuals,
+    }
+    bars, panel_5, steps = shown["fig_day"].axes
+    heights = [100 * part[day] for part in parts.values()]
+    assert [bar.get_height() for bar in bars.patches] == pytest.approx([*heights, sum(heights)])
+    assert [bar.get_y() for bar in bars.patches] == pytest.approx(
+        [0, *np.cumsum(heights)[:-1], 0], abs=1e-9
+    )
+    labels = [label.get_text().split("\n")[-1] for label in bars.get_xticklabels()]
+    assert labels == [f"{height:+.2f}" for height in [*heights, sum(heights)]]
+    (all_days,) = shown["fig_all_days"].axes
+    sums = {"PNC": window["PNC"].to_numpy(), **parts}
+    for line, (label, values) in zip(all_days.lines, sums.items(), strict=True):
+        assert line.get_label() == label
+        assert _line(line)[1] == pytest.approx(100 * np.cumsum(values), abs=1e-9)
+    assert _slope(panel_5.lines[0]) == pytest.approx(loadings[1], rel=1e-9)
+    assert _through(panel_5.lines[0]) == pytest.approx(
+        _weighted_mean(_dots(panel_5.collections[0])), abs=1e-9
+    )
+    x, y = _line(panel_5.lines[1])
+    assert x.tolist() == pytest.approx([_dots(panel_5.collections[0])[0][day]] * 2, rel=1e-9)
+    assert y[1] - y[0] == pytest.approx(100 * residuals[day], rel=1e-9)
+    x, y = _line(steps.lines[1])
+    assert list(x) == [window.index[day]] * 2
+    assert y == pytest.approx(
+        100 * np.array([residuals[:day].sum(), residuals[: day + 1].sum()]), abs=1e-9
+    )
+
+
+def _assert_the_refits(shown: dict[str, Any]) -> None:
+    """Cell 8: every refit's slopes, bands of two standard errors and R²."""
+    refits, models = shown["REFITS"], list(shown["models"].values())
+    simple = list(shown["market_only"].values())
+    assert refits[0] == date(2015, 9, 30)
+    assert refits[-1] == date(2025, 11, 28)
+    loadings, others, constants, r_squared = shown["fig_slopes"].axes
+    bands = (
+        (loadings, 0, [(m.loadings[0, 0], m.loading_standard_errors[0, 0]) for m in simple]),
+        (loadings, 1, [(m.loadings[0, 1], m.loading_standard_errors[0, 1]) for m in models]),
+        (constants, 0, [(m.constants[0] * 25200, m.constant_standard_errors[0] * 25200)
+                        for m in models]),
+    )  # fmt: skip
+    for ax, k, pairs in bands:
+        center, error = np.array(pairs).T
+        assert _line(ax.lines[k])[1] == pytest.approx(center, rel=1e-9)
+        outline = pd.DataFrame(ax.collections[k].get_paths()[0].vertices).groupby(0)[1]
+        assert outline.max().to_numpy() == pytest.approx(center + 2 * error, rel=1e-9)
+        assert outline.min().to_numpy() == pytest.approx(center - 2 * error, rel=1e-9)
+    slopes = np.array([shown["panel_slopes"](shown["window_of"](refit)) for refit in refits])
+    for line, panel in zip(others.lines, (0, 2, 3), strict=True):
+        assert _line(line)[1] == pytest.approx(slopes[:, panel], rel=1e-9)
+    assert _line(r_squared.lines[0])[1] == pytest.approx([m.r_squared[0] for m in models])
+
+
+def _assert_the_new_days(shown: dict[str, Any]) -> None:
+    """Cells 9 and 10: the fit before a month explains it out of sample, the one at its end in
+    sample; every session after the first refit belongs to one month."""
+    days, refits = shown["days"], shown["REFITS"]
+    assert list(days.index) == [s for s in shown["SESSIONS"] if refits[0] < s <= refits[-1]]
+    assert (days.index > days["refit"]).all()
+    for before, after in pairwise(refits):
+        month = days[days["refit"] == before]
+        market = month["PNC"] - month["PNC - SPY"]
+        sector = month["PNC"] - month["PNC - XLF"]
+        for column, refit in (("out of sample", before), ("in sample", after)):
+            fit = shown["models"][refit]
+            explained = fit.constants[0] + fit.loadings[0, 0] * market + fit.loadings[0, 1] * sector
+            assert month[column].to_numpy() == pytest.approx(explained.to_numpy(), abs=1e-12)
+        left = month["PNC"] - month["out of sample"]
+        assert month["regression on both"].to_numpy() == pytest.approx(left.to_numpy(), abs=1e-12)
+        only = shown["market_only"][before]
+        left = month["PNC"] - only.constants[0] - only.loadings[0, 0] * market
+        assert month["regression on SPY"].to_numpy() == pytest.approx(left.to_numpy(), abs=1e-12)
+    for ax, column in zip(shown["fig_new_days"].axes, ("in sample", "out of sample"), strict=True):
+        assert _dots(ax.collections[0]) == pytest.approx(
+            100 * days[[column, "PNC"]].to_numpy().T, abs=1e-9
+        )
+        left = days["PNC"] - days[column]
+        r_squared = 1 - (left**2).sum() / (len(days) * days["PNC"].var(ddof=0))
+        assert ax.get_title() == f"{column}: R² {r_squared:.2f}"
+    for method in shown["METHODS"]:
+        volatility = 100 * np.sqrt(252) * days.groupby("refit")[method].std(ddof=1)
+        assert shown["monthly"][method].tolist() == pytest.approx(volatility.tolist(), rel=1e-9)
+
+
+def _assert_the_years(shown: dict[str, Any]) -> None:
+    """Cell 11: XLF is SPY plus noise in the fixture, so on SPY alone a loading is the sum of
+    both; every dot is a year against the next."""
+    for k, (ax, table) in enumerate(
+        zip(shown["fig_last"].axes, shown["yearly"].values(), strict=True)
+    ):
+        for bank, (on_market, on_sector) in _BANK_LOADINGS.items():
+            known = (on_market + on_sector, on_sector)[k]
+            assert table[bank].tolist() == pytest.approx([known] * 11, abs=0.2)
+        *banks, fitted, _ = ax.lines
+        this_year = np.concatenate([_line(line)[0] for line in banks])
+        next_year = np.concatenate([_line(line)[1] for line in banks])
+        assert this_year.tolist() == table.iloc[:-1].T.to_numpy().ravel().tolist()
+        assert next_year.tolist() == table.iloc[1:].T.to_numpy().ravel().tolist()
+        assert _slope(fitted) == pytest.approx(np.polyfit(this_year, next_year, 1)[0], rel=1e-9)
