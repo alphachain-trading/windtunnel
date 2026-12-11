@@ -1143,6 +1143,11 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
             {"factor_model": factor_model(half_life=0, return_type="simple")},
             "factor_model: half_life must be >= 1, got 0",
         ),
+        # The value check of `return_type` holds under "ols" too (#286).
+        (
+            {"factor_model": ols_factor_model(return_type="simple")},
+            "factor_model: return_type must be one of ['log'], got 'simple'",
+        ),
     ],
 )
 def test_invalid_parameters_fail_before_the_run_id(
