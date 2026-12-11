@@ -1138,6 +1138,11 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
             "factor_model: factors must not hold a leg of the pair ('BBB', 'AAA'), "
             "got ('MKT', 'BBB')",
         ),
+        # Two wrong values of "wls": the message of `half_life`, as before #286.
+        (
+            {"factor_model": factor_model(half_life=0, return_type="simple")},
+            "factor_model: half_life must be >= 1, got 0",
+        ),
     ],
 )
 def test_invalid_parameters_fail_before_the_run_id(
