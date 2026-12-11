@@ -287,7 +287,8 @@ fig_total_return  # noqa: B018  # the cell's output in Jupyter
 # leg and factor (the constant repeats per factor). A refit is invalid, and keeps the
 # previous fit, if its window holds fewer than `factor_model.min_observations` returns,
 # the regression of a leg is rank-deficient, or the hedge of section 6 is invalid; the red
-# marks show the invalid refits (trace `fit`).
+# marks show the invalid refits (trace `fit`). `demos/factor_model_explained.py` shows in
+# pictures how this regression creates the residual returns.
 
 # %%
 valid_fits = fit[fit["valid"]]
