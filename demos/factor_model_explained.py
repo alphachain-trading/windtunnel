@@ -33,6 +33,7 @@ from numpy.typing import NDArray
 from windtunnel import engine
 from windtunnel.components import (
     FactorModelFit,
+    decay_weights,
     fit_factor_model,
     log_returns,
     residual_returns,
@@ -113,8 +114,7 @@ def fit(window: pd.DataFrame, y: str, x: Sequence[str]) -> FactorModelFit:
     result = fit_factor_model(
         window[[y]].to_numpy(),
         window[list(x)].to_numpy(),
-        window["age"].to_numpy(),
-        HALF_LIFE,
+        decay_weights(window["age"].to_numpy(), HALF_LIFE),
         MIN_OBSERVATIONS,
     )
     if result is None:

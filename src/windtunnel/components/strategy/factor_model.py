@@ -4,10 +4,11 @@ path. It stays the strategy's own building block until a second strategy needs i
 #19); for the demos the fit is public from `windtunnel.components` until #279 (#280).
 
 Pure functions on arrays: the log returns of the total-return index between consecutive
-valid sessions, one weighted least-squares regression per instrument with decay or unit
-weights and its diagnostics, and the residual returns for given constants and loadings.
-Window, anchor, level fit and signal belong to the strategy (D4 on #195). The parameter group
-`factor_model` is parsed here (module `param_groups`; #213).
+valid sessions, one weighted least-squares regression per instrument with the given
+weights (`decay_weights`, `equal_weights`) and its diagnostics, and the residual returns for
+given constants and loadings. Window, anchor, level fit and signal belong to the strategy
+(D4 on #195). The parameter group `factor_model` is parsed here (module `param_groups`;
+#213).
 """
 
 from __future__ import annotations
@@ -141,18 +142,21 @@ class FactorModelFit:
     returns, oldest first, and its diagnostics, computed on access (D3, D4 on #278; the
     precedent is `RegressionResults` of statsmodels). The arrays are read-only copies.
 
-    The weights are decay weights under `"wls"`, all 1 under `"ols"` (then n_eff = n): they
-    say how much a return counts, not how precise it is. So they enter the diagnostics of the
-    regression only by their ratios (Stata's `aweight`), the standard errors are robust, and
-    the four properties of the residual returns (`residual_return_skewness` to
-    `squared_residual_return_autocorrelation`) count every return once (#280). The
-    diagnostics need n > 1 + m and returns that are not constant.
+    The weights are those the caller passed (all 1 gives n_eff = n): they say how much a
+    return counts, not how precise it is. So they enter the diagnostics of the regression
+    only by their ratios (Stata's `aweight`), the standard errors are robust, and the four
+    properties of the residual returns (`residual_return_skewness` to
+    `squared_residual_return_autocorrelation`) count every return with a positive weight
+    once (#280). A return with weight 0 is excluded from every diagnostic, as if its row
+    were dropped: it does not count for the degrees of freedom, and the neighbours of an
+    excluded return become a lag-1 pair; `residual_returns` keeps its row. The diagnostics
+    need n > 1 + m positive weights and returns that are not constant.
     """
 
     # The inputs of the fit: (n, k) and (n, m).
     returns: NDArray[np.float64]
     factor_returns: NDArray[np.float64]
-    # (n,), 0.5^(age / half-life), or 1 under `"ols"`.
+    # (n,), the weights the caller passed.
     weights: NDArray[np.float64]
     # (k,) and (k, m), the loadings in the order of the factors.
     constants: NDArray[np.float64]
@@ -214,17 +218,25 @@ class FactorModelFit:
     @property
     def residual_return_autocorrelation(self) -> NDArray[np.float64]:
         """Per instrument (k,): the lag-1 sample autocorrelation of the residual returns."""
-        return _lag_1_autocorrelation(self.residual_returns)
+        return _lag_1_autocorrelation(self._kept_residual_returns)
 
     @property
     def squared_residual_return_autocorrelation(self) -> NDArray[np.float64]:
         """Per instrument (k,): the lag-1 sample autocorrelation of the squared residual
         returns (McLeod and Li 1983); positive if volatility clusters."""
-        return _lag_1_autocorrelation(self.residual_returns**2)
+        return _lag_1_autocorrelation(self._kept_residual_returns**2)
+
+    @property
+    def _kept_residual_returns(self) -> NDArray[np.float64]:
+        """The residual returns of the returns with a positive weight, in order."""
+        kept: NDArray[np.float64] = self.residual_returns[self.weights > 0]
+        return kept
 
     @property
     def _degrees_of_freedom_factor(self) -> float:
-        n, m = self.factor_returns.shape
+        # The returns with a positive weight; `int` keeps a division by zero at n = 1 + m an
+        # error, as with a row count.
+        n, m = int(np.count_nonzero(self.weights)), self.factor_returns.shape[1]
         factor: float = n / (n - 1 - m)
         return factor
 
@@ -240,7 +252,8 @@ class FactorModelFit:
         return errors.T
 
     def _standardized_moment(self, order: int) -> NDArray[np.float64]:
-        centred = self.residual_returns - self.residual_returns.mean(axis=0)
+        residuals = self._kept_residual_returns
+        centred = residuals - residuals.mean(axis=0)
         variance = (centred**2).mean(axis=0)
         moment: NDArray[np.float64] = (centred**order).mean(axis=0) / variance ** (order / 2)
         return moment
@@ -257,8 +270,7 @@ def _lag_1_autocorrelation(values: NDArray[np.float64]) -> NDArray[np.float64]:
 def _weighted_design(
     factor_returns: NDArray[np.float64], weights: NDArray[np.float64]
 ) -> NDArray[np.float64]:
-    """The design matrix [1, factor returns], each row times the root of its weight. The ones
-    have the length of the weights, so a single weight is refused instead of broadcast."""
+    """The design matrix [1, factor returns], each row times the root of its weight."""
     design = np.column_stack([np.ones(len(weights)), factor_returns])
     weighted: NDArray[np.float64] = design * np.sqrt(weights)[:, None]
     return weighted
@@ -279,29 +291,57 @@ def log_returns(
     return np.log(index[rows[1:]] / index[rows[:-1]]), rows[1:]
 
 
+def decay_weights(ages: NDArray[np.intp], half_life: int) -> NDArray[np.float64]:
+    """The decay weights 0.5^(age / `half_life`) of returns of these ages in calendar
+    sessions, from the end session of the return to the refit session (D4, D11 on #19). The
+    rule `half_life` >= 1 is checked where the parameter is parsed."""
+    weights: NDArray[np.float64] = 0.5 ** (ages / half_life)
+    return weights
+
+
+def equal_weights(n: int) -> NDArray[np.float64]:
+    """The weight 1 for each of n returns (ordinary least squares)."""
+    return np.ones(n)
+
+
+def _check_weights(weights: NDArray[np.float64], n: int) -> None:
+    """Refuse weights that are not one value per return, not finite or negative, each with
+    its own `ValueError`."""
+    if weights.shape != (n,):
+        raise ValueError(
+            f"weights must hold one value per return ({n}), got an array of shape {weights.shape}"
+        )
+    if not np.all(np.isfinite(weights)):
+        raise ValueError("weights must be finite")
+    if np.any(weights < 0):
+        raise ValueError("weights must be >= 0")
+
+
 def fit_factor_model(
     returns: NDArray[np.float64],
     factor_returns: NDArray[np.float64],
-    ages: NDArray[np.intp],
-    half_life: int | None,
+    weights: NDArray[np.float64],
     min_observations: int,
 ) -> FactorModelFit | None:
     """Per instrument (column of `returns`) the weighted least-squares regression of its
     return on a constant and the factor returns, or None if the fit is invalid.
 
-    The rows are returns, oldest first. The weight of a return is 0.5^(age / `half_life`),
-    its age in calendar sessions from its end session to the refit session (D4, D11 on #19);
-    with `half_life` None every weight is 1 (ordinary least squares, `ages` unused beyond
-    its length, which must be that of the returns).
-    Invalid with fewer than `min_observations` returns (D1 on #214; D2 on #278), or if the
+    The rows are returns, oldest first, with one weight each (`decay_weights`,
+    `equal_weights`); the fit knows no weighting scheme. A weight may be 0: the return is
+    excluded, as if its row were dropped (see `FactorModelFit`). Weights that are not one
+    value per return, not finite or negative are refused with a `ValueError`, before the
+    returns are counted. The returns and factor returns must be finite, also those of a
+    return with weight 0; the fit does not drop rows itself.
+    Invalid with fewer than `min_observations` returns with a positive weight (D1 on #214;
+    D2 on #278), or if the
     rank of the weighted design matrix [1, factor returns] is below 1 + the number of factors
     (D2 on #195): a factor with constant returns, exactly collinear factors, or too few
     returns. Then the split between constant and loadings is not unique, and the frozen split
     drives the residuals at later decisions.
     """
-    if len(returns) < min_observations:
+    _check_weights(weights, len(returns))
+    if np.count_nonzero(weights) < min_observations:
         return None
-    weights = np.ones(len(ages)) if half_life is None else 0.5 ** (ages / half_life)
     design = _weighted_design(factor_returns, weights)
     weighted_returns = returns * np.sqrt(weights)[:, None]
     coefficients, _, rank, _ = np.linalg.lstsq(design, weighted_returns, rcond=None)

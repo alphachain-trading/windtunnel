@@ -2,13 +2,14 @@
 call it. That an invalid fit gives None, and the fit's use by a strategy, are in
 `test_residual_pairs_trading`.
 
-Two instruments against two factors over five returns with ages 10, 8, 4, 2, 0 and
-half-life 2, so weights 1/32, 1/16, 1/4, 1/2, 1 (case b of `test_residual_pairs_trading`
-with ages and half-life doubled, so that they are not interchangeable). Each instrument's
-returns are its constant plus its loadings times the factor returns plus designed residual
-returns e with Σwe = 0 and Σwfe = 0 for both factors f (exact in fractions), so these are
-the result of the fit. The diagnostics come from an independent script in exact fractions
-(in PR #282), which shows that each variant named at a test changes its values.
+Two instruments against two factors over five returns with the weights of ages 10, 8, 4, 2, 0
+and half-life 2 (`decay_weights`), so weights 1/32, 1/16, 1/4, 1/2, 1 (case b of
+`test_residual_pairs_trading` with ages and half-life doubled, so that they are not
+interchangeable). Each instrument's returns are its constant plus its loadings times the
+factor returns plus designed residual returns e with Σwe = 0 and Σwfe = 0 for both factors f
+(exact in fractions), so these are the result of the fit. The diagnostics come from an
+independent script in exact fractions (in PR #282), which shows that each variant named at a
+test changes its values.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ from numpy.typing import NDArray
 from tests.synthetic_snapshots import build_snapshot
 from windtunnel.components import (
     FactorModelFit,
+    decay_weights,
+    equal_weights,
     fit_factor_model,
     log_returns,
     residual_returns,
@@ -57,7 +60,7 @@ RETURNS: Final = CONSTANTS + FACTOR_RETURNS @ LOADINGS.T + RESIDUAL_RETURNS
 
 
 def fitted(returns: NDArray[np.float64] = RETURNS) -> FactorModelFit:
-    fit = fit_factor_model(returns, FACTOR_RETURNS, AGES, half_life=2, min_observations=5)
+    fit = fit_factor_model(returns, FACTOR_RETURNS, decay_weights(AGES, 2), min_observations=5)
     assert fit is not None
     return fit
 
@@ -87,26 +90,37 @@ def test_the_fit_holds_the_designed_model_per_instrument() -> None:
     assert fit.residual_returns == pytest.approx(RESIDUAL_RETURNS, rel=REL)
 
 
-def test_the_fit_refuses_a_single_age_for_all_returns() -> None:
+def test_the_fit_refuses_a_single_weight_for_all_returns() -> None:
     # Not the one weight broadcast to every return, which would fit without weights.
-    with pytest.raises(ValueError, match="dimension"):
-        fit_factor_model(RETURNS, FACTOR_RETURNS, AGES[:1], half_life=2, min_observations=5)
+    with pytest.raises(ValueError, match="one value per return"):
+        fit_factor_model(RETURNS, FACTOR_RETURNS, equal_weights(1), min_observations=5)
 
 
-def ols_fit(ages: NDArray[np.intp] = AGES) -> FactorModelFit:
-    fit = fit_factor_model(RETURNS, FACTOR_RETURNS, ages, half_life=None, min_observations=5)
+def ols_fit() -> FactorModelFit:
+    fit = fit_factor_model(RETURNS, FACTOR_RETURNS, equal_weights(5), min_observations=5)
     assert fit is not None
     return fit
 
 
-def test_the_ols_fit_is_the_unit_weight_regression() -> None:
-    # #286. Ages 0 give the weights 0.5**0 = 1 exactly, so this is the "wls" path with unit
-    # weights, against the "ols" path with the real ages (not vacuous).
+def test_the_decay_weights_are_the_halved_powers_of_the_ages() -> None:
+    # Ages 10, 8, 4, 2, 0 at half-life 2 give exactly 1/32, 1/16, 1/4, 1/2, 1, and a ratio
+    # of age to half-life that is not an integer gives its power of 2 (age 3: 2^-1.5).
+    assert decay_weights(AGES, 2).tolist() == WEIGHTS
+    assert decay_weights(np.array([3]), 2).tolist() == [2**-1.5]
+    # Ages 0 give the weight 1 exactly, as `equal_weights`.
+    assert np.array_equal(decay_weights(AGES * 0, 2), equal_weights(5))
+
+
+def test_the_equal_weights_are_one_per_return() -> None:
+    assert equal_weights(5).tolist() == [1.0] * 5
+    assert equal_weights(5).dtype == np.float64
+    assert len(equal_weights(0)) == 0
+
+
+def test_the_equal_weight_fit_is_the_unit_weight_regression() -> None:
+    # #286, #289. The fit with `equal_weights`, against the independent least squares of
+    # [1, factors] on the raw returns.
     ols = ols_fit()
-    wls = fit_factor_model(RETURNS, FACTOR_RETURNS, AGES * 0, half_life=2, min_observations=5)
-    assert wls is not None
-    for name in ("weights", "constants", "loadings", "residual_returns"):
-        assert np.array_equal(getattr(ols, name), getattr(wls, name)), name
     # Against the independent least squares of [1, factors] on the raw returns.
     design = np.column_stack([np.ones(5), FACTOR_RETURNS])
     coefficients = np.linalg.lstsq(design, RETURNS, rcond=None)[0]
@@ -120,21 +134,10 @@ def test_the_ols_fit_is_the_unit_weight_regression() -> None:
     assert ols.r_squared == pytest.approx(expected, rel=REL)
 
 
-def test_the_ols_fit_ignores_the_ages() -> None:
-    reference = ols_fit()
-    for ages in (AGES[::-1].copy(), AGES * 0):
-        other = ols_fit(ages)
-        for name in ("weights", "constants", "loadings", "residual_returns"):
-            assert np.array_equal(getattr(other, name), getattr(reference, name)), name
-    # Only their number counts: a single age is refused as under "wls", not broadcast.
-    with pytest.raises(ValueError, match="dimension"):
-        fit_factor_model(RETURNS, FACTOR_RETURNS, AGES[:1], half_life=None, min_observations=5)
-
-
 def test_a_long_half_life_approaches_ols() -> None:
     ols, near = (
         ols_fit(),
-        fit_factor_model(RETURNS, FACTOR_RETURNS, AGES, half_life=10**12, min_observations=5),
+        fit_factor_model(RETURNS, FACTOR_RETURNS, decay_weights(AGES, 10**12), min_observations=5),
     )
     assert near is not None
     assert near.constants == pytest.approx(ols.constants, rel=REL)
@@ -146,11 +149,11 @@ def test_a_long_half_life_approaches_ols() -> None:
 
 
 def test_an_invalid_ols_fit_is_none() -> None:
-    assert fit_factor_model(RETURNS, FACTOR_RETURNS, AGES, None, min_observations=6) is None
+    assert fit_factor_model(RETURNS, FACTOR_RETURNS, equal_weights(5), min_observations=6) is None
     # A factor with constant returns: the rank is 2, below 1 + 2.
     constant = FACTOR_RETURNS.copy()
     constant[:, 1] = 0.01
-    assert fit_factor_model(RETURNS, constant, AGES, None, min_observations=5) is None
+    assert fit_factor_model(RETURNS, constant, equal_weights(5), min_observations=5) is None
 
 
 def test_residual_returns_apply_the_model_to_other_returns() -> None:
