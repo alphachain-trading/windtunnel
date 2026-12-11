@@ -779,12 +779,15 @@ def test_a_refit_needs_factor_model_min_observations_returns_in_the_factor_windo
 # MKT window returns under UNIT weights (Σe = 0, Σ MKT·e = 0, exact in fractions), solved
 # from the first three: so "ols" returns the designed model and "wls" with half_life 1 does
 # not. The cumulative residual returns of the factor window end at 0 at the anchor (to
-# rounding). Expected values from an independent numpy script (the scratch script in the
-# plan of #286), both kinds, level fit on the hedge window = the factor window:
+# rounding). Expected values from an independent numpy computation (a fit per leg on MKT,
+# cumulative residual levels, OLS level fit; a numpy script, not committed, derived from the
+# one in the collapsed plan of PR #287), both kinds, level fit on the hedge window = the
+# factor window. After the anchor the levels follow the FITTED model, so under "wls" they
+# drift from the designed steps by (c - c') + (b - b')·MKT per session:
 #   ols: β -1.276450511945393, mean 0.0010887372013651836, sd 0.0009941810219657454;
 #        z 03-13 -1.0951, 03-16 -5.1185 (open long), 03-17 -4.6156, 03-18 -1.0951: no close.
 #   wls: β -1.805547453950247, mean 0.001249744334663683, sd 0.0012957565197783943;
-#        z 03-13 0.1828, 03-16 -2.9042 (open long), 03-17 -2.5184, 03-18 0.1828: close.
+#        z 03-13 0.1828, 03-16 -2.5861 (open long), 03-17 -1.9201, 03-18 1.1372: close.
 # Wrong implementations: "ols" with decay weights gives the wls column; the intercept left
 # out gives a BBB loading of 1.2111.
 
@@ -860,8 +863,10 @@ def test_the_normalized_factor_model_group(
 
 # Case c under "ols" (#286), the configuration of the test above: the window of 03-06 holds
 # 4 returns < 5: no fit and no intent (without the count check the "ols" fit opens on
-# 03-17). The positive control from 03-05 holds 5 returns: β 0.5425930125 (independent
-# numpy script of the plan), open 03-17 (z-score under unit weights), no close by 03-19.
+# 03-17). The positive control from 03-05 holds 5 returns: β 0.5425930125, open 03-17
+# (z-score under unit weights), no close by 03-19. The value comes from an independent
+# numpy recomputation of the case (unit-weight fit, levels, OLS level fit), not from a
+# script in the plan; the plan only quotes the value.
 
 
 @pytest.mark.parametrize(
