@@ -50,6 +50,10 @@ markers = [
 python_version = "3.13"
 strict = true
 
+[tool.jupytext]
+notebook_metadata_filter = "-all"
+cell_metadata_filter = "-all"
+
 [tool.importlinter]
 root_packages = ["windtunnel", "tests", "demos"]
 include_external_packages = true
