@@ -7,9 +7,11 @@ sessions of the data view; a session is valid if both legs and every factor have
 between consecutive valid sessions, a multi-session return over invalid ones. Per leg one
 weighted least-squares regression on a constant and the factors' returns with decay
 weights (`"wls"`) or unit weights (`"ols"`; module `factor_model`); the cumulative residual
-returns start at 0 at the factor window's first valid session. The level fit runs on the
-cumulative residual returns in the hedge window: the last `hedge.lookback` calendar
-sessions, ending at the refit session.
+returns start at 0 at the factor window's first valid session. Under `"ols"` the residuals
+of the window sum to 0, so the cumulative residual returns end at 0 at the anchor and, under
+a `"frozen"` z-score, the z-score at the anchor is -mean/sd of the level fit. The level fit
+runs on the cumulative residual returns in the hedge window: the last `hedge.lookback`
+calendar sessions, ending at the refit session.
 Those cumulative residual returns keep the factor window's origin (D6, D14 on #212; D2 on
 #214). The level fit, the z-score of every `z_score` kind, the decisions with the unwind
 policy and the exits come from the pair signal (module `pair_signal`; #194, #215), on the

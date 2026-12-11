@@ -59,9 +59,7 @@ class WlsFactorModel:
 @dataclass(frozen=True, slots=True)
 class OlsFactorModel:
     """The parameter group `factor_model` of kind `"ols"` (#286): as `WlsFactorModel` with
-    unit weights, so without `half_life`. Under `"ols"` the cumulative residual returns of
-    the factor window end at 0 at the anchor, so under a `"frozen"` z-score the z-score at
-    the refit is -mean/sd of the level fit."""
+    unit weights, so without `half_life`."""
 
     factors: tuple[str, ...]
     lookback: int
@@ -78,7 +76,7 @@ class OlsFactorModel:
         }
 
 
-FactorModelParams = WlsFactorModel | OlsFactorModel
+type FactorModelParams = WlsFactorModel | OlsFactorModel
 
 
 def factor_model_param(value: ParamValue, pair: tuple[str, str]) -> FactorModelParams:
@@ -109,16 +107,19 @@ def _factor_model(group: Mapping[str, ParamValue], pair: tuple[str, str]) -> Fac
             f"min_observations must satisfy number of factors + 2 = {lower} <= "
             f"min_observations <= lookback ({lookback}), got {min_observations!r}"
         )
-    wls = group["kind"] == _WLS
-    half_life = int_param(group["half_life"], "half_life") if wls else None
-    if half_life is not None and half_life < 1:
+    if group["kind"] == _OLS:
+        _check_return_type(group["return_type"])
+        return OlsFactorModel(factors, lookback, min_observations)
+    half_life = int_param(group["half_life"], "half_life")
+    if half_life < 1:
         raise ValueError(f"half_life must be >= 1, got {half_life!r}")
-    return_type = group["return_type"]
+    _check_return_type(group["return_type"])
+    return WlsFactorModel(factors, lookback, min_observations, half_life)
+
+
+def _check_return_type(return_type: ParamValue) -> None:
     if not isinstance(return_type, str) or return_type not in _RETURN_TYPES:
         raise ValueError(f"return_type must be one of {list(_RETURN_TYPES)}, got {return_type!r}")
-    if half_life is None:
-        return OlsFactorModel(factors, lookback, min_observations)
-    return WlsFactorModel(factors, lookback, min_observations, half_life)
 
 
 def _factors(value: ParamValue, pair: tuple[str, str]) -> tuple[str, ...]:
