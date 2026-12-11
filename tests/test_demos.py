@@ -693,12 +693,18 @@ def _assert_one_day_and_all_days(shown: dict[str, Any]) -> None:
     for line, (label, values) in zip(all_days.lines, sums.items(), strict=True):
         assert line.get_label() == label
         assert _line(line)[1] == pytest.approx(100 * np.cumsum(values), abs=1e-9)
+    assert _slope(panel_5.lines[0]) == pytest.approx(loadings[1], rel=1e-9)
+    assert _through(panel_5.lines[0]) == pytest.approx(
+        _weighted_mean(_dots(panel_5.collections[0])), abs=1e-9
+    )
     x, y = _line(panel_5.lines[1])
     assert x.tolist() == pytest.approx([_dots(panel_5.collections[0])[0][day]] * 2, rel=1e-9)
     assert y[1] - y[0] == pytest.approx(100 * residuals[day], rel=1e-9)
     x, y = _line(steps.lines[1])
-    assert list(x) == list(window.index[day - 1 : day + 1])
-    assert y[1] - y[0] == pytest.approx(100 * residuals[day], rel=1e-9)
+    assert list(x) == [window.index[day]] * 2
+    assert y == pytest.approx(
+        100 * np.array([residuals[:day].sum(), residuals[: day + 1].sum()]), abs=1e-9
+    )
 
 
 def _assert_the_refits(shown: dict[str, Any]) -> None:

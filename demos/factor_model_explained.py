@@ -305,9 +305,9 @@ parts = pd.DataFrame(
     },
     index=window.index,
 )
-residual = parts["residual return"]
-cumulative = residual.cumsum()
-day = int(np.argmax(np.abs(residual)))  # its row
+model_residual_returns = parts["residual return"]
+cumulative = model_residual_returns.cumsum()
+day = int(np.argmax(np.abs(model_residual_returns)))  # its row
 
 fig_day = Figure(figsize=(12, 4), layout="constrained")
 ax_bars, ax_line, ax_step = fig_day.subplots(1, 3)
@@ -325,15 +325,23 @@ ax_bars.set(title=f"{INSTRUMENT} on {window.index[day]}", ylabel="%")
 x_5, y_5 = points[4]
 draw_points(ax_line, points[4], model.weights, "tab:blue", "o")
 draw_line(ax_line, points[4], model.weights, slopes[4], "black", "slope ")
-line_at_day = y_5[day] - model.residual_returns[day, 0]
+of_day = model_residual_returns.iloc[day]
+line_at_day = y_5[day] - of_day
 ax_line.plot([100 * x_5[day]] * 2, [100 * line_at_day, 100 * y_5[day]], "o-", color="tab:red")
 ax_line.set(title="its distance to the line", xlabel=f"{SECTOR} without {MARKET}, %")
 ax_step.plot(cumulative.index, 100 * cumulative, linewidth=0.8)
-ax_step.plot(cumulative.index[day - 1 : day + 1], 100 * cumulative.iloc[day - 1 : day + 1],
-             color="tab:red", linewidth=2.5)  # fmt: skip
+step = [cumulative.iloc[day] - of_day, cumulative.iloc[day]]
+ax_step.plot(
+    [cumulative.index[day]] * 2, [100 * level for level in step], color="tab:red", linewidth=2.5
+)
 ax_step.set(title="its step in the cumulative residual return", ylabel="%")
 ax_step.tick_params(axis="x", rotation=30)
-print(split.to_string(float_format="{:+.2f} %".format))
+own = 100 * window.iloc[day][[MARKET, SECTOR]]
+print(
+    pd.DataFrame({"part": split, "own return": own}, index=split.index).to_string(
+        float_format="{:+.2f} %".format, na_rep=""
+    )
+)
 fig_day  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
@@ -372,18 +380,18 @@ fig_all_days  # noqa: B018  # the cell's output in Jupyter
 # %%
 fig_leftover = Figure(figsize=(11, 4), layout="constrained")
 ax_histogram, ax_volatility = fig_leftover.subplots(1, 2)
-ax_histogram.hist(100 * residual, bins=40, density=True, alpha=0.7)
+ax_histogram.hist(100 * model_residual_returns, bins=40, density=True, alpha=0.7)
 low, high = ax_histogram.get_xlim()
 grid = np.linspace(low, high, 200)
-mean, sd = 100 * float(residual.mean()), 100 * float(residual.std())
+mean, sd = 100 * float(model_residual_returns.mean()), 100 * float(model_residual_returns.std())
 bell = np.exp(-(((grid - mean) / sd) ** 2) / 2) / (sd * np.sqrt(2 * np.pi))
 ax_histogram.plot(grid, bell, color="gray")
 ax_histogram.set(title="residual returns", xlabel="%", ylabel="share of days per %")
-rolling = residual.rolling(21).std() * np.sqrt(252)
+rolling = model_residual_returns.rolling(21).std() * np.sqrt(252)
 ax_volatility.plot(rolling.index, 100 * rolling)
 ax_volatility.set(title="volatility of the last 21 returns", ylabel="% per year", ylim=(0, None))
 ax_volatility.tick_params(axis="x", rotation=30)
-noise = 2 / np.sqrt(len(residual))
+noise = 2 / np.sqrt(len(model_residual_returns))
 print(
     pd.Series(
         {
@@ -404,9 +412,9 @@ fig_leftover  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
 # Most residual returns are small, and a few are larger than a bell curve (grey) of the same
-# spread allows. The table describes this one year; chance alone moves an autocorrelation within
-# about the ± shown, and now and then beyond it. Whether residual returns can be predicted is
-# not asked here.
+# spread allows; their volatility changes over the year. The table describes this one year;
+# chance alone moves an autocorrelation within about the ± shown, and now and then beyond it.
+# Whether residual returns can be predicted is not asked here.
 #
 # [Kurtosis](https://en.wikipedia.org/wiki/Kurtosis) ·
 # [autocorrelation](https://en.wikipedia.org/wiki/Autocorrelation)
@@ -430,7 +438,7 @@ for refit, color, marker in zip(
 fig_far_apart  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# The slopes on the market (panels 1 and 2) clearly differ between the three years. The two
+# The slopes on the market (panels 1 and 2) are clearly lower in 2024 than in 2017. The two
 # loadings (panels 4 and 5) differ by little more than their standard errors, so three fits do
 # not show whether they moved; cell 8 looks at all of them.
 #
@@ -474,7 +482,8 @@ fig_calm  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # One month later the oldest days have dropped out (red crosses), new ones have come in (blue
 # triangles), and the rest (grey) count less. The new days visibly tilt the lines of panels 1
-# and 2; the two loadings (panels 4 and 5, drawn for the newer fit) barely change.
+# and 2; the two loadings, the numbers in panels 4 and 5 (drawn for the newer fit), barely
+# change.
 #
 # [Moving window](https://en.wikipedia.org/wiki/Moving_average)
 
