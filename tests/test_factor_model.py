@@ -237,3 +237,134 @@ def test_the_result_is_a_read_only_copy() -> None:
     ):
         with pytest.raises(ValueError, match="read-only"):
             getattr(fit, name)[0] = 0.0
+
+
+# #289. The designed case with the weight of the interior return 2 set to 0: the values of an
+# independent script in numpy (normal equations, no windtunnel import) on the other four
+# returns. Per diagnostic the values of the two instruments.
+ZERO_WEIGHTS: Final = np.array([1 / 32, 1 / 16, 0.0, 1 / 2, 1.0])
+ZERO_WEIGHT_VALUES: Final = {
+    # Not over all five returns: standard deviation 0.0013132 against 0.0010382 (n = 5 instead
+    # of 4 in n / (n - 1 - m)), constant standard error 0.0010081 against 0.0007970.
+    "constants": [0.0017373366013071882, -0.0018525326797385676],
+    "loadings": [
+        [1.2816993464052286, 0.48876633986928136],
+        [0.8163398692810452, -0.30224673202614316],
+    ],
+    "effective_sample_size": 2.024124513618677,
+    "r_squared": [0.9984724217405628, 0.9676112246048509],
+    "residual_standard_deviation": [0.0013131888475685608, 0.0021622333610827158],
+    "constant_standard_errors": [0.0010080715549297215, 0.0016598419568239291],
+    # Not over all five residual returns (-0.302), or with the excluded residual set to 0
+    # or its pairs masked instead of the neighbours joined (-0.473, -0.428 of the lag-1).
+    "residual_return_skewness": [-0.7428968, 0.7428968],
+    "residual_return_excess_kurtosis": [-0.88428406, -0.88428406],
+    "residual_return_autocorrelation": [-0.57173651, -0.57173651],
+    "squared_residual_return_autocorrelation": [-0.23664324, -0.23664324],
+}
+
+
+def zero_weight_fit() -> FactorModelFit:
+    fit = fit_factor_model(RETURNS, FACTOR_RETURNS, ZERO_WEIGHTS, min_observations=4)
+    assert fit is not None
+    return fit
+
+
+@pytest.mark.parametrize("name", list(ZERO_WEIGHT_VALUES))
+def test_a_return_with_weight_0_is_left_out_of_every_diagnostic(name: str) -> None:
+    assert getattr(zero_weight_fit(), name) == pytest.approx(
+        np.array(ZERO_WEIGHT_VALUES[name]), rel=1e-7
+    )
+
+
+def test_the_residual_return_of_a_return_with_weight_0_is_kept() -> None:
+    # The strategy cumulates every row: the excluded return's residual is its value minus the
+    # constant and the loadings times its factor returns.
+    residuals = zero_weight_fit().residual_returns
+    assert residuals.shape == (5, 2)
+    assert residuals[2] == pytest.approx([-0.0041013071895424835, -0.0008202614379084899], rel=1e-7)
+    fit = zero_weight_fit()
+    expected = RETURNS - fit.constants - FACTOR_RETURNS @ fit.loadings.T
+    assert residuals == pytest.approx(expected, rel=REL)
+
+
+def test_a_weight_of_0_equals_dropping_the_return() -> None:
+    rng = np.random.default_rng(0)
+    factors, returns = rng.normal(0, 0.01, (12, 2)), rng.normal(0, 0.01, (12, 2))
+    weights = decay_weights(np.arange(12)[::-1], 3)
+    zeroed = weights.copy()
+    # The edge return 0 and the adjacent interior returns 5 and 6.
+    excluded = [0, 5, 6]
+    zeroed[excluded] = 0.0
+    kept = np.setdiff1d(np.arange(12), excluded)
+    with_zeros = fit_factor_model(returns, factors, zeroed, min_observations=9)
+    dropped = fit_factor_model(returns[kept], factors[kept], weights[kept], min_observations=9)
+    assert with_zeros is not None and dropped is not None
+    assert with_zeros.constants == pytest.approx(dropped.constants, rel=REL)
+    assert with_zeros.loadings == pytest.approx(dropped.loadings, rel=REL)
+    assert with_zeros.residual_returns[kept] == pytest.approx(dropped.residual_returns, rel=REL)
+    for name in (*DIAGNOSTICS, "effective_sample_size"):
+        assert getattr(with_zeros, name) == pytest.approx(getattr(dropped, name), rel=REL), name
+    # Positive control: with weight 1 instead of 0 on return 5 the fit is another one.
+    restored = zeroed.copy()
+    restored[5] = weights[5]
+    other = fit_factor_model(returns, factors, restored, min_observations=9)
+    assert other is not None
+    assert not np.allclose(other.constants, dropped.constants, rtol=1e-3)
+
+
+def test_min_observations_counts_the_returns_with_a_positive_weight() -> None:
+    weights = np.array([0.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+    returns = np.vstack([RETURNS, RETURNS[:1]])
+    factors = np.vstack([FACTOR_RETURNS, FACTOR_RETURNS[:1]])
+    assert fit_factor_model(returns, factors, weights, min_observations=6) is None
+    assert fit_factor_model(returns, factors, weights, min_observations=5) is not None
+
+
+def test_a_fit_without_a_positive_weight_or_without_returns_is_none() -> None:
+    assert fit_factor_model(RETURNS, FACTOR_RETURNS, np.zeros(5), min_observations=0) is None
+    # A refit window with 0 or 1 valid sessions has no return.
+    assert (
+        fit_factor_model(RETURNS[:0], FACTOR_RETURNS[:0], np.zeros(0), min_observations=0) is None
+    )
+
+
+def test_weights_that_remove_the_rank_give_no_fit() -> None:
+    # Two positive weights: the rank is 2, below 1 + 2.
+    weights = np.array([0.0, 0.0, 0.0, 1.0, 1.0])
+    assert fit_factor_model(RETURNS, FACTOR_RETURNS, weights, min_observations=0) is None
+    # A factor that varies only in an excluded return: the design has rank 3, the weighted one 2.
+    factors = FACTOR_RETURNS.copy()
+    factors[:, 1] = 0.01
+    factors[0, 1] = 0.05
+    assert fit_factor_model(RETURNS, factors, equal_weights(5), min_observations=0) is not None
+    weights = np.array([0.0, 1.0, 1.0, 1.0, 1.0])
+    assert fit_factor_model(RETURNS, factors, weights, min_observations=0) is None
+
+
+@pytest.mark.parametrize(
+    ("weights", "message"),
+    [
+        (np.array([1.0, 1.0, 1.0, 1.0, -1e-12]), "weights must be >= 0"),
+        (np.array([np.nan, 1.0, 1.0, 1.0, 1.0]), "weights must be finite"),
+        (np.array([1.0, 1.0, 1.0, 1.0, np.nan]), "weights must be finite"),
+        (np.array([1.0, 1.0, 1.0, 1.0, np.inf]), "weights must be finite"),
+        (np.array([1.0, 1.0, 1.0, 1.0, -np.inf]), "weights must be finite"),
+        (np.ones(1), "weights must hold one value per return"),
+        (np.ones(6), "weights must hold one value per return"),
+        (np.ones((5, 1)), "weights must hold one value per return"),
+    ],
+)
+def test_the_fit_refuses_weights_that_are_not_one_finite_value_per_return(
+    weights: NDArray[np.float64], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        fit_factor_model(RETURNS, FACTOR_RETURNS, weights, min_observations=5)
+
+
+def test_the_weights_are_checked_before_the_returns_are_counted() -> None:
+    # One weight against min_observations 5 is a refusal, not a silent None.
+    with pytest.raises(ValueError, match="one value per return"):
+        fit_factor_model(RETURNS[:1], FACTOR_RETURNS[:1], np.ones(2), min_observations=5)
+    with pytest.raises(ValueError, match="finite"):
+        fit_factor_model(RETURNS[:2], FACTOR_RETURNS[:2], np.array([1.0, np.nan]), 5)
