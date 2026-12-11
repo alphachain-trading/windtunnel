@@ -35,6 +35,7 @@ from windtunnel import engine
 from windtunnel.components import (
     FactorModelFit,
     decay_weights,
+    equal_weights,
     fit_factor_model,
     log_returns,
     residual_returns,
@@ -57,10 +58,11 @@ BANKS = ("JPM", "BAC", "WFC", "C", "GS", "MS", "USB", "PNC")
 MARKET, SECTOR = "SPY", "XLF"
 PERIOD_START = Session(date(2014, 10, 1))
 PERIOD_END = Session(date(2025, 12, 31))
-# The fit: so many returns, at least so many of them, and the decay half-life in sessions.
+# The fit: so many returns, at least so many of them, and the decay half-life in sessions
+# (None: every return counts the same).
 LOOKBACK = 252
 MIN_OBSERVATIONS = 250
-HALF_LIFE = 126
+HALF_LIFE: int | None = 126
 # The refits shown, chosen by the calendar before any result.
 FAR_APART = (date(2017, 12, 29), date(2021, 12, 31), date(2024, 12, 31))
 ADJACENT = {
@@ -113,10 +115,14 @@ def window_of(refit: date, name: str = INSTRUMENT) -> pd.DataFrame:
 
 def fit(window: pd.DataFrame, y: str, x: Sequence[str]) -> FactorModelFit:
     """The weighted regression of one column of a window on others."""
+    if HALF_LIFE is None:
+        weights = equal_weights(len(window))
+    else:
+        weights = decay_weights(window["age"].to_numpy(), HALF_LIFE)
     result = fit_factor_model(
         window[[y]].to_numpy(),
         window[list(x)].to_numpy(),
-        decay_weights(window["age"].to_numpy(), HALF_LIFE),
+        weights,
         MIN_OBSERVATIONS,
     )
     if result is None:
@@ -306,7 +312,8 @@ fig_weights  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
 # A day's weight halves every 126 sessions, so recent days count more. The fit uses a full year
-# of returns, but is only about as precise as one on n_eff equally weighted returns.
+# of returns, but is only about as precise as one on n_eff equally weighted returns. With
+# `HALF_LIFE = None` in cell 0, every day counts the same.
 #
 # [Exponential decay](https://en.wikipedia.org/wiki/Exponential_decay) ·
 # [effective sample size](https://en.wikipedia.org/wiki/Effective_sample_size)
@@ -439,7 +446,7 @@ noise = 2 / np.sqrt(len(model_residual_returns))
 print(
     pd.Series(
         {
-            "volatility per year, recent days count more": (
+            "volatility per year, weighted as in the fit": (
                 f"{model.residual_standard_deviation[0] * np.sqrt(252):.1%}"
             ),
             "skewness": f"{model.residual_return_skewness[0]:+.2f}",
@@ -739,4 +746,5 @@ fig_last  # noqa: B018  # the cell's output in Jupyter
 # - `INSTRUMENT = "JPM"`: one of XLF's largest holdings, so XLF partly is JPM and the loading
 #   on it is inflated.
 # - `HALF_LIFE = 21`: only recent days count; n_eff shrinks and the slopes jump around.
+# - `HALF_LIFE = None`: every day counts the same, also in the fits of the other cells.
 # - `SHOWN = date(2020, 3, 31)`: the year that ends in the Covid crash.
