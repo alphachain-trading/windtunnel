@@ -667,9 +667,9 @@ def _assert_the_model_and_its_panels(shown: dict[str, Any]) -> None:
 
 def _assert_one_day_and_all_days(shown: dict[str, Any]) -> None:
     """Cell 4: one residual return as a bar, a distance and a step; the parts of every day."""
-    model, window, day = shown["model"], shown["window"], shown["day"]
+    model, window = shown["model"], shown["window"]
     residuals = model.residual_returns[:, 0]
-    assert abs(residuals[day]) == abs(residuals).max()
+    day = int(np.argmax(abs(residuals)))  # DAY is None: the largest residual return
     assert shown["parts"].sum(axis=1).to_numpy() == pytest.approx(
         window["PNC"].to_numpy(), abs=1e-12
     )
@@ -690,7 +690,14 @@ def _assert_one_day_and_all_days(shown: dict[str, Any]) -> None:
     assert labels == [f"{height:+.2f}" for height in [*heights, sum(heights)]]
     (all_days,) = shown["fig_all_days"].axes
     sums = {"PNC": window["PNC"].to_numpy(), **parts}
-    for line, (label, values) in zip(all_days.lines, sums.items(), strict=True):
+    labels = [
+        "PNC",
+        "constant",
+        f"SPY part ({loadings[0]:+.2f} \u00d7 SPY)",
+        f"XLF part ({loadings[1]:+.2f} \u00d7 XLF)",
+        "residual return",
+    ]
+    for line, label, values in zip(all_days.lines, labels, sums.values(), strict=True):
         assert line.get_label() == label
         assert _line(line)[1] == pytest.approx(100 * np.cumsum(values), abs=1e-9)
     assert _slope(panel_5.lines[0]) == pytest.approx(loadings[1], rel=1e-9)

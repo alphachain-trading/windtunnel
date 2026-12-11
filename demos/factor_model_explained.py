@@ -48,7 +48,8 @@ from windtunnel.snapshot import SnapshotRequest, YfinanceParameters, find_snapsh
 # %% [markdown]
 # ## 0. Parameters
 #
-# The one cell to change. `INSTRUMENT` is one of `BANKS`.
+# The cell to change; cell 4 has one more parameter, the day it shows. `INSTRUMENT` is one of
+# `BANKS`.
 
 # %%
 INSTRUMENT = "PNC"
@@ -325,49 +326,67 @@ parts = pd.DataFrame(
 )
 model_residual_returns = parts["residual return"]
 cumulative = model_residual_returns.cumsum()
-day = int(np.argmax(np.abs(model_residual_returns)))  # its row
-
-fig_day = Figure(figsize=(12, 4), layout="constrained")
-ax_bars, ax_line, ax_step = fig_day.subplots(1, 3)
-split = 100 * parts.iloc[day]
 colors = ["tab:gray", "tab:orange", "tab:green", "tab:red"]
-ax_bars.bar(split.index, split, bottom=split.cumsum() - split, color=colors)
-ax_bars.bar([INSTRUMENT], [float(split.sum())], color="tab:blue")
-bars = {**split, INSTRUMENT: split.sum()}
-ax_bars.set_xticks(
-    range(len(bars)),
-    [f"{name.replace(' ', '\n')}\n{value:+.2f}" for name, value in bars.items()],
-)
-ax_bars.axhline(0, color="black", linewidth=0.6)
-ax_bars.set(title=f"{INSTRUMENT} on {window.index[day]}", ylabel="%")
-x_5, y_5 = points[4]
-draw_points(ax_line, points[4], model.weights, "tab:blue", "o")
-draw_line(ax_line, points[4], model.weights, slopes[4], "black", "slope ")
-of_day = model_residual_returns.iloc[day]
-line_at_day = y_5[day] - of_day
-ax_line.plot([100 * x_5[day]] * 2, [100 * line_at_day, 100 * y_5[day]], "o-", color="tab:red")
-ax_line.set(title="its distance to the line", xlabel=f"{SECTOR} | {MARKET}, %")
-ax_step.plot(cumulative.index, 100 * cumulative, linewidth=0.8)
-step = [cumulative.iloc[day] - of_day, cumulative.iloc[day]]
-ax_step.plot(
-    [cumulative.index[day]] * 2, [100 * level for level in step], color="tab:red", linewidth=2.5
-)
-ax_step.set(title="its step in the cumulative residual return", ylabel="%")
-ax_step.tick_params(axis="x", rotation=30)
-own = 100 * window.iloc[day][[MARKET, SECTOR]]
-print(
-    pd.DataFrame({"part": split, "own return": own}, index=split.index).to_string(
-        float_format="{:+.2f} %".format, na_rep=""
+# The parts are PNC's, not the ETFs' own returns.
+part_names = {MARKET: f"{MARKET} part", SECTOR: f"{SECTOR} part"}
+
+
+def show_day(day: int | None) -> Figure:
+    """One day's return in three pictures, and its parts as a printed table. The day is its
+    index in the window; None is the day with the largest residual return."""
+    last = len(window) - 1
+    row = int(np.argmax(np.abs(model_residual_returns))) if day is None else day
+    if not 0 <= row <= last:
+        raise ValueError(
+            f"no day {row}: the window has 0 ({window.index[0]}) to {last} ({window.index[-1]})"
+        )
+    figure = Figure(figsize=(12, 4), layout="constrained")
+    ax_bars, ax_line, ax_step = figure.subplots(1, 3)
+    split = 100 * parts.iloc[row]
+    ax_bars.bar(split.index, split, bottom=split.cumsum() - split, color=colors)
+    ax_bars.bar([INSTRUMENT], [float(split.sum())], color="tab:blue")
+    bars = {**split.rename(part_names), INSTRUMENT: split.sum()}
+    ax_bars.set_xticks(
+        range(len(bars)),
+        [f"{name.replace(' ', '\n')}\n{value:+.2f}" for name, value in bars.items()],
     )
-)
+    ax_bars.axhline(0, color="black", linewidth=0.6)
+    ax_bars.set(title=f"{INSTRUMENT} on {window.index[row]} (day {row})", ylabel="%")
+    x_5, y_5 = points[4]
+    draw_points(ax_line, points[4], model.weights, age_colors, "o")
+    draw_line(ax_line, points[4], model.weights, slopes[4], "black", "slope ")
+    of_day = model_residual_returns.iloc[row]
+    line_at_day = y_5[row] - of_day
+    ax_line.plot([100 * x_5[row]] * 2, [100 * line_at_day, 100 * y_5[row]], "-", color="tab:red")
+    ax_line.set(title="its distance to the line", xlabel=f"{SECTOR} | {MARKET}, %")
+    ax_step.plot(cumulative.index, 100 * cumulative, linewidth=0.8)
+    step = [cumulative.iloc[row] - of_day, cumulative.iloc[row]]
+    ax_step.plot(
+        [cumulative.index[row]] * 2, [100 * level for level in step], color="tab:red", linewidth=2.5
+    )
+    ax_step.set(title="its step in the cumulative residual return", ylabel="%")
+    ax_step.tick_params(axis="x", rotation=30)
+    own = 100 * window.iloc[row][[MARKET, SECTOR]]
+    print(
+        pd.DataFrame({"part": split, "own return": own}, index=split.index).to_string(
+            float_format="{:+.2f} %".format, na_rep=""
+        )
+    )
+    return figure
+
+
+# %%
+# The day: its index in the window, 0 is the oldest; None: the largest residual return.
+DAY: int | None = None
+fig_day = show_day(DAY)
 fig_day  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# On the day with the largest residual return, the constant, SPY and XLF explain their parts of
-# PNC's return, and the rest is the residual return. SPY's loading is negative, so its bar
-# points against SPY's own move. The red mark is the same number in all three pictures, each on
-# its own scale: the bar, the distance to the line of panel 5, and the step of the **cumulative
-# residual return**.
+# On the day shown, by default the one with the largest residual return, the constant, SPY and
+# XLF explain their parts of PNC's return, and the rest is the residual return. SPY's loading
+# is negative, so its bar points against SPY's own move. The red mark is the same number in
+# all three pictures, each on its own scale: the bar, the distance to the line of panel 5, and
+# the step of the **cumulative residual return**.
 #
 # [Errors and residuals](https://en.wikipedia.org/wiki/Errors_and_residuals)
 
@@ -375,13 +394,17 @@ fig_day  # noqa: B018  # the cell's output in Jupyter
 fig_all_days = Figure(figsize=(10, 4), layout="constrained")
 ax = fig_all_days.subplots()
 ax.plot(window.index, 100 * window[INSTRUMENT].cumsum(), color="tab:blue", label=INSTRUMENT)
+part_labels = {
+    MARKET: f"{MARKET} part ({model.loadings[0, 0]:+.2f} \u00d7 {MARKET})",
+    SECTOR: f"{SECTOR} part ({model.loadings[0, 1]:+.2f} \u00d7 {SECTOR})",
+}
 for (kind, part), color in zip(parts.items(), colors, strict=True):
     ax.plot(
         part.index,
         100 * part.cumsum(),
         linewidth=0.9,
         color=color,
-        label=str(kind),
+        label=part_labels.get(str(kind), str(kind)),
         linestyle="--" if kind == "constant" else "-",
     )
 ax.set_ylabel("sum of log returns, %")
@@ -389,8 +412,11 @@ ax.legend()
 fig_all_days  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# The parts add up to PNC's return on every single day, so their running sums add up too. The
-# red line is the cumulative residual return.
+# Each line is the running sum of one part of PNC's return as split above: the constant, the
+# SPY part (the loading times SPY's return), the XLF part and the residual return; they are not
+# the ETFs' own returns. The SPY part stays nearly flat because its loading is small, here even
+# negative. The parts add up to PNC's return on every single day, so their running sums add up
+# too. The red line is the cumulative residual return.
 
 # %% [markdown]
 # ## 5. What does the leftover look like?
