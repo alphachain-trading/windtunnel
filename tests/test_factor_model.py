@@ -93,6 +93,66 @@ def test_the_fit_refuses_a_single_age_for_all_returns() -> None:
         fit_factor_model(RETURNS, FACTOR_RETURNS, AGES[:1], half_life=2, min_observations=5)
 
 
+def ols_fit(ages: NDArray[np.intp] = AGES) -> FactorModelFit:
+    fit = fit_factor_model(RETURNS, FACTOR_RETURNS, ages, half_life=None, min_observations=5)
+    assert fit is not None
+    return fit
+
+
+def test_the_ols_fit_is_the_unit_weight_regression() -> None:
+    # #286. Ages 0 give the weights 0.5**0 = 1 exactly, so this is the "wls" path with unit
+    # weights, against the "ols" path with the real ages (not vacuous).
+    ols = ols_fit()
+    wls = fit_factor_model(RETURNS, FACTOR_RETURNS, AGES * 0, half_life=2, min_observations=5)
+    assert wls is not None
+    for name in ("weights", "constants", "loadings", "residual_returns"):
+        assert np.array_equal(getattr(ols, name), getattr(wls, name)), name
+    # Against the independent least squares of [1, factors] on the raw returns.
+    design = np.column_stack([np.ones(5), FACTOR_RETURNS])
+    coefficients = np.linalg.lstsq(design, RETURNS, rcond=None)[0]
+    assert np.array_equal(ols.constants, coefficients[0])
+    assert np.array_equal(ols.loadings, coefficients[1:].T)
+    assert ols.weights.tolist() == [1.0] * 5
+    assert ols.effective_sample_size == 5.0
+    residuals = RETURNS - design @ coefficients
+    centred = RETURNS - RETURNS.mean(axis=0)
+    expected = 1 - (residuals**2).sum(axis=0) / (centred**2).sum(axis=0)
+    assert ols.r_squared == pytest.approx(expected, rel=REL)
+
+
+def test_the_ols_fit_ignores_the_ages() -> None:
+    reference = ols_fit()
+    for ages in (AGES[::-1].copy(), AGES * 0):
+        other = ols_fit(ages)
+        for name in ("weights", "constants", "loadings", "residual_returns"):
+            assert np.array_equal(getattr(other, name), getattr(reference, name)), name
+    # Only their number counts: a single age is refused as under "wls", not broadcast.
+    with pytest.raises(ValueError, match="dimension"):
+        fit_factor_model(RETURNS, FACTOR_RETURNS, AGES[:1], half_life=None, min_observations=5)
+
+
+def test_a_long_half_life_approaches_ols() -> None:
+    ols, near = (
+        ols_fit(),
+        fit_factor_model(RETURNS, FACTOR_RETURNS, AGES, half_life=10**12, min_observations=5),
+    )
+    assert near is not None
+    assert near.constants == pytest.approx(ols.constants, rel=REL)
+    assert near.loadings == pytest.approx(ols.loadings, rel=REL)
+    for name in (*DIAGNOSTICS, "effective_sample_size"):
+        assert getattr(near, name) == pytest.approx(getattr(ols, name), rel=REL), name
+    # Not vacuous: a short half-life moves the loadings.
+    assert not np.allclose(fitted().loadings, ols.loadings, rtol=1e-3)
+
+
+def test_an_invalid_ols_fit_is_none() -> None:
+    assert fit_factor_model(RETURNS, FACTOR_RETURNS, AGES, None, min_observations=6) is None
+    # A factor with constant returns: the rank is 2, below 1 + 2.
+    constant = FACTOR_RETURNS.copy()
+    constant[:, 1] = 0.01
+    assert fit_factor_model(RETURNS, constant, AGES, None, min_observations=5) is None
+
+
 def test_residual_returns_apply_the_model_to_other_returns() -> None:
     # Out of sample: 0.03 - 0.001 - 1.2·0.01 - 0.5·0.02 = 0.007 and
     # -0.01 + 0.002 - 0.8·0.01 + 0.3·0.02 = -0.01.
