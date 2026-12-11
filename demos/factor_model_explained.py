@@ -155,9 +155,11 @@ fig_prices  # noqa: B018  # the cell's output in Jupyter
 
 
 # %%
-def panel_points(
-    window: pd.DataFrame, coordinates: pd.DataFrame
-) -> list[tuple[NDArray[np.float64], NDArray[np.float64]]]:
+# The x and y of a panel's dots.
+type Points = tuple[NDArray[np.float64], NDArray[np.float64]]
+
+
+def panel_points(window: pd.DataFrame, coordinates: pd.DataFrame) -> list[Points]:
     """The x and y of the window's returns in the five panels. In panels 4 and 5 the other
     factor is taken out as the window `coordinates` fits it."""
     name = str(window.columns[0])
@@ -208,14 +210,13 @@ def panel_axes(figure: Figure) -> list[Axes]:
 
 def draw_line(
     ax: Axes,
-    window: pd.DataFrame,
-    points: tuple[NDArray[np.float64], NDArray[np.float64]],
+    points: Points,
+    weights: NDArray[np.float64],
     slope: float,
     color: str,
     label: str,
 ) -> None:
     """A fit's line: its slope through the weighted mean of its points, as any fitted line."""
-    weights = 0.5 ** (window["age"].to_numpy() / HALF_LIFE)
     x, y = (100 * float(np.average(values, weights=weights)) for values in points)
     ax.axline((x, y), slope=slope, color=color, linewidth=1.2, label=f"{label}{slope:.2f}")
     ax.legend(loc="upper left", fontsize="small")
@@ -223,13 +224,12 @@ def draw_line(
 
 def draw_points(
     ax: Axes,
-    points: tuple[NDArray[np.float64], NDArray[np.float64]],
-    ages: pd.Series,
+    points: Points,
+    weights: NDArray[np.float64],
     color: str,
     marker: str,
 ) -> None:
     """Size and opacity show the weight."""
-    weights = 0.5 ** (ages.to_numpy() / HALF_LIFE)
     x, y = points
     ax.scatter(
         100 * x,
@@ -246,8 +246,8 @@ slopes = panel_slopes(window)
 points = panel_points(window, window)
 fig_panels = Figure(figsize=(12, 7), layout="constrained")
 for ax, at, slope in zip(panel_axes(fig_panels), points, slopes, strict=True):
-    draw_points(ax, at, window["age"], "tab:blue", "o")
-    draw_line(ax, window, at, slope, "black", "slope ")
+    draw_points(ax, at, model.weights, "tab:blue", "o")
+    draw_line(ax, at, model.weights, slope, "black", "slope ")
 fig_panels.suptitle(f"{INSTRUMENT}, fit of {SHOWN}")
 print(
     pd.DataFrame(
@@ -301,13 +301,13 @@ parts = pd.DataFrame(
         "constant": model.constants[0],
         MARKET: model.loadings[0, 0] * window[MARKET],
         SECTOR: model.loadings[0, 1] * window[SECTOR],
-        "residual": model.residual_returns[:, 0],
+        "residual return": model.residual_returns[:, 0],
     },
     index=window.index,
 )
-cumulative = parts["residual"].cumsum()
-day = int(np.argmax(np.abs(model.residual_returns[:, 0])))
-DAY = window.index[day]
+residual = parts["residual return"]
+cumulative = residual.cumsum()
+day = int(np.argmax(np.abs(residual)))  # its row
 
 fig_day = Figure(figsize=(12, 4), layout="constrained")
 ax_bars, ax_line, ax_step = fig_day.subplots(1, 3)
@@ -315,11 +315,16 @@ split = 100 * parts.iloc[day]
 colors = ["tab:gray", "tab:orange", "tab:green", "tab:red"]
 ax_bars.bar(split.index, split, bottom=split.cumsum() - split, color=colors)
 ax_bars.bar([INSTRUMENT], [float(split.sum())], color="tab:blue")
+bars = {**split, INSTRUMENT: split.sum()}
+ax_bars.set_xticks(
+    range(len(bars)),
+    [f"{name.replace(' ', '\n')}\n{value:+.2f}" for name, value in bars.items()],
+)
 ax_bars.axhline(0, color="black", linewidth=0.6)
-ax_bars.set(title=f"{INSTRUMENT} on {DAY}", ylabel="%")
+ax_bars.set(title=f"{INSTRUMENT} on {window.index[day]}", ylabel="%")
 x_5, y_5 = points[4]
-draw_points(ax_line, points[4], window["age"], "tab:blue", "o")
-draw_line(ax_line, window, points[4], slopes[4], "black", "slope ")
+draw_points(ax_line, points[4], model.weights, "tab:blue", "o")
+draw_line(ax_line, points[4], model.weights, slopes[4], "black", "slope ")
 line_at_day = y_5[day] - model.residual_returns[day, 0]
 ax_line.plot([100 * x_5[day]] * 2, [100 * line_at_day, 100 * y_5[day]], "o-", color="tab:red")
 ax_line.set(title="its distance to the line", xlabel=f"{SECTOR} without {MARKET}, %")
@@ -334,8 +339,9 @@ fig_day  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # On the day with the largest residual return, the constant, SPY and XLF explain their parts of
 # PNC's return, and the rest is the residual return. SPY's loading is negative, so its bar
-# points against SPY's own move. The red length is the same in all three pictures: the bar, the
-# distance to the line of panel 5, and the step of the **cumulative residual return**.
+# points against SPY's own move. The red mark is the same number in all three pictures, each on
+# its own scale: the bar, the distance to the line of panel 5, and the step of the **cumulative
+# residual return**.
 #
 # [Errors and residuals](https://en.wikipedia.org/wiki/Errors_and_residuals)
 
@@ -364,7 +370,6 @@ fig_all_days  # noqa: B018  # the cell's output in Jupyter
 # ## 5. What does the leftover look like?
 
 # %%
-residual = parts["residual"]
 fig_leftover = Figure(figsize=(11, 4), layout="constrained")
 ax_histogram, ax_volatility = fig_leftover.subplots(1, 2)
 ax_histogram.hist(100 * residual, bins=40, density=True, alpha=0.7)
@@ -416,11 +421,12 @@ for refit, color, marker in zip(
     FAR_APART, ("tab:blue", "tab:orange", "tab:green"), ("o", "^", "s"), strict=True
 ):
     shown = window_of(refit)
+    weights = model_of(shown).weights
     for ax, at, slope in zip(
         axes_far_apart, panel_points(shown, shown), panel_slopes(shown), strict=True
     ):
-        draw_points(ax, at, shown["age"], color, marker)
-        draw_line(ax, shown, at, slope, color, f"{refit.year}: ")
+        draw_points(ax, at, weights, color, marker)
+        draw_line(ax, at, weights, slope, color, f"{refit.year}: ")
 fig_far_apart  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
@@ -438,6 +444,7 @@ fig_far_apart  # noqa: B018  # the cell's output in Jupyter
 def draw_refit(older: date, newer: date, title: str) -> Figure:
     """The five panels of two adjacent refits."""
     before, after = window_of(older), window_of(newer)
+    weights_before, weights_after = model_of(before).weights, model_of(after).weights
     dropped = ~before.index.isin(after.index)
     added = ~after.index.isin(before.index)
     figure = Figure(figsize=(12, 7), layout="constrained")
@@ -449,14 +456,14 @@ def draw_refit(older: date, newer: date, title: str) -> Figure:
         panel_slopes(after),
         strict=True,
     ):
-        for (x, y), ages, shown, color, marker in (
-            (at_after, after["age"], ~added, "tab:gray", "o"),
-            (at_before, before["age"], dropped, "tab:red", "x"),
-            (at_after, after["age"], added, "tab:blue", "^"),
+        for (x, y), weights, shown, color, marker in (
+            (at_after, weights_after, ~added, "tab:gray", "o"),
+            (at_before, weights_before, dropped, "tab:red", "x"),
+            (at_after, weights_after, added, "tab:blue", "^"),
         ):
-            draw_points(ax, (x[shown], y[shown]), ages[shown], color, marker)
-        draw_line(ax, before, at_before, slope_before, "tab:red", f"{older}: ")
-        draw_line(ax, after, at_after, slope_after, "tab:blue", f"{newer}: ")
+            draw_points(ax, (x[shown], y[shown]), weights[shown], color, marker)
+        draw_line(ax, at_before, weights_before, slope_before, "tab:red", f"{older}: ")
+        draw_line(ax, at_after, weights_after, slope_after, "tab:blue", f"{newer}: ")
     figure.suptitle(title)
     return figure
 
@@ -486,9 +493,9 @@ fig_covid  # noqa: B018  # the cell's output in Jupyter
 # ## 8. How do the slopes move?
 
 # %%
-REFITS = sorted(engine.refit_sessions(RefitSchedule.LAST_SESSION_OF_MONTH, SESSIONS))
+month_ends = sorted(engine.refit_sessions(RefitSchedule.LAST_SESSION_OF_MONTH, SESSIONS))
 # From the first month-end with enough returns behind it.
-REFITS = [refit for refit in REFITS if SESSIONS.index(refit) >= MIN_OBSERVATIONS]
+REFITS = [refit for refit in month_ends if SESSIONS.index(refit) >= MIN_OBSERVATIONS]
 models = {refit: model_of(window_of(refit)) for refit in REFITS}
 market_only = {refit: fit(window_of(refit), INSTRUMENT, (MARKET,)) for refit in REFITS}
 history = pd.DataFrame({refit: panel_slopes(window_of(refit)) for refit in REFITS}).T
@@ -526,7 +533,7 @@ band(
     ax_constant,
     [100 * 252 * float(m.constants[0]) for m in models.values()],
     [100 * 252 * float(m.constant_standard_errors[0]) for m in models.values()],
-    "intercept, % per year",
+    "constant, % per year",
 )
 ax_constant.axhline(0, color="black", linewidth=0.6)
 ax_r2.plot(REFITS, [float(m.r_squared[0]) for m in models.values()], label="R²")
@@ -537,11 +544,11 @@ fig_slopes  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
 # The first picture is the easiest to read: PNC's slope on the market alone, and its loading on
-# XLF. Both drift over the years by more than their bands of ±2 standard errors. The intercept's
+# XLF. Both drift over the years by more than their bands of ±2 standard errors. The constant's
 # band always contains zero, so the data do not tell it apart from zero.
 #
 # [Standard error](https://en.wikipedia.org/wiki/Standard_error) ·
-# [beta](https://en.wikipedia.org/wiki/Beta_%28finance%29)
+# [beta in finance](https://en.wikipedia.org/wiki/Beta_%28finance%29)
 
 # %% [markdown]
 # ## 9. Does it work on new days?
@@ -560,10 +567,9 @@ for before, after in pairwise(REFITS):
         pd.DataFrame(
             {
                 "refit": before,
-                "return": y[:, 0],
                 "in sample": y[:, 0] - residuals[after],
                 "out of sample": y[:, 0] - residuals[before],
-                f"{INSTRUMENT}": y[:, 0],
+                INSTRUMENT: y[:, 0],
                 f"{INSTRUMENT} - {MARKET}": y[:, 0] - x[:, 0],
                 f"{INSTRUMENT} - {SECTOR}": y[:, 0] - x[:, 1],
                 f"regression on {MARKET}": residual_returns(
@@ -582,9 +588,9 @@ for ax, name in zip(
     ("in sample", "out of sample"),
     strict=True,
 ):
-    unexplained = ((days["return"] - days[name]) ** 2).sum()
-    total = ((days["return"] - days["return"].mean()) ** 2).sum()
-    ax.scatter(100 * days[name], 100 * days["return"], s=6, alpha=0.4)
+    unexplained = ((days[INSTRUMENT] - days[name]) ** 2).sum()
+    total = ((days[INSTRUMENT] - days[INSTRUMENT].mean()) ** 2).sum()
+    ax.scatter(100 * days[name], 100 * days[INSTRUMENT], s=6, alpha=0.4)
     ax.axline((0, 0), slope=1, color="black", linewidth=0.8)
     ax.set(
         title=f"{name}: R² {1 - unexplained / total:.2f}",
@@ -639,10 +645,10 @@ ends = [end for end in ends if SESSIONS.index(end) >= MIN_OBSERVATIONS]
 # Per bank (column) and year (row) the slope of panel 2 and that of panel 5.
 slopes_of = {bank: [panel_slopes(window_of(end, bank)) for end in ends] for bank in BANKS}
 yearly = {
-    f"on {MARKET}": pd.DataFrame({bank: [s[1] for s in slopes_of[bank]] for bank in BANKS}),
-    f"on {SECTOR}, both without {MARKET}": pd.DataFrame(
-        {bank: [s[4] for s in slopes_of[bank]] for bank in BANKS}
+    f"simple regression slope on {MARKET}": pd.DataFrame(
+        {bank: [s[1] for s in slopes_of[bank]] for bank in BANKS}
     ),
+    f"loading on {SECTOR}": pd.DataFrame({bank: [s[4] for s in slopes_of[bank]] for bank in BANKS}),
 }
 fig_last = Figure(figsize=(11, 5), layout="constrained")
 for ax, (title, table) in zip(fig_last.subplots(1, 2), yearly.items(), strict=True):
@@ -655,7 +661,7 @@ for ax, (title, table) in zip(fig_last.subplots(1, 2), yearly.items(), strict=Tr
     ax.axline((1, 1), slope=1, color="gray", linewidth=0.8, linestyle="--")
     correlation = np.corrcoef(this_year, next_year)[0, 1]
     ax.set(
-        title=f"loading {title}\nslope {slope:.2f}, correlation {correlation:.2f}",
+        title=f"{title}\nfitted line: slope {slope:.2f}, correlation {correlation:.2f}",
         xlabel="one year",
         ylabel="the next",
     )
@@ -665,10 +671,10 @@ ax.legend(loc="lower right", fontsize="small")  # the right one has room for it
 fig_last  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# Each dot is one bank's loading in one year against the next; on the dashed line nothing would
-# change. The solid line is flatter: a high loading tends to be lower a year later, and a low
-# one higher. Part of that is estimation error, since the highest estimates are partly high by
-# chance.
+# Each dot is one bank's slope on SPY alone (left) or loading on XLF (right) in one year against
+# the next; on the dashed line nothing would change. The solid line is flatter: a high value
+# tends to be lower a year later, and a low one higher. Part of that is estimation error, since
+# the highest estimates are partly high by chance.
 #
 # [Regression toward the mean](https://en.wikipedia.org/wiki/Regression_toward_the_mean)
 

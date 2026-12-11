@@ -638,7 +638,7 @@ def _assert_the_model_and_its_panels(shown: dict[str, Any]) -> None:
         before, after = (shown["window_of"](refit) for refit in shown["ADJACENT"][name])
         stays = after.index.isin(before.index)
         drops = ~before.index.isin(after.index)
-        assert drops.sum() == (~stays).sum() == len(after) - stays.sum() > 0
+        assert drops.sum() == (~stays).sum() > 0
         for ax, older, newer, slopes in zip(
             figure.axes,
             shown["panel_points"](before, after),
@@ -678,7 +678,7 @@ def _assert_one_day_and_all_days(shown: dict[str, Any]) -> None:
         "constant": np.full(len(window), model.constants[0]),
         "SPY": loadings[0] * window["SPY"].to_numpy(),
         "XLF": loadings[1] * window["XLF"].to_numpy(),
-        "residual": residuals,
+        "residual return": residuals,
     }
     bars, panel_5, steps = shown["fig_day"].axes
     heights = [100 * part[day] for part in parts.values()]
@@ -686,6 +686,8 @@ def _assert_one_day_and_all_days(shown: dict[str, Any]) -> None:
     assert [bar.get_y() for bar in bars.patches] == pytest.approx(
         [0, *np.cumsum(heights)[:-1], 0], abs=1e-9
     )
+    labels = [label.get_text().split("\n")[-1] for label in bars.get_xticklabels()]
+    assert labels == [f"{height:+.2f}" for height in [*heights, sum(heights)]]
     (all_days,) = shown["fig_all_days"].axes
     sums = {"PNC": window["PNC"].to_numpy(), **parts}
     for line, (label, values) in zip(all_days.lines, sums.items(), strict=True):
@@ -715,9 +717,9 @@ def _assert_the_refits(shown: dict[str, Any]) -> None:
     for ax, k, pairs in bands:
         center, error = np.array(pairs).T
         assert _line(ax.lines[k])[1] == pytest.approx(center, rel=1e-9)
-        edges = ax.collections[k].get_paths()[0].vertices[:, 1]
-        assert edges.max() == pytest.approx((center + 2 * error).max(), rel=1e-9)
-        assert edges.min() == pytest.approx((center - 2 * error).min(), rel=1e-9)
+        outline = pd.DataFrame(ax.collections[k].get_paths()[0].vertices).groupby(0)[1]
+        assert outline.max().to_numpy() == pytest.approx(center + 2 * error, rel=1e-9)
+        assert outline.min().to_numpy() == pytest.approx(center - 2 * error, rel=1e-9)
     slopes = np.array([shown["panel_slopes"](shown["window_of"](refit)) for refit in refits])
     for line, panel in zip(others.lines, (0, 2, 3), strict=True):
         assert _line(line)[1] == pytest.approx(slopes[:, panel], rel=1e-9)
@@ -745,10 +747,10 @@ def _assert_the_new_days(shown: dict[str, Any]) -> None:
         assert month["regression on SPY"].to_numpy() == pytest.approx(left.to_numpy(), abs=1e-12)
     for ax, column in zip(shown["fig_new_days"].axes, ("in sample", "out of sample"), strict=True):
         assert _dots(ax.collections[0]) == pytest.approx(
-            100 * days[[column, "return"]].to_numpy().T, abs=1e-9
+            100 * days[[column, "PNC"]].to_numpy().T, abs=1e-9
         )
-        left = days["return"] - days[column]
-        r_squared = 1 - (left**2).sum() / (len(days) * days["return"].var(ddof=0))
+        left = days["PNC"] - days[column]
+        r_squared = 1 - (left**2).sum() / (len(days) * days["PNC"].var(ddof=0))
         assert ax.get_title() == f"{column}: R² {r_squared:.2f}"
     for method in shown["METHODS"]:
         volatility = 100 * np.sqrt(252) * days.groupby("refit")[method].std(ddof=1)
