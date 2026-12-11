@@ -46,7 +46,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Final
+from typing import Final, assert_never
 
 import numpy as np
 from numpy.typing import NDArray
@@ -54,7 +54,10 @@ from numpy.typing import NDArray
 from windtunnel.components.strategy.exits import TimeStop, exit_specs
 from windtunnel.components.strategy.factor_model import (
     FactorModelParams,
+    OlsFactorModel,
     WlsFactorModel,
+    decay_weights,
+    equal_weights,
     factor_model_param,
     fit_factor_model,
     log_returns,
@@ -257,9 +260,7 @@ class ResidualPairsTrading:
         self._instruments = (*self._pair, *self._factors)
         self._lookback = p.factor_model.lookback
         self._min_observations = p.factor_model.min_observations
-        self._half_life = (
-            p.factor_model.half_life if isinstance(p.factor_model, WlsFactorModel) else None
-        )
+        self._factor_model = p.factor_model
         self._hedge_lookback = p.hedge.lookback
         self._hedge_min_observations = p.hedge.min_observations
         self._min_history = max(
@@ -320,9 +321,14 @@ class ResidualPairsTrading:
         returns, ends = log_returns(index, valid)
         # Age in calendar sessions from a return's end session to the refit session.
         ages = len(index) - 1 - ends
-        fit = fit_factor_model(
-            returns[:, :2], returns[:, 2:], ages, self._half_life, self._min_observations
-        )
+        match self._factor_model:
+            case WlsFactorModel(half_life=half_life):
+                weights = decay_weights(ages, half_life)
+            case OlsFactorModel():
+                weights = equal_weights(len(returns))
+            case _:
+                assert_never(self._factor_model)
+        fit = fit_factor_model(returns[:, :2], returns[:, 2:], weights, self._min_observations)
         if fit is None:
             return None
         cumulative = np.cumsum(fit.residual_returns, axis=0)

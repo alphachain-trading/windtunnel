@@ -1,14 +1,15 @@
 """The public fit of the factor model and its diagnostics (#280), called from where demos
-call it. That an invalid fit gives None, and the fit's use by a strategy, are in
-`test_residual_pairs_trading`.
+call it. The fit's use by a strategy, and that an invalid fit there keeps the previous
+state, are in `test_residual_pairs_trading`.
 
-Two instruments against two factors over five returns with ages 10, 8, 4, 2, 0 and
-half-life 2, so weights 1/32, 1/16, 1/4, 1/2, 1 (case b of `test_residual_pairs_trading`
-with ages and half-life doubled, so that they are not interchangeable). Each instrument's
-returns are its constant plus its loadings times the factor returns plus designed residual
-returns e with Σwe = 0 and Σwfe = 0 for both factors f (exact in fractions), so these are
-the result of the fit. The diagnostics come from an independent script in exact fractions
-(in PR #282), which shows that each variant named at a test changes its values.
+Two instruments against two factors over five returns with the weights of ages 10, 8, 4, 2, 0
+and half-life 2 (`decay_weights`), so weights 1/32, 1/16, 1/4, 1/2, 1 (case b of
+`test_residual_pairs_trading` with ages and half-life doubled, so that they are not
+interchangeable). Each instrument's returns are its constant plus its loadings times the
+factor returns plus designed residual returns e with Σwe = 0 and Σwfe = 0 for both factors f
+(exact in fractions), so these are the result of the fit. The diagnostics come from an
+independent script in exact fractions (in PR #282), which shows that each variant named at a
+test changes its values.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ from numpy.typing import NDArray
 from tests.synthetic_snapshots import build_snapshot
 from windtunnel.components import (
     FactorModelFit,
+    decay_weights,
+    equal_weights,
     fit_factor_model,
     log_returns,
     residual_returns,
@@ -57,7 +60,7 @@ RETURNS: Final = CONSTANTS + FACTOR_RETURNS @ LOADINGS.T + RESIDUAL_RETURNS
 
 
 def fitted(returns: NDArray[np.float64] = RETURNS) -> FactorModelFit:
-    fit = fit_factor_model(returns, FACTOR_RETURNS, AGES, half_life=2, min_observations=5)
+    fit = fit_factor_model(returns, FACTOR_RETURNS, decay_weights(AGES, 2), min_observations=5)
     assert fit is not None
     return fit
 
@@ -87,27 +90,37 @@ def test_the_fit_holds_the_designed_model_per_instrument() -> None:
     assert fit.residual_returns == pytest.approx(RESIDUAL_RETURNS, rel=REL)
 
 
-def test_the_fit_refuses_a_single_age_for_all_returns() -> None:
+def test_the_fit_refuses_a_single_weight_for_all_returns() -> None:
     # Not the one weight broadcast to every return, which would fit without weights.
-    with pytest.raises(ValueError, match="dimension"):
-        fit_factor_model(RETURNS, FACTOR_RETURNS, AGES[:1], half_life=2, min_observations=5)
+    with pytest.raises(ValueError, match="one value per return"):
+        fit_factor_model(RETURNS, FACTOR_RETURNS, equal_weights(1), min_observations=5)
 
 
-def ols_fit(ages: NDArray[np.intp] = AGES) -> FactorModelFit:
-    fit = fit_factor_model(RETURNS, FACTOR_RETURNS, ages, half_life=None, min_observations=5)
+def ols_fit() -> FactorModelFit:
+    fit = fit_factor_model(RETURNS, FACTOR_RETURNS, equal_weights(5), min_observations=5)
     assert fit is not None
     return fit
 
 
-def test_the_ols_fit_is_the_unit_weight_regression() -> None:
-    # #286. Ages 0 give the weights 0.5**0 = 1 exactly, so this is the "wls" path with unit
-    # weights, against the "ols" path with the real ages (not vacuous).
+def test_the_decay_weights_are_the_halved_powers_of_the_ages() -> None:
+    # Ages 10, 8, 4, 2, 0 at half-life 2 give exactly 1/32, 1/16, 1/4, 1/2, 1, and a ratio
+    # of age to half-life that is not an integer gives its power of 2 (age 3: 2^-1.5).
+    assert decay_weights(AGES, 2).tolist() == WEIGHTS
+    assert decay_weights(np.array([3]), 2).tolist() == [2**-1.5]
+    # Ages 0 give the weight 1 exactly, as `equal_weights`.
+    assert np.array_equal(decay_weights(AGES * 0, 2), equal_weights(5))
+
+
+def test_the_equal_weights_are_one_per_return() -> None:
+    assert equal_weights(5).tolist() == [1.0] * 5
+    assert equal_weights(5).dtype == np.float64
+    assert len(equal_weights(0)) == 0
+
+
+def test_the_equal_weight_fit_is_the_unit_weight_regression() -> None:
+    # #286, #289. The fit with `equal_weights`, against the independent least squares of
+    # [1, factors] on the raw returns.
     ols = ols_fit()
-    wls = fit_factor_model(RETURNS, FACTOR_RETURNS, AGES * 0, half_life=2, min_observations=5)
-    assert wls is not None
-    for name in ("weights", "constants", "loadings", "residual_returns"):
-        assert np.array_equal(getattr(ols, name), getattr(wls, name)), name
-    # Against the independent least squares of [1, factors] on the raw returns.
     design = np.column_stack([np.ones(5), FACTOR_RETURNS])
     coefficients = np.linalg.lstsq(design, RETURNS, rcond=None)[0]
     assert np.array_equal(ols.constants, coefficients[0])
@@ -120,21 +133,10 @@ def test_the_ols_fit_is_the_unit_weight_regression() -> None:
     assert ols.r_squared == pytest.approx(expected, rel=REL)
 
 
-def test_the_ols_fit_ignores_the_ages() -> None:
-    reference = ols_fit()
-    for ages in (AGES[::-1].copy(), AGES * 0):
-        other = ols_fit(ages)
-        for name in ("weights", "constants", "loadings", "residual_returns"):
-            assert np.array_equal(getattr(other, name), getattr(reference, name)), name
-    # Only their number counts: a single age is refused as under "wls", not broadcast.
-    with pytest.raises(ValueError, match="dimension"):
-        fit_factor_model(RETURNS, FACTOR_RETURNS, AGES[:1], half_life=None, min_observations=5)
-
-
 def test_a_long_half_life_approaches_ols() -> None:
     ols, near = (
         ols_fit(),
-        fit_factor_model(RETURNS, FACTOR_RETURNS, AGES, half_life=10**12, min_observations=5),
+        fit_factor_model(RETURNS, FACTOR_RETURNS, decay_weights(AGES, 10**12), min_observations=5),
     )
     assert near is not None
     assert near.constants == pytest.approx(ols.constants, rel=REL)
@@ -146,11 +148,11 @@ def test_a_long_half_life_approaches_ols() -> None:
 
 
 def test_an_invalid_ols_fit_is_none() -> None:
-    assert fit_factor_model(RETURNS, FACTOR_RETURNS, AGES, None, min_observations=6) is None
+    assert fit_factor_model(RETURNS, FACTOR_RETURNS, equal_weights(5), min_observations=6) is None
     # A factor with constant returns: the rank is 2, below 1 + 2.
     constant = FACTOR_RETURNS.copy()
     constant[:, 1] = 0.01
-    assert fit_factor_model(RETURNS, constant, AGES, None, min_observations=5) is None
+    assert fit_factor_model(RETURNS, constant, equal_weights(5), min_observations=5) is None
 
 
 def test_residual_returns_apply_the_model_to_other_returns() -> None:
@@ -234,3 +236,143 @@ def test_the_result_is_a_read_only_copy() -> None:
     ):
         with pytest.raises(ValueError, match="read-only"):
             getattr(fit, name)[0] = 0.0
+
+
+# #289. The designed case with the weight of the interior return 2 set to 0: the values of an
+# independent script in numpy (normal equations, no windtunnel import; in PR #290) on the
+# other four returns. Per diagnostic the values of the two instruments.
+ZERO_WEIGHTS: Final = np.array([1 / 32, 1 / 16, 0.0, 1 / 2, 1.0])
+ZERO_WEIGHT_VALUES: Final = {
+    # Not over all five returns: standard deviation 0.0013132 against 0.0010382 (n = 5 instead
+    # of 4 in n / (n - 1 - m)), constant standard error 0.0010081 against 0.0007970.
+    "constants": [0.0017373366013071882, -0.0018525326797385676],
+    "loadings": [
+        [1.2816993464052286, 0.48876633986928136],
+        [0.8163398692810452, -0.30224673202614316],
+    ],
+    "effective_sample_size": 2.024124513618677,
+    "r_squared": [0.9984724217405628, 0.9676112246048509],
+    "residual_standard_deviation": [0.0013131888475685608, 0.0021622333610827158],
+    "constant_standard_errors": [0.0010080715549297215, 0.0016598419568239291],
+    # Not over all five residual returns (-0.302), or with the excluded residual set to 0
+    # or its pairs masked instead of the neighbours joined (-0.473, -0.428 of the lag-1).
+    "residual_return_skewness": [-0.7428968, 0.7428968],
+    "residual_return_excess_kurtosis": [-0.88428406, -0.88428406],
+    "residual_return_autocorrelation": [-0.57173651, -0.57173651],
+    "squared_residual_return_autocorrelation": [-0.23664324, -0.23664324],
+}
+
+
+def zero_weight_fit() -> FactorModelFit:
+    fit = fit_factor_model(RETURNS, FACTOR_RETURNS, ZERO_WEIGHTS, min_observations=4)
+    assert fit is not None
+    return fit
+
+
+@pytest.mark.parametrize("name", list(ZERO_WEIGHT_VALUES))
+def test_a_return_with_weight_0_is_left_out_of_every_diagnostic(name: str) -> None:
+    assert getattr(zero_weight_fit(), name) == pytest.approx(
+        np.array(ZERO_WEIGHT_VALUES[name]), rel=1e-7
+    )
+
+
+def test_the_residual_return_of_a_return_with_weight_0_is_kept() -> None:
+    # The strategy cumulates every row: the excluded return's residual is its value minus the
+    # constant and the loadings times its factor returns.
+    residuals = zero_weight_fit().residual_returns
+    assert residuals.shape == (5, 2)
+    assert residuals[2] == pytest.approx([-0.0041013071895424835, -0.0008202614379084899], rel=1e-7)
+    fit = zero_weight_fit()
+    expected = RETURNS - fit.constants - FACTOR_RETURNS @ fit.loadings.T
+    assert residuals == pytest.approx(expected, rel=REL)
+
+
+def test_a_weight_of_0_equals_dropping_the_return() -> None:
+    rng = np.random.default_rng(0)
+    factors, returns = rng.normal(0, 0.01, (12, 2)), rng.normal(0, 0.01, (12, 2))
+    weights = decay_weights(np.arange(12)[::-1], 3)
+    zeroed = weights.copy()
+    # The edge return 0 and the adjacent interior returns 5 and 6.
+    excluded = [0, 5, 6]
+    zeroed[excluded] = 0.0
+    kept = np.setdiff1d(np.arange(12), excluded)
+    with_zeros = fit_factor_model(returns, factors, zeroed, min_observations=9)
+    dropped = fit_factor_model(returns[kept], factors[kept], weights[kept], min_observations=9)
+    assert with_zeros is not None and dropped is not None
+    assert with_zeros.constants == pytest.approx(dropped.constants, rel=REL)
+    assert with_zeros.loadings == pytest.approx(dropped.loadings, rel=REL)
+    assert with_zeros.residual_returns[kept] == pytest.approx(dropped.residual_returns, rel=REL)
+    for name in (*DIAGNOSTICS, "effective_sample_size"):
+        assert getattr(with_zeros, name) == pytest.approx(getattr(dropped, name), rel=REL), name
+    # Positive control: with weight 1 instead of 0 on return 5 the fit is another one.
+    restored = zeroed.copy()
+    restored[5] = weights[5]
+    other = fit_factor_model(returns, factors, restored, min_observations=9)
+    assert other is not None
+    assert not np.allclose(other.constants, dropped.constants, rtol=1e-3)
+
+
+def test_min_observations_counts_the_returns_with_a_positive_weight() -> None:
+    weights = np.array([0.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+    returns = np.vstack([RETURNS, RETURNS[:1]])
+    factors = np.vstack([FACTOR_RETURNS, FACTOR_RETURNS[:1]])
+    assert fit_factor_model(returns, factors, weights, min_observations=6) is None
+    assert fit_factor_model(returns, factors, weights, min_observations=5) is not None
+
+
+def test_a_fit_without_a_positive_weight_or_without_returns_is_none() -> None:
+    assert fit_factor_model(RETURNS, FACTOR_RETURNS, np.zeros(5), min_observations=0) is None
+    # A refit window with 0 or 1 valid sessions has no return.
+    assert (
+        fit_factor_model(RETURNS[:0], FACTOR_RETURNS[:0], np.zeros(0), min_observations=0) is None
+    )
+
+
+def test_weights_that_remove_the_rank_give_no_fit() -> None:
+    # Two positive weights: the rank is 2, below 1 + 2.
+    weights = np.array([0.0, 0.0, 0.0, 1.0, 1.0])
+    assert fit_factor_model(RETURNS, FACTOR_RETURNS, weights, min_observations=0) is None
+    # A factor that varies only in an excluded return: the design has rank 3, the weighted one 2.
+    factors = FACTOR_RETURNS.copy()
+    factors[:, 1] = 0.01
+    factors[0, 1] = 0.05
+    assert fit_factor_model(RETURNS, factors, equal_weights(5), min_observations=0) is not None
+    weights = np.array([0.0, 1.0, 1.0, 1.0, 1.0])
+    assert fit_factor_model(RETURNS, factors, weights, min_observations=0) is None
+
+
+@pytest.mark.parametrize(
+    ("weights", "message"),
+    [
+        (np.array([1.0, 1.0, 1.0, 1.0, -1e-12]), "weights must be >= 0"),
+        (np.array([np.nan, 1.0, 1.0, 1.0, 1.0]), "weights must be finite"),
+        (np.array([1.0, 1.0, 1.0, 1.0, np.nan]), "weights must be finite"),
+        (np.array([1.0, 1.0, 1.0, 1.0, np.inf]), "weights must be finite"),
+        (np.array([1.0, 1.0, 1.0, 1.0, -np.inf]), "weights must be finite"),
+        (np.ones(6), "weights must hold one value per return"),
+        (np.ones((5, 1)), "weights must hold one value per return"),
+    ],
+)
+def test_the_fit_refuses_weights_that_are_not_one_finite_value_per_return(
+    weights: NDArray[np.float64], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        fit_factor_model(RETURNS, FACTOR_RETURNS, weights, min_observations=5)
+
+
+def test_the_weights_are_checked_before_the_returns_are_counted() -> None:
+    # Two weights for one return, with min_observations 5, are a refusal, not a silent None.
+    with pytest.raises(ValueError, match="one value per return"):
+        fit_factor_model(RETURNS[:1], FACTOR_RETURNS[:1], np.ones(2), min_observations=5)
+    with pytest.raises(ValueError, match="finite"):
+        fit_factor_model(RETURNS[:2], FACTOR_RETURNS[:2], np.array([1.0, np.nan]), 5)
+
+
+def test_a_fit_with_as_many_positive_weights_as_coefficients_has_no_degrees_of_freedom() -> None:
+    # Three positive weights, two factors: n = 1 + m, a valid fit whose diagnostics divide by
+    # zero. A Python int raises; a NumPy integer would give inf and a RuntimeWarning.
+    weights = np.array([0.0, 0.0, 1.0, 1.0, 1.0])
+    fit = fit_factor_model(RETURNS, FACTOR_RETURNS, weights, min_observations=3)
+    assert fit is not None
+    with pytest.raises(ZeroDivisionError):
+        _ = fit.residual_standard_deviation
