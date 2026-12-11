@@ -27,6 +27,7 @@ from itertools import pairwise
 import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
+from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
 from numpy.typing import NDArray
 
@@ -192,15 +193,18 @@ def panel_slopes(window: pd.DataFrame) -> list[float]:
 
 
 def panel_axes(figure: Figure) -> list[Axes]:
-    """Five labelled axes with one x-range."""
-    axes = list(figure.subplots(2, 3, sharex=True).flat)
+    """Five labelled axes. Panels 1 to 3 share one x-range; 4 and 5, whose factor returns are
+    smaller once the other factor is taken out, each have their own."""
+    axes = list(figure.subplots(2, 3).flat)
     axes[-1].remove()
+    for ax in axes[1:3]:
+        ax.sharex(axes[0])
     labels = (
         (MARKET, SECTOR),
         (MARKET, INSTRUMENT),
         (SECTOR, INSTRUMENT),
-        (f"{MARKET} without {SECTOR}", f"{INSTRUMENT} without {SECTOR}"),
-        (f"{SECTOR} without {MARKET}", f"{INSTRUMENT} without {MARKET}"),
+        (f"{MARKET} | {SECTOR}", f"{INSTRUMENT} | {SECTOR}"),
+        (f"{SECTOR} | {MARKET}", f"{INSTRUMENT} | {MARKET}"),
     )
     for number, (ax, (x, y)) in enumerate(zip(axes, labels, strict=False), start=1):
         ax.set(title=f"{number}: {y} on {x}", xlabel=f"{x}, %", ylabel=f"{y}, %")
@@ -215,18 +219,20 @@ def draw_line(
     slope: float,
     color: str,
     label: str,
+    note: str = "",
+    fontsize: float | str = "small",
 ) -> None:
     """A fit's line: its slope through the weighted mean of its points, as any fitted line."""
     x, y = (100 * float(np.average(values, weights=weights)) for values in points)
-    ax.axline((x, y), slope=slope, color=color, linewidth=1.2, label=f"{label}{slope:.2f}")
-    ax.legend(loc="upper left", fontsize="small")
+    ax.axline((x, y), slope=slope, color=color, linewidth=1.2, label=f"{label}{slope:.2f}{note}")
+    ax.legend(loc="upper left", fontsize=fontsize)
 
 
 def draw_points(
     ax: Axes,
     points: Points,
     weights: NDArray[np.float64],
-    color: str,
+    color: str | NDArray[np.float64],
     marker: str,
 ) -> None:
     """Size and opacity show the weight."""
@@ -242,12 +248,22 @@ def draw_points(
     )
 
 
+def line_r_squared(points: Points, weights: NDArray[np.float64]) -> float:
+    """The R² of a panel's line: the squared weighted correlation of its points."""
+    covariance = np.cov(*points, aweights=weights)
+    return float(covariance[0, 1] ** 2 / (covariance[0, 0] * covariance[1, 1]))
+
+
 slopes = panel_slopes(window)
 points = panel_points(window, window)
 fig_panels = Figure(figsize=(12, 7), layout="constrained")
+# One color per day, by age: red is the oldest, green the newest.
+red_to_green = LinearSegmentedColormap.from_list("age", ["red", "gold", "green"])
+age_colors = red_to_green(1 - window["age"].to_numpy() / window["age"].max())
 for ax, at, slope in zip(panel_axes(fig_panels), points, slopes, strict=True):
-    draw_points(ax, at, model.weights, "tab:blue", "o")
-    draw_line(ax, at, model.weights, slope, "black", "slope ")
+    draw_points(ax, at, model.weights, age_colors, "o")
+    note = f", R²={line_r_squared(at, model.weights):.2f}"
+    draw_line(ax, at, model.weights, slope, "black", "slope ", note, fontsize=6.7)
 fig_panels.suptitle(f"{INSTRUMENT}, fit of {SHOWN}")
 print(
     pd.DataFrame(
@@ -265,14 +281,16 @@ print(f"R²: {model.r_squared[0]:.2f}")
 fig_panels  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# Each dot is a day, bigger if it counts more (cell 3); panels 1 to 3 compare two returns at a
-# time. Panel 4 takes XLF's part out of both axes and panel 5 takes out SPY's: those two slopes
-# are the model's **loadings**, and a dot's distance to the line is its **residual return**,
-# what both factors together leave unexplained. With XLF in the model little is left for SPY to
-# explain: its loading is far below its slope in panel 2, here even negative.
+# Each dot is a day, from red (oldest) to green (newest), and bigger if it counts more (cell
+# 3); panels 1 to 3 compare two returns at a time. Panel 4 takes XLF's part out of both axes
+# and panel 5 takes out SPY's: those two slopes are the model's **loadings**, and a dot's
+# distance to the line is its **residual return**, what both factors together leave
+# unexplained. The "|" in "PNC | XLF" reads "given": PNC's return after XLF's part is taken
+# out. With XLF in the model little is left for SPY to explain: its loading is far below its
+# slope in panel 2, here even negative.
 #
 # [Linear regression](https://en.wikipedia.org/wiki/Linear_regression) ·
-# [added-variable plot](https://en.wikipedia.org/wiki/Partial_regression_plot)
+# [partial regression plot](https://en.wikipedia.org/wiki/Partial_regression_plot)
 
 # %% [markdown]
 # ## 3. Which days count?
@@ -328,7 +346,7 @@ draw_line(ax_line, points[4], model.weights, slopes[4], "black", "slope ")
 of_day = model_residual_returns.iloc[day]
 line_at_day = y_5[day] - of_day
 ax_line.plot([100 * x_5[day]] * 2, [100 * line_at_day, 100 * y_5[day]], "o-", color="tab:red")
-ax_line.set(title="its distance to the line", xlabel=f"{SECTOR} without {MARKET}, %")
+ax_line.set(title="its distance to the line", xlabel=f"{SECTOR} | {MARKET}, %")
 ax_step.plot(cumulative.index, 100 * cumulative, linewidth=0.8)
 step = [cumulative.iloc[day] - of_day, cumulative.iloc[day]]
 ax_step.plot(
@@ -530,12 +548,12 @@ band(
     ax_loadings,
     [float(m.loadings[0, 1]) for m in models.values()],
     [float(m.loading_standard_errors[0, 1]) for m in models.values()],
-    f"5: {INSTRUMENT} on {SECTOR}, both without {MARKET}",
+    f"5: {INSTRUMENT} on {SECTOR} | {MARKET}",
 )
 for panel, label in (
     ("1", f"1: {SECTOR} on {MARKET}"),
     ("3", f"3: {INSTRUMENT} on {SECTOR}"),
-    ("4", f"4: {INSTRUMENT} on {MARKET}, both without {SECTOR}"),
+    ("4", f"4: {INSTRUMENT} on {MARKET} | {SECTOR}"),
 ):
     ax_others.plot(REFITS, history[panel], linewidth=0.9, label=label)
 band(
