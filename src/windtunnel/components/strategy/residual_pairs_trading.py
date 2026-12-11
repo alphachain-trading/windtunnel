@@ -50,7 +50,6 @@ from numpy.typing import NDArray
 
 from windtunnel.components.strategy.exits import TimeStop, exit_specs
 from windtunnel.components.strategy.factor_model import (
-    FactorFit,
     FactorModelParams,
     factor_model_param,
     fit_factor_model,
@@ -156,7 +155,9 @@ class _FittedState:
     level_fit: LevelFit
     pair: tuple[Instrument, Instrument]
     factors: tuple[Instrument, ...]
-    leg_fits: tuple[FactorFit, ...]
+    # One entry and one row per leg (first leg first), the columns in factor order.
+    constants: NDArray[np.float64]
+    loadings: NDArray[np.float64]
     anchor_session: Session
     anchor_cumulative_residual_returns: tuple[float, float]
 
@@ -167,10 +168,12 @@ class _FittedState:
         The anchor follows from the snapshot, `refit_session` and `factor_model.lookback`."""
         legs = {
             str(leg): {
-                "constant": fit.constant,
-                "loadings": dict(zip(map(str, self.factors), fit.loadings, strict=True)),
+                "constant": constant,
+                "loadings": dict(zip(map(str, self.factors), loadings, strict=True)),
             }
-            for leg, fit in zip(self.pair, self.leg_fits, strict=True)
+            for leg, constant, loadings in zip(
+                self.pair, self.constants.tolist(), self.loadings.tolist(), strict=True
+            )
         }
         return json.dumps(
             {
@@ -184,15 +187,6 @@ class _FittedState:
             separators=(",", ":"),
             allow_nan=False,
         )
-
-
-def _residuals(returns: NDArray[np.float64], leg_fits: Sequence[FactorFit]) -> NDArray[np.float64]:
-    """The residual returns of both legs (columns) from returns whose first two columns are
-    the legs and the rest the factors."""
-    factors = returns[:, 2:]
-    return np.column_stack(
-        [residual_returns(returns[:, k], factors, leg_fits[k]) for k in range(2)]
-    )
 
 
 class ResidualPairsTrading:
@@ -304,8 +298,8 @@ class ResidualPairsTrading:
             {
                 "instrument": str(leg),
                 "factor": str(factor),
-                "constant": None if fitted is None else fitted.leg_fits[k].constant,
-                "loading": None if fitted is None else fitted.leg_fits[k].loadings[j],
+                "constant": None if fitted is None else float(fitted.constants[k]),
+                "loading": None if fitted is None else float(fitted.loadings[k, j]),
             }
             for k, leg in enumerate(self._pair)
             for j, factor in enumerate(self._factors)
@@ -317,16 +311,14 @@ class ResidualPairsTrading:
         """The fitted state of a window's total-return index, or None if it is invalid."""
         valid = _valid_sessions(index)
         returns, ends = log_returns(index, valid)
-        # The factor model's own count (D1 on #214); the rank check needs only 1 + number
-        # of factors returns.
-        if len(returns) < self._min_observations:
-            return None
         # Age in calendar sessions from a return's end session to the refit session.
         ages = len(index) - 1 - ends
-        leg_fits = fit_factor_model(returns[:, :2], returns[:, 2:], ages, self._half_life)
-        if leg_fits is None:
+        fit = fit_factor_model(
+            returns[:, :2], returns[:, 2:], ages, self._half_life, self._min_observations
+        )
+        if fit is None:
             return None
-        cumulative = np.cumsum(_residuals(returns, leg_fits), axis=0)
+        cumulative = np.cumsum(fit.residual_returns, axis=0)
         cumulative_residual_returns = np.vstack([np.zeros((1, 2)), cumulative])
         # Cumulative residual return 0 belongs to the first valid session, k to ends[k-1] (D2
         # on #214). The hedge window is the last hedge.lookback calendar sessions up to the
@@ -343,8 +335,9 @@ class ResidualPairsTrading:
             level_fit,
             self._pair,
             self._factors,
-            leg_fits,
-            # The count check leaves at least factor_model.min_observations >= 3 returns.
+            fit.constants,
+            fit.loadings,
+            # The fit's count check leaves at least factor_model.min_observations >= 3 returns.
             sessions[ends[-1]],
             (float(cumulative_residual_returns[-1, 0]), float(cumulative_residual_returns[-1, 1])),
         )
@@ -402,7 +395,9 @@ class ResidualPairsTrading:
         index = total_return[start:]
         valid = _valid_sessions(index)
         returns, ends = log_returns(index, valid)
-        residuals = _residuals(returns, fitted.leg_fits)
+        residuals = residual_returns(
+            returns[:, :2], returns[:, 2:], fitted.constants, fitted.loadings
+        )
         anchor_cumulative_residual_returns = np.array(fitted.anchor_cumulative_residual_returns)
         # Rows of `index`; the returns are ordered by the row they end at.
         anchor_row = anchor - start

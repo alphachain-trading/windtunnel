@@ -1,19 +1,19 @@
 """The factor model of the StatArb pair strategy (glossary: Factor, Residual return; D4,
 D11, D14 on #19; #195), plain library code a strategy calls (ADR 0005); not a component
 path. It stays the strategy's own building block until a second strategy needs it (D12 on
-#19).
+#19); for the demos the fit is public from `windtunnel.components` until #279 (#280).
 
 Pure functions on arrays: the log returns of the total-return index between consecutive
-valid sessions, one weighted least-squares regression per leg with decay weights, and the
-residual returns for a given constant and loadings. Window, anchor, level fit and signal
-belong to the strategy (D4 on #195). The parameter group `factor_model` is parsed here
-(module `param_groups`; #213).
+valid sessions, one weighted least-squares regression per instrument with decay weights and
+its diagnostics, and the residual returns for given constants and loadings. Window, anchor,
+level fit and signal belong to the strategy (D4 on #195). The parameter group `factor_model`
+is parsed here (module `param_groups`; #213).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Final
 
 import numpy as np
@@ -100,12 +100,132 @@ def _factors(value: ParamValue, pair: tuple[str, str]) -> tuple[str, ...]:
     return factors
 
 
-@dataclass(frozen=True, slots=True)
-class FactorFit:
-    """One leg's regression: the constant and the loadings, in the order of the factors."""
+@dataclass(frozen=True, slots=True, eq=False)
+class FactorModelFit:
+    """A valid fit of the factor model to the returns of k instruments on m factors over n
+    returns, oldest first, and its diagnostics, computed on access (D3, D4 on #278; the
+    precedent is `RegressionResults` of statsmodels). The arrays are read-only copies.
 
-    constant: float
-    loadings: tuple[float, ...]
+    The weights are decay weights: they say how much a return counts, not how precise it is.
+    So they enter the diagnostics of the regression only by their ratios (Stata's `aweight`),
+    the standard errors are robust, and the four properties of the residual returns
+    (`residual_return_skewness` to `squared_residual_return_autocorrelation`) count every
+    return once (#280). The diagnostics need n > 1 + m and returns that are not constant.
+    """
+
+    # The inputs of the fit: (n, k) and (n, m).
+    returns: NDArray[np.float64]
+    factor_returns: NDArray[np.float64]
+    # (n,), 0.5^(age / half-life).
+    weights: NDArray[np.float64]
+    # (k,) and (k, m), the loadings in the order of the factors.
+    constants: NDArray[np.float64]
+    loadings: NDArray[np.float64]
+    # (n, k).
+    residual_returns: NDArray[np.float64]
+
+    def __post_init__(self) -> None:
+        for field in fields(self):
+            copy = getattr(self, field.name).copy()
+            copy.setflags(write=False)
+            object.__setattr__(self, field.name, copy)
+
+    @property
+    def effective_sample_size(self) -> float:
+        """n_eff = (Σw)² / Σw² (Kish 1965): the number of equally weighted returns whose
+        weighted mean has the same variance."""
+        total = float(self.weights.sum())
+        return total * total / float(self.weights @ self.weights)
+
+    @property
+    def r_squared(self) -> NDArray[np.float64]:
+        """Per instrument (k,): the weighted R², 1 - Σwe² / Σw(r - r̄)², with the weighted
+        mean r̄."""
+        centred = self.returns - np.average(self.returns, axis=0, weights=self.weights)
+        unexplained = self.weights @ self.residual_returns**2
+        ratio: NDArray[np.float64] = unexplained / (self.weights @ centred**2)
+        return 1 - ratio
+
+    @property
+    def residual_standard_deviation(self) -> NDArray[np.float64]:
+        """Per instrument (k,): √(Σwe² / Σw · n / (n - 1 - m)), in the unit of the returns."""
+        mean_square = np.average(self.residual_returns**2, axis=0, weights=self.weights)
+        deviation: NDArray[np.float64] = np.sqrt(mean_square * self._degrees_of_freedom_factor)
+        return deviation
+
+    @property
+    def constant_standard_errors(self) -> NDArray[np.float64]:
+        """The HC1 standard errors of `constants` (k,)."""
+        return self._standard_errors()[:, 0]
+
+    @property
+    def loading_standard_errors(self) -> NDArray[np.float64]:
+        """The HC1 standard errors of `loadings` (k, m)."""
+        return self._standard_errors()[:, 1:]
+
+    @property
+    def residual_return_skewness(self) -> NDArray[np.float64]:
+        """Per instrument (k,): m₃ / m₂^1.5 of the residual returns, with the central
+        moments m_j = mean((e - ē)^j)."""
+        return self._standardized_moment(3)
+
+    @property
+    def residual_return_excess_kurtosis(self) -> NDArray[np.float64]:
+        """Per instrument (k,): m₄ / m₂² - 3 of the residual returns, 0 for a normal
+        distribution."""
+        return self._standardized_moment(4) - 3
+
+    @property
+    def residual_return_autocorrelation(self) -> NDArray[np.float64]:
+        """Per instrument (k,): the lag-1 sample autocorrelation of the residual returns."""
+        return _lag_1_autocorrelation(self.residual_returns)
+
+    @property
+    def squared_residual_return_autocorrelation(self) -> NDArray[np.float64]:
+        """Per instrument (k,): the lag-1 sample autocorrelation of the squared residual
+        returns (McLeod and Li 1983); positive if volatility clusters."""
+        return _lag_1_autocorrelation(self.residual_returns**2)
+
+    @property
+    def _degrees_of_freedom_factor(self) -> float:
+        n, m = self.factor_returns.shape
+        factor: float = n / (n - 1 - m)
+        return factor
+
+    def _standard_errors(self) -> NDArray[np.float64]:
+        """Per instrument (row) the HC1 standard errors (MacKinnon and White 1985) of the
+        constant and the loadings. With X = [1, factor returns], the covariance matrix is
+        n / (n - 1 - m) · (X'WX)⁻¹ X'W diag(e²) WX (X'WX)⁻¹."""
+        root = np.sqrt(self.weights)[:, None]
+        # (X'WX)⁻¹ X'W^½, one row per coefficient.
+        inverse = np.linalg.pinv(_weighted_design(self.factor_returns, self.weights))
+        variances = inverse**2 @ (self.residual_returns * root) ** 2
+        errors: NDArray[np.float64] = np.sqrt(variances * self._degrees_of_freedom_factor)
+        return errors.T
+
+    def _standardized_moment(self, order: int) -> NDArray[np.float64]:
+        centred = self.residual_returns - self.residual_returns.mean(axis=0)
+        variance = (centred**2).mean(axis=0)
+        moment: NDArray[np.float64] = (centred**order).mean(axis=0) / variance ** (order / 2)
+        return moment
+
+
+def _lag_1_autocorrelation(values: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Per column Σ(x_t - x̄)(x_{t-1} - x̄) / Σ(x_t - x̄)², with one mean and the full sum of
+    squares (Box and Jenkins)."""
+    centred = values - values.mean(axis=0)
+    ratio: NDArray[np.float64] = (centred[1:] * centred[:-1]).sum(axis=0) / (centred**2).sum(axis=0)
+    return ratio
+
+
+def _weighted_design(
+    factor_returns: NDArray[np.float64], weights: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """The design matrix [1, factor returns], each row times the root of its weight. The ones
+    have the length of the weights, so a single weight is refused instead of broadcast."""
+    design = np.column_stack([np.ones(len(weights)), factor_returns])
+    weighted: NDArray[np.float64] = design * np.sqrt(weights)[:, None]
+    return weighted
 
 
 def log_returns(
@@ -124,38 +244,57 @@ def log_returns(
 
 
 def fit_factor_model(
-    leg_returns: NDArray[np.float64],
+    returns: NDArray[np.float64],
     factor_returns: NDArray[np.float64],
     ages: NDArray[np.intp],
     half_life: int,
-) -> tuple[FactorFit, ...] | None:
-    """Per leg (column of `leg_returns`) the weighted least-squares regression of its
+    min_observations: int,
+) -> FactorModelFit | None:
+    """Per instrument (column of `returns`) the weighted least-squares regression of its
     return on a constant and the factor returns, or None if the fit is invalid.
 
-    The weight of a return is 0.5^(age / `half_life`), its age in calendar sessions from
-    its end session to the refit session (D4, D11 on #19). Invalid if the rank of the
-    weighted design matrix [1, factor returns] is below 1 + the number of factors (D2 on
-    #195): a factor with constant returns, exactly collinear factors, or too few returns.
-    Then the split between constant and loadings is not unique, and the frozen split
+    The rows are returns, oldest first. The weight of a return is 0.5^(age / `half_life`),
+    its age in calendar sessions from its end session to the refit session (D4, D11 on #19).
+    Invalid with fewer than `min_observations` returns (D1 on #214; D2 on #278), or if the
+    rank of the weighted design matrix [1, factor returns] is below 1 + the number of factors
+    (D2 on #195): a factor with constant returns, exactly collinear factors, or too few
+    returns. Then the split between constant and loadings is not unique, and the frozen split
     drives the residuals at later decisions.
     """
+    if len(returns) < min_observations:
+        return None
     weights = 0.5 ** (ages / half_life)
-    root = np.sqrt(weights)[:, None]
-    design = np.column_stack([np.ones(len(ages)), factor_returns])
-    coefficients, _, rank, _ = np.linalg.lstsq(design * root, leg_returns * root, rcond=None)
+    design = _weighted_design(factor_returns, weights)
+    weighted_returns = returns * np.sqrt(weights)[:, None]
+    coefficients, _, rank, _ = np.linalg.lstsq(design, weighted_returns, rcond=None)
     if rank < design.shape[1]:
         return None
-    return tuple(
-        FactorFit(float(column[0]), tuple(float(b) for b in column[1:]))
-        for column in coefficients.T
+    constants, loadings = coefficients[0], coefficients[1:].T
+    return FactorModelFit(
+        returns=returns,
+        factor_returns=factor_returns,
+        weights=weights,
+        constants=constants,
+        loadings=loadings,
+        residual_returns=residual_returns(returns, factor_returns, constants, loadings),
     )
 
 
 def residual_returns(
-    leg_returns: NDArray[np.float64], factor_returns: NDArray[np.float64], fit: FactorFit
+    returns: NDArray[np.float64],
+    factor_returns: NDArray[np.float64],
+    constants: NDArray[np.float64],
+    loadings: NDArray[np.float64],
 ) -> NDArray[np.float64]:
-    """A leg's residual returns: its returns minus the constant and the loadings times the
-    factor returns (glossary: Residual return)."""
-    explained = factor_returns @ np.array(fit.loadings, dtype=np.float64)
-    residuals: NDArray[np.float64] = leg_returns - fit.constant - explained
-    return residuals
+    """The residual returns (glossary) of the instruments (columns of `returns`): their
+    returns minus the constants and the loadings times the factor returns. `constants` and
+    `loadings` are those of a `FactorModelFit`; the returns may be other ones than the fit's.
+    """
+    # One product per instrument: the matrix product of all of them at once can round the
+    # last bit differently, which would change the fingerprints of stored runs.
+    return np.column_stack(
+        [
+            column - constant - factor_returns @ loading
+            for column, constant, loading in zip(returns.T, constants, loadings, strict=True)
+        ]
+    )
