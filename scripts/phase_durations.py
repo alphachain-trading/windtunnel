@@ -5,10 +5,11 @@ blank lines are skipped. The time from one line to the next belongs to the earli
 phase. The first `end` line closes the table; what follows it is not read.
 
 A share is a phase's part of the agent time, which is the total without the waiting for the
-owner.
+owner, rounded to the nearest percent, a tie to the even one; without agent time it is `-`.
 
-Exit codes: 0 the table is printed; 2 wrong usage, a line without a time with offset, an
-unknown phase, a time earlier than the one before, or no `end` line.
+Exit codes: 0 the table is printed; 2 wrong usage, a ledger that cannot be read, a line
+without a time with offset, an unknown phase, a time earlier than the one before, or no `end`
+line.
 
 Usage: python scripts/phase_durations.py <ledger, relative to the project root or absolute>
 """
@@ -23,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 END = "end"
 OWNER = "owner"
+REST = "rest"
 # The phases a ledger line may name besides `end`, with their rows, in table order.
 ROWS = {
     "plan": "Planning (step 2)",
@@ -37,7 +39,7 @@ ROWS = {
     "fix-b": "Fix rounds, pass B (steps 9, 10)",
     "re-review-b": "Re-reviews, pass B (steps 9, 10)",
     OWNER: "Waiting for the owner",
-    "rest": "Rest (controller, question checks, CI wait)",
+    REST: "Rest (controller, question checks, CI wait)",
 }
 
 
@@ -85,7 +87,8 @@ def table(booked: dict[str, timedelta]) -> str:
     agent = total - booked[OWNER]
     lines = ["| Phase | Time | Share |", "|---|---|---|"]
     for phase, row in ROWS.items():
-        share = "-" if phase == OWNER else f"{round(100 * (booked[phase] / agent))} %"
+        no_share = phase == OWNER or not agent
+        share = "-" if no_share else f"{round(100 * booked[phase] / agent)} %"
         lines.append(f"| {row} | {clock(booked[phase])} | {share} |")
     lines.append(f"| Agent time | {clock(agent)} | - |")
     lines.append(f"| Total | {clock(total)} | - |")
@@ -98,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         booked = durations((ROOT / args.ledger).read_text(encoding="utf-8"))
-    except LedgerError as exc:
+    except (OSError, LedgerError) as exc:
         print(f"no phase table: {exc}", file=sys.stderr)
         return 2
     print(table(booked))

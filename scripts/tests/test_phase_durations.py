@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
-import phase_durations as pd
+import phase_durations
 import pytest
 
 # The phases run for 0:30, 3:00, 4:00, ... so that each row has its own time; `rest` and
@@ -54,7 +55,7 @@ def run(
     """Exit code, table lines and error output of `main` on `ledger`."""
     path = tmp_path / "ledger.md"
     path.write_text(ledger, encoding="utf-8")
-    code = pd.main([str(path)])
+    code = phase_durations.main([str(path)])
     out, err = capsys.readouterr()
     return code, out.splitlines(), err
 
@@ -93,6 +94,39 @@ def test_a_share_is_rounded_to_the_nearest_percent(
 
     assert "| Planning (step 2) | 0:01 | 33 % |" in lines
     assert "| Implementation incl. tests and gate (step 6) | 0:02 | 67 % |" in lines
+
+
+def test_a_tie_is_rounded_to_the_even_percent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 23 s and 17 s of 40 s: 57.5 % and 42.5 %.
+    ledger = """\
+2026-01-05T09:00:00+01:00 plan
+2026-01-05T09:00:23+01:00 implement
+2026-01-05T09:00:40+01:00 end
+"""
+
+    _, lines, _ = run(tmp_path, capsys, ledger)
+
+    assert "| Planning (step 2) | 0:23 | 58 % |" in lines
+    assert "| Implementation incl. tests and gate (step 6) | 0:17 | 42 % |" in lines
+
+
+@pytest.mark.parametrize(
+    ("ledger", "total"),
+    [
+        ("2026-01-05T09:00:00+01:00 rest start\n2026-01-05T09:00:00+01:00 end\n", "0:00"),
+        ("2026-01-05T09:00:00+01:00 owner question\n2026-01-05T09:02:00+01:00 end\n", "2:00"),
+    ],
+)
+def test_a_ledger_without_agent_time_has_no_shares(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], ledger: str, total: str
+) -> None:
+    code, lines, _ = run(tmp_path, capsys, ledger)
+
+    assert code == 0
+    assert {line.split(" | ")[2] for line in lines[2:]} == {"- |"}
+    assert lines[-2:] == ["| Agent time | 0:00 | - |", f"| Total | {total} | - |"]
 
 
 def test_times_are_compared_with_their_offset(
@@ -154,14 +188,33 @@ def test_a_ledger_without_end_gives_no_table(
     assert err == "no phase table: no `end` line\n"
 
 
+def test_a_ledger_that_cannot_be_read_gives_no_table(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = phase_durations.main([str(tmp_path / "missing.md")])
+    out, err = capsys.readouterr()
+
+    assert code == 2
+    assert out == ""
+    assert err.startswith("no phase table: ")
+    assert "missing.md" in err
+
+
+def test_the_autopilot_doc_names_the_phases_of_the_table() -> None:
+    doc = (phase_durations.ROOT / "docs/agents/autopilot.md").read_text(encoding="utf-8")
+    listed = doc.split("The phase names what runs", 1)[1].split("on the last line", 1)[0]
+
+    assert re.findall(r"`([a-z-]+)`", listed) == [*phase_durations.ROWS, phase_durations.END]
+
+
 def test_a_relative_path_is_resolved_from_the_project_root(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "root"
     root.mkdir()
     (root / "ledger.md").write_text(LEDGER, encoding="utf-8")
-    monkeypatch.setattr(pd, "ROOT", root)
+    monkeypatch.setattr(phase_durations, "ROOT", root)
     monkeypatch.chdir(tmp_path)
 
-    assert pd.main(["ledger.md"]) == 0
+    assert phase_durations.main(["ledger.md"]) == 0
     assert capsys.readouterr().out == TABLE
