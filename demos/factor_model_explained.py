@@ -288,13 +288,16 @@ print(f"R²: {model.r_squared[0]:.2f}")
 fig_panels  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# Each dot is a day, from red (oldest) to green (newest), and bigger if it counts more (cell
-# 3); panels 1 to 3 compare two returns at a time. Panel 4 takes XLF's part out of both axes
-# and panel 5 takes out SPY's: those two slopes are the model's **loadings**, and a dot's
-# distance to the line is its **residual return**, what both factors together leave
-# unexplained. The "|" in "PNC | XLF" reads "given": PNC's return after XLF's part is taken
-# out. With XLF in the model little is left for SPY to explain: its loading is far below its
-# slope in panel 2, here even negative.
+# Each dot is a day, from red (oldest) to green (newest), and bigger if it counts more (cell 3);
+# panels 1 to 3 compare two returns at a time. Panel 4 takes XLF's part out of both axes and panel
+# 5 takes out SPY's: those two slopes are the model's **loadings**, and a dot's distance to the
+# line is its **residual return**, what both factors together leave unexplained. The "|" in
+# "PNC | XLF" reads "given": PNC's return after XLF's part is taken out. With XLF in the model
+# little is left for SPY to explain: its loading is far below its slope in panel 2, here even
+# negative. The legends give each line's slope and R²; in panels 4 and 5 that R² is the partial
+# one, what the factor adds once the other is taken out, so it differs from the model's R² in the
+# table. Those two panels have their own x-range, since a factor's returns are smaller once the
+# other is taken out.
 #
 # [Linear regression](https://en.wikipedia.org/wiki/Linear_regression) ·
 # [partial regression plot](https://en.wikipedia.org/wiki/Partial_regression_plot)
@@ -311,9 +314,9 @@ print(f"returns: {len(window)}, n_eff: {model.effective_sample_size:.0f}")
 fig_weights  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# A day's weight halves every 126 sessions, so recent days count more. The fit uses a full year
-# of returns, but is only about as precise as one on n_eff equally weighted returns. With
-# `HALF_LIFE = None` in cell 0, every day counts the same.
+# A day's weight halves every `HALF_LIFE` sessions (126 by default), so recent days count more.
+# The fit uses a full year of returns, but is only about as precise as one on n_eff equally
+# weighted returns. With `HALF_LIFE = None` in cell 0, every day counts the same.
 #
 # [Exponential decay](https://en.wikipedia.org/wiki/Exponential_decay) ·
 # [effective sample size](https://en.wikipedia.org/wiki/Effective_sample_size)
@@ -340,7 +343,7 @@ part_names = {MARKET: f"{MARKET} part", SECTOR: f"{SECTOR} part"}
 
 def show_day(day: int | None) -> Figure:
     """One day's return in three pictures, and its parts as a printed table. The day is its
-    index in the window; None is the day with the largest residual return."""
+    index in the window, `row` below; None is the day with the largest residual return."""
     last = len(window) - 1
     row = int(np.argmax(np.abs(model_residual_returns))) if day is None else day
     if not 0 <= row <= last:
@@ -402,8 +405,8 @@ fig_all_days = Figure(figsize=(10, 4), layout="constrained")
 ax = fig_all_days.subplots()
 ax.plot(window.index, 100 * window[INSTRUMENT].cumsum(), color="tab:blue", label=INSTRUMENT)
 part_labels = {
-    MARKET: f"{MARKET} part ({model.loadings[0, 0]:+.2f} \u00d7 {MARKET})",
-    SECTOR: f"{SECTOR} part ({model.loadings[0, 1]:+.2f} \u00d7 {SECTOR})",
+    name: f"{part_names[name]} ({loading:+.2f} \u00d7 {name})"
+    for name, loading in zip((MARKET, SECTOR), model.loadings[0], strict=True)
 }
 for (kind, part), color in zip(parts.items(), colors, strict=True):
     ax.plot(
@@ -419,11 +422,12 @@ ax.legend()
 fig_all_days  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# Each line is the running sum of one part of PNC's return as split above: the constant, the
-# SPY part (the loading times SPY's return), the XLF part and the residual return; they are not
-# the ETFs' own returns. The SPY part stays nearly flat because its loading is small, here even
-# negative. The parts add up to PNC's return on every single day, so their running sums add up
-# too. The red line is the cumulative residual return.
+# Each line is the running sum of one part of PNC's return as split above: the constant, the SPY
+# part (the loading times SPY's return), the XLF part and the residual return; they are not the
+# ETFs' own returns. The SPY part stays nearly flat because its loading is small, here even
+# negative; in a year with large market moves, such as `SHOWN = date(2020, 3, 31)`, it is not. The
+# parts add up to PNC's return on every single day, so their running sums add up too. The red line
+# is the cumulative residual return.
 
 # %% [markdown]
 # ## 5. What does the leftover look like?
