@@ -5,6 +5,14 @@ A feature function is pure and deterministic: its value depends only on its argu
 strategies compose them explicitly in `refit` and `decide`.
 
 The total-return index is glossary: Total return; D3 on #19; #192.
+
+The level fit estimates the hedge ratio β by OLS with intercept of the first leg's level on
+the second's, and the mean and sample standard deviation of the spread s = level₁ - β ·
+level₂ over the valid sessions of a window (D1 on #18; D2, D8 on #161). The moments of a
+z-score are those of the spread at the valid sessions of a window: `"rolling"` mean and
+sample standard deviation (ddof 1); `"ewm"` the weighted mean and the weighted variance with
+the reliability-weight correction V1² / (V1² - V2) and weights 0.5^(age / `half_life`), age
+in calendar sessions to the window's last session (D12, D13 on #212).
 """
 
 from __future__ import annotations
@@ -397,3 +405,103 @@ def cumulative_residual_returns(
                 through_row:after_anchor
             ].sum(axis=0)
     return cumulative_residual_returns[first - start :], valid[first - start :]
+
+
+@dataclass(frozen=True, slots=True)
+class LevelFit:
+    """A valid level fit: the hedge ratio and the spread's mean and sample standard
+    deviation (D6 on #161)."""
+
+    hedge_ratio: float
+    mean: float
+    standard_deviation: float
+
+
+def fit_levels(
+    levels: NDArray[np.float64], valid: NDArray[np.bool_], min_observations: int
+) -> LevelFit | None:
+    """The level fit of a window, or None if the fit is invalid (D2, D8 on #161).
+
+    `levels` holds one row per session and one column per leg (first, second), `valid`
+    the sessions to use. Pure: OLS, mean and standard deviation use only the valid
+    sessions (pairwise deletion). Invalid with fewer than `min_observations` of them, if
+    a leg's valid levels are all equal (detected on the inputs, since the mean of equal
+    floats need not equal them) or if the spread's standard deviation is 0.
+    """
+    rows = levels[valid]
+    if len(rows) < min_observations:
+        return None
+    first, second = rows[:, 0], rows[:, 1]
+    if np.ptp(first) == 0:
+        return None
+    if np.ptp(second) == 0:
+        return None
+    dx = second - second.mean()
+    hedge_ratio = float(dx @ (first - first.mean()) / (dx @ dx))
+    spread = first - hedge_ratio * second
+    standard_deviation = float(spread.std(ddof=1))
+    if standard_deviation == 0:
+        return None
+    return LevelFit(hedge_ratio, float(spread.mean()), standard_deviation)
+
+
+def spread(
+    levels: NDArray[np.float64], valid: NDArray[np.bool_], hedge: Fit[LevelFit]
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """The spread level₁ - β · level₂ of both legs' levels (columns) under the `hedge` fit's
+    hedge ratio, one value per row, NaN where a session is invalid, and the validity mask
+    as given. Computed only at the valid rows."""
+    values = np.full(len(valid), np.nan)
+    rows = levels[valid]
+    values[valid] = rows[:, 0] - hedge.parameters.hedge_ratio * rows[:, 1]
+    return values, valid
+
+
+def _window_values(
+    values: NDArray[np.float64], valid: NDArray[np.bool_], min_observations: int
+) -> NDArray[np.float64] | None:
+    """The values at the valid sessions of a window, or None if they give no moments
+    (D15 on #212): fewer than `min_observations`, or all equal."""
+    window = values[valid]
+    if len(window) < min_observations:
+        return None
+    # Detected on the inputs: the mean of equal floats need not equal them (D8 on #161).
+    # Otherwise the standard deviation is positive (D5 on #215).
+    if np.ptp(window) == 0:
+        return None
+    return window
+
+
+def rolling_moments(
+    values: NDArray[np.float64], valid: NDArray[np.bool_], min_observations: int
+) -> tuple[float, float] | None:
+    """Mean and sample standard deviation (ddof 1) of the spread values at the valid
+    sessions of the window, or None if they give no z-score (D15 on #212)."""
+    window = _window_values(values, valid, min_observations)
+    if window is None:
+        return None
+    return float(window.mean()), float(window.std(ddof=1))
+
+
+def ewm_moments(
+    values: NDArray[np.float64], valid: NDArray[np.bool_], half_life: int, min_observations: int
+) -> tuple[float, float] | None:
+    """The weighted mean and weighted standard deviation of the spread values at the valid
+    sessions of the window, with the weights 0.5^(age / `half_life`), age in calendar
+    sessions to the window's last session, or None if they give no z-score (D15 on #212)."""
+    window = _window_values(values, valid, min_observations)
+    if window is None:
+        return None
+    ages = (len(valid) - 1 - np.flatnonzero(valid)).astype(np.float64)
+    weights = 0.5 ** (ages / half_life)
+    v1, v2 = weights.sum(), (weights * weights).sum()
+    mean = float(weights @ window / v1)
+    deviations = window - mean
+    # The reliability-weight correction V1² / (V1² - V2) of the variance weights @ d² / V1.
+    variance = float(weights @ (deviations * deviations) * v1 / (v1 * v1 - v2))
+    return mean, float(np.sqrt(variance))
+
+
+def z_score(value: float, mean: float, standard_deviation: float) -> float:
+    """The z-score (value - mean) / standard deviation."""
+    return float((value - mean) / standard_deviation)

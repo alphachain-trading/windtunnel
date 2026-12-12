@@ -30,6 +30,8 @@ import numpy as np
 from windtunnel.components.strategy.exits import TimeStop, exit_specs
 from windtunnel.components.strategy.features import (
     Fit,
+    LevelFit,
+    fit_levels,
     log_total_return_index,
     total_return_index,
 )
@@ -40,10 +42,8 @@ from windtunnel.components.strategy.pair_signal import (
     SIGNAL,
     SIGNAL_SCHEMA,
     HedgeParams,
-    LevelFit,
     PairSignal,
     ZScoreParams,
-    fit_levels,
     fit_record,
     hedge_param,
     pair_param,
