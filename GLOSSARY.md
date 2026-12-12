@@ -435,6 +435,14 @@ and the fit's refit session. Industry terms: feature (machine learning), indicat
 (NautilusTrader, LEAN).
 _Avoid_: input, factor (see Factor), indicator (for the series), alpha
 
+**Fit**:
+One estimation at a refit that the strategy adopts, e.g. a factor model's constants and
+loadings, or the hedge ratio, mean and standard deviation of a level fit. Its fit name is
+its parameter group (`factor_model`, `hedge`); its fit ID identifies it. Its parameters
+are constant for its whole life, and each is also a fit-based feature, constant in t
+under that fit ID.
+_Avoid_: model, calibration, fit (for a rejected estimation)
+
 **Fitted state**:
 The fits a strategy currently uses, one per fit name, e.g. a factor model's constants and
 loadings and a hedge ratio, each identified by its fit ID. A new fit invalidates the fits
