@@ -601,6 +601,7 @@ def test_the_factor_model_notebook_shows_its_model(
     _assert_the_refits(shown)
     _assert_the_new_days(shown)
     _assert_the_years(shown)
+    _assert_equal_weights(shown)
 
 
 def _assert_the_model_and_its_panels(shown: dict[str, Any]) -> None:
@@ -667,9 +668,9 @@ def _assert_the_model_and_its_panels(shown: dict[str, Any]) -> None:
 
 def _assert_one_day_and_all_days(shown: dict[str, Any]) -> None:
     """Cell 4: one residual return as a bar, a distance and a step; the parts of every day."""
-    model, window, day = shown["model"], shown["window"], shown["day"]
+    model, window = shown["model"], shown["window"]
     residuals = model.residual_returns[:, 0]
-    assert abs(residuals[day]) == abs(residuals).max()
+    day = int(np.argmax(abs(residuals)))  # DAY is None: the largest residual return
     assert shown["parts"].sum(axis=1).to_numpy() == pytest.approx(
         window["PNC"].to_numpy(), abs=1e-12
     )
@@ -686,11 +687,22 @@ def _assert_one_day_and_all_days(shown: dict[str, Any]) -> None:
     assert [bar.get_y() for bar in bars.patches] == pytest.approx(
         [0, *np.cumsum(heights)[:-1], 0], abs=1e-9
     )
-    labels = [label.get_text().split("\n")[-1] for label in bars.get_xticklabels()]
-    assert labels == [f"{height:+.2f}" for height in [*heights, sum(heights)]]
+    names, values = zip(
+        *(label.get_text().rsplit("\n", 1) for label in bars.get_xticklabels()), strict=True
+    )
+    assert names == ("constant", "SPY\npart", "XLF\npart", "residual\nreturn", "PNC")
+    assert list(values) == [f"{height:+.2f}" for height in [*heights, sum(heights)]]
+    assert bars.get_title() == f"PNC on {window.index[day]} (day {day})"
     (all_days,) = shown["fig_all_days"].axes
     sums = {"PNC": window["PNC"].to_numpy(), **parts}
-    for line, (label, values) in zip(all_days.lines, sums.items(), strict=True):
+    line_labels = [
+        "PNC",
+        "constant",
+        f"SPY part ({loadings[0]:+.2f} \u00d7 SPY)",
+        f"XLF part ({loadings[1]:+.2f} \u00d7 XLF)",
+        "residual return",
+    ]
+    for line, label, values in zip(all_days.lines, line_labels, sums.values(), strict=True):
         assert line.get_label() == label
         assert _line(line)[1] == pytest.approx(100 * np.cumsum(values), abs=1e-9)
     assert _slope(panel_5.lines[0]) == pytest.approx(loadings[1], rel=1e-9)
@@ -705,6 +717,21 @@ def _assert_one_day_and_all_days(shown: dict[str, Any]) -> None:
     assert y == pytest.approx(
         100 * np.array([residuals[:day].sum(), residuals[: day + 1].sum()]), abs=1e-9
     )
+
+
+def _assert_equal_weights(shown: dict[str, Any]) -> None:
+    """Cell 4's guard on the day, and `HALF_LIFE = None` (cell 0): every fit is the ordinary
+    least-squares one."""
+    window = shown["window"]
+    for day in (-1, len(window)):
+        with pytest.raises(ValueError, match=f"no day {day}: the window has 0 "):
+            shown["show_day"](day)
+    shown["fit"].__globals__["HALF_LIFE"] = None  # as if cell 0 said so
+    model = shown["model_of"](window)
+    assert model.weights.tolist() == [1.0] * len(window)
+    design = np.column_stack([np.ones(len(window)), window[["SPY", "XLF"]].to_numpy()])
+    ols, *_ = np.linalg.lstsq(design, window["PNC"].to_numpy())
+    assert model.loadings[0] == pytest.approx(ols[1:], rel=1e-9)
 
 
 def _assert_the_refits(shown: dict[str, Any]) -> None:

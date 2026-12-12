@@ -27,6 +27,7 @@ from itertools import pairwise
 import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
+from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
 from numpy.typing import NDArray
 
@@ -34,6 +35,7 @@ from windtunnel import engine
 from windtunnel.components import (
     FactorModelFit,
     decay_weights,
+    equal_weights,
     fit_factor_model,
     log_returns,
     residual_returns,
@@ -47,7 +49,8 @@ from windtunnel.snapshot import SnapshotRequest, YfinanceParameters, find_snapsh
 # %% [markdown]
 # ## 0. Parameters
 #
-# The one cell to change. `INSTRUMENT` is one of `BANKS`.
+# The cell to change; cell 4 has one more parameter, the day it shows. `INSTRUMENT` is one of
+# `BANKS`.
 
 # %%
 INSTRUMENT = "PNC"
@@ -55,10 +58,11 @@ BANKS = ("JPM", "BAC", "WFC", "C", "GS", "MS", "USB", "PNC")
 MARKET, SECTOR = "SPY", "XLF"
 PERIOD_START = Session(date(2014, 10, 1))
 PERIOD_END = Session(date(2025, 12, 31))
-# The fit: so many returns, at least so many of them, and the decay half-life in sessions.
+# The fit: so many returns, at least so many of them, and the decay half-life in sessions
+# (None: every return counts the same).
 LOOKBACK = 252
 MIN_OBSERVATIONS = 250
-HALF_LIFE = 126
+HALF_LIFE: int | None = 126
 # The refits shown, chosen by the calendar before any result.
 FAR_APART = (date(2017, 12, 29), date(2021, 12, 31), date(2024, 12, 31))
 ADJACENT = {
@@ -111,10 +115,14 @@ def window_of(refit: date, name: str = INSTRUMENT) -> pd.DataFrame:
 
 def fit(window: pd.DataFrame, y: str, x: Sequence[str]) -> FactorModelFit:
     """The weighted regression of one column of a window on others."""
+    if HALF_LIFE is None:
+        weights = equal_weights(len(window))
+    else:
+        weights = decay_weights(window["age"].to_numpy(), HALF_LIFE)
     result = fit_factor_model(
         window[[y]].to_numpy(),
         window[list(x)].to_numpy(),
-        decay_weights(window["age"].to_numpy(), HALF_LIFE),
+        weights,
         MIN_OBSERVATIONS,
     )
     if result is None:
@@ -192,15 +200,18 @@ def panel_slopes(window: pd.DataFrame) -> list[float]:
 
 
 def panel_axes(figure: Figure) -> list[Axes]:
-    """Five labelled axes with one x-range."""
-    axes = list(figure.subplots(2, 3, sharex=True).flat)
+    """Five labelled axes. Panels 1 to 3 share one x-range; 4 and 5, whose factor returns are
+    smaller once the other factor is taken out, each have their own."""
+    axes = list(figure.subplots(2, 3).flat)
     axes[-1].remove()
+    for ax in axes[1:3]:
+        ax.sharex(axes[0])
     labels = (
         (MARKET, SECTOR),
         (MARKET, INSTRUMENT),
         (SECTOR, INSTRUMENT),
-        (f"{MARKET} without {SECTOR}", f"{INSTRUMENT} without {SECTOR}"),
-        (f"{SECTOR} without {MARKET}", f"{INSTRUMENT} without {MARKET}"),
+        (f"{MARKET} | {SECTOR}", f"{INSTRUMENT} | {SECTOR}"),
+        (f"{SECTOR} | {MARKET}", f"{INSTRUMENT} | {MARKET}"),
     )
     for number, (ax, (x, y)) in enumerate(zip(axes, labels, strict=False), start=1):
         ax.set(title=f"{number}: {y} on {x}", xlabel=f"{x}, %", ylabel=f"{y}, %")
@@ -215,18 +226,20 @@ def draw_line(
     slope: float,
     color: str,
     label: str,
+    note: str = "",
+    fontsize: float | str = "small",
 ) -> None:
     """A fit's line: its slope through the weighted mean of its points, as any fitted line."""
     x, y = (100 * float(np.average(values, weights=weights)) for values in points)
-    ax.axline((x, y), slope=slope, color=color, linewidth=1.2, label=f"{label}{slope:.2f}")
-    ax.legend(loc="upper left", fontsize="small")
+    ax.axline((x, y), slope=slope, color=color, linewidth=1.2, label=f"{label}{slope:.2f}{note}")
+    ax.legend(loc="upper left", fontsize=fontsize)
 
 
 def draw_points(
     ax: Axes,
     points: Points,
     weights: NDArray[np.float64],
-    color: str,
+    color: str | NDArray[np.float64],
     marker: str,
 ) -> None:
     """Size and opacity show the weight."""
@@ -242,12 +255,22 @@ def draw_points(
     )
 
 
+def line_r_squared(points: Points, weights: NDArray[np.float64]) -> float:
+    """The R² of a panel's line: the squared weighted correlation of its points."""
+    covariance = np.cov(*points, aweights=weights)
+    return float(covariance[0, 1] ** 2 / (covariance[0, 0] * covariance[1, 1]))
+
+
 slopes = panel_slopes(window)
 points = panel_points(window, window)
 fig_panels = Figure(figsize=(12, 7), layout="constrained")
+# One color per day, by age: red is the oldest, green the newest.
+red_to_green = LinearSegmentedColormap.from_list("age", ["red", "gold", "green"])
+age_colors = red_to_green(1 - window["age"].to_numpy() / window["age"].max())
 for ax, at, slope in zip(panel_axes(fig_panels), points, slopes, strict=True):
-    draw_points(ax, at, model.weights, "tab:blue", "o")
-    draw_line(ax, at, model.weights, slope, "black", "slope ")
+    draw_points(ax, at, model.weights, age_colors, "o")
+    note = f", R²={line_r_squared(at, model.weights):.2f}"
+    draw_line(ax, at, model.weights, slope, "black", "slope ", note, fontsize=6.7)
 fig_panels.suptitle(f"{INSTRUMENT}, fit of {SHOWN}")
 print(
     pd.DataFrame(
@@ -265,14 +288,19 @@ print(f"R²: {model.r_squared[0]:.2f}")
 fig_panels  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# Each dot is a day, bigger if it counts more (cell 3); panels 1 to 3 compare two returns at a
-# time. Panel 4 takes XLF's part out of both axes and panel 5 takes out SPY's: those two slopes
-# are the model's **loadings**, and a dot's distance to the line is its **residual return**,
-# what both factors together leave unexplained. With XLF in the model little is left for SPY to
-# explain: its loading is far below its slope in panel 2, here even negative.
+# Each dot is a day, from red (oldest) to green (newest), and bigger if it counts more (cell 3);
+# panels 1 to 3 compare two returns at a time. Panel 4 takes XLF's part out of both axes and panel
+# 5 takes out SPY's: those two slopes are the model's **loadings**, and a dot's distance to the
+# line is its **residual return**, what both factors together leave unexplained. The "|" in
+# "PNC | XLF" reads "given": PNC's return after XLF's part is taken out. With XLF in the model
+# little is left for SPY to explain: its loading is far below its slope in panel 2, here even
+# negative. The legends give each line's slope and R²; in panels 4 and 5 that R² is the partial
+# one, what the factor adds once the other is taken out, so it differs from the model's R² in the
+# table. Those two panels have their own x-range, since a factor's returns are smaller once the
+# other is taken out.
 #
 # [Linear regression](https://en.wikipedia.org/wiki/Linear_regression) ·
-# [added-variable plot](https://en.wikipedia.org/wiki/Partial_regression_plot)
+# [partial regression plot](https://en.wikipedia.org/wiki/Partial_regression_plot)
 
 # %% [markdown]
 # ## 3. Which days count?
@@ -286,8 +314,9 @@ print(f"returns: {len(window)}, n_eff: {model.effective_sample_size:.0f}")
 fig_weights  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# A day's weight halves every 126 sessions, so recent days count more. The fit uses a full year
-# of returns, but is only about as precise as one on n_eff equally weighted returns.
+# A day's weight halves every `HALF_LIFE` sessions (126 by default), so recent days count more.
+# The fit uses a full year of returns, but is only about as precise as one on n_eff equally
+# weighted returns. With `HALF_LIFE = None` in cell 0, every day counts the same.
 #
 # [Exponential decay](https://en.wikipedia.org/wiki/Exponential_decay) ·
 # [effective sample size](https://en.wikipedia.org/wiki/Effective_sample_size)
@@ -307,49 +336,67 @@ parts = pd.DataFrame(
 )
 model_residual_returns = parts["residual return"]
 cumulative = model_residual_returns.cumsum()
-day = int(np.argmax(np.abs(model_residual_returns)))  # its row
-
-fig_day = Figure(figsize=(12, 4), layout="constrained")
-ax_bars, ax_line, ax_step = fig_day.subplots(1, 3)
-split = 100 * parts.iloc[day]
 colors = ["tab:gray", "tab:orange", "tab:green", "tab:red"]
-ax_bars.bar(split.index, split, bottom=split.cumsum() - split, color=colors)
-ax_bars.bar([INSTRUMENT], [float(split.sum())], color="tab:blue")
-bars = {**split, INSTRUMENT: split.sum()}
-ax_bars.set_xticks(
-    range(len(bars)),
-    [f"{name.replace(' ', '\n')}\n{value:+.2f}" for name, value in bars.items()],
-)
-ax_bars.axhline(0, color="black", linewidth=0.6)
-ax_bars.set(title=f"{INSTRUMENT} on {window.index[day]}", ylabel="%")
-x_5, y_5 = points[4]
-draw_points(ax_line, points[4], model.weights, "tab:blue", "o")
-draw_line(ax_line, points[4], model.weights, slopes[4], "black", "slope ")
-of_day = model_residual_returns.iloc[day]
-line_at_day = y_5[day] - of_day
-ax_line.plot([100 * x_5[day]] * 2, [100 * line_at_day, 100 * y_5[day]], "o-", color="tab:red")
-ax_line.set(title="its distance to the line", xlabel=f"{SECTOR} without {MARKET}, %")
-ax_step.plot(cumulative.index, 100 * cumulative, linewidth=0.8)
-step = [cumulative.iloc[day] - of_day, cumulative.iloc[day]]
-ax_step.plot(
-    [cumulative.index[day]] * 2, [100 * level for level in step], color="tab:red", linewidth=2.5
-)
-ax_step.set(title="its step in the cumulative residual return", ylabel="%")
-ax_step.tick_params(axis="x", rotation=30)
-own = 100 * window.iloc[day][[MARKET, SECTOR]]
-print(
-    pd.DataFrame({"part": split, "own return": own}, index=split.index).to_string(
-        float_format="{:+.2f} %".format, na_rep=""
+# The parts are PNC's, not the ETFs' own returns.
+part_names = {MARKET: f"{MARKET} part", SECTOR: f"{SECTOR} part"}
+
+
+def show_day(day: int | None) -> Figure:
+    """One day's return in three pictures, and its parts as a printed table. The day is its
+    index in the window, `row` below; None is the day with the largest residual return."""
+    last = len(window) - 1
+    row = int(np.argmax(np.abs(model_residual_returns))) if day is None else day
+    if not 0 <= row <= last:
+        raise ValueError(
+            f"no day {row}: the window has 0 ({window.index[0]}) to {last} ({window.index[-1]})"
+        )
+    figure = Figure(figsize=(12, 4), layout="constrained")
+    ax_bars, ax_line, ax_step = figure.subplots(1, 3)
+    split = 100 * parts.iloc[row]
+    ax_bars.bar(split.index, split, bottom=split.cumsum() - split, color=colors)
+    ax_bars.bar([INSTRUMENT], [float(split.sum())], color="tab:blue")
+    bars = {**split.rename(part_names), INSTRUMENT: split.sum()}
+    ax_bars.set_xticks(
+        range(len(bars)),
+        [f"{name.replace(' ', '\n')}\n{value:+.2f}" for name, value in bars.items()],
     )
-)
+    ax_bars.axhline(0, color="black", linewidth=0.6)
+    ax_bars.set(title=f"{INSTRUMENT} on {window.index[row]} (day {row})", ylabel="%")
+    x_5, y_5 = points[4]
+    draw_points(ax_line, points[4], model.weights, age_colors, "o")
+    draw_line(ax_line, points[4], model.weights, slopes[4], "black", "slope ")
+    of_day = model_residual_returns.iloc[row]
+    line_at_day = y_5[row] - of_day
+    ax_line.plot([100 * x_5[row]] * 2, [100 * line_at_day, 100 * y_5[row]], "-", color="tab:red")
+    ax_line.set(title="its distance to the line", xlabel=f"{SECTOR} | {MARKET}, %")
+    ax_step.plot(cumulative.index, 100 * cumulative, linewidth=0.8)
+    step = [cumulative.iloc[row] - of_day, cumulative.iloc[row]]
+    ax_step.plot(
+        [cumulative.index[row]] * 2, [100 * level for level in step], color="tab:red", linewidth=2.5
+    )
+    ax_step.set(title="its step in the cumulative residual return", ylabel="%")
+    ax_step.tick_params(axis="x", rotation=30)
+    own = 100 * window.iloc[row][[MARKET, SECTOR]]
+    print(
+        pd.DataFrame({"part": split, "own return": own}, index=split.index).to_string(
+            float_format="{:+.2f} %".format, na_rep=""
+        )
+    )
+    return figure
+
+
+# %%
+# The day: its index in the window, 0 is the oldest; None: the largest residual return.
+DAY: int | None = None
+fig_day = show_day(DAY)
 fig_day  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# On the day with the largest residual return, the constant, SPY and XLF explain their parts of
-# PNC's return, and the rest is the residual return. SPY's loading is negative, so its bar
-# points against SPY's own move. The red mark is the same number in all three pictures, each on
-# its own scale: the bar, the distance to the line of panel 5, and the step of the **cumulative
-# residual return**.
+# On the day shown, by default the one with the largest residual return, the constant, SPY and
+# XLF explain their parts of PNC's return, and the rest is the residual return. SPY's loading
+# is negative, so its bar points against SPY's own move. The red mark is the same number in
+# all three pictures, each on its own scale: the bar, the distance to the line of panel 5, and
+# the step of the **cumulative residual return**.
 #
 # [Errors and residuals](https://en.wikipedia.org/wiki/Errors_and_residuals)
 
@@ -357,13 +404,17 @@ fig_day  # noqa: B018  # the cell's output in Jupyter
 fig_all_days = Figure(figsize=(10, 4), layout="constrained")
 ax = fig_all_days.subplots()
 ax.plot(window.index, 100 * window[INSTRUMENT].cumsum(), color="tab:blue", label=INSTRUMENT)
+part_labels = {
+    name: f"{part_names[name]} ({loading:+.2f} \u00d7 {name})"
+    for name, loading in zip((MARKET, SECTOR), model.loadings[0], strict=True)
+}
 for (kind, part), color in zip(parts.items(), colors, strict=True):
     ax.plot(
         part.index,
         100 * part.cumsum(),
         linewidth=0.9,
         color=color,
-        label=str(kind),
+        label=part_labels.get(str(kind), str(kind)),
         linestyle="--" if kind == "constant" else "-",
     )
 ax.set_ylabel("sum of log returns, %")
@@ -371,8 +422,12 @@ ax.legend()
 fig_all_days  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# The parts add up to PNC's return on every single day, so their running sums add up too. The
-# red line is the cumulative residual return.
+# Each line is the running sum of one part of PNC's return as split above: the constant, the SPY
+# part (the loading times SPY's return), the XLF part and the residual return; they are not the
+# ETFs' own returns. The SPY part stays nearly flat because its loading is small, here even
+# negative; in a year with large market moves, such as `SHOWN = date(2020, 3, 31)`, it is not. The
+# parts add up to PNC's return on every single day, so their running sums add up too. The red line
+# is the cumulative residual return.
 
 # %% [markdown]
 # ## 5. What does the leftover look like?
@@ -395,7 +450,7 @@ noise = 2 / np.sqrt(len(model_residual_returns))
 print(
     pd.Series(
         {
-            "volatility per year, recent days count more": (
+            "volatility per year, weighted as in the fit": (
                 f"{model.residual_standard_deviation[0] * np.sqrt(252):.1%}"
             ),
             "skewness": f"{model.residual_return_skewness[0]:+.2f}",
@@ -530,12 +585,12 @@ band(
     ax_loadings,
     [float(m.loadings[0, 1]) for m in models.values()],
     [float(m.loading_standard_errors[0, 1]) for m in models.values()],
-    f"5: {INSTRUMENT} on {SECTOR}, both without {MARKET}",
+    f"5: {INSTRUMENT} on {SECTOR} | {MARKET}",
 )
 for panel, label in (
     ("1", f"1: {SECTOR} on {MARKET}"),
     ("3", f"3: {INSTRUMENT} on {SECTOR}"),
-    ("4", f"4: {INSTRUMENT} on {MARKET}, both without {SECTOR}"),
+    ("4", f"4: {INSTRUMENT} on {MARKET} | {SECTOR}"),
 ):
     ax_others.plot(REFITS, history[panel], linewidth=0.9, label=label)
 band(
@@ -695,4 +750,5 @@ fig_last  # noqa: B018  # the cell's output in Jupyter
 # - `INSTRUMENT = "JPM"`: one of XLF's largest holdings, so XLF partly is JPM and the loading
 #   on it is inflated.
 # - `HALF_LIFE = 21`: only recent days count; n_eff shrinks and the slopes jump around.
+# - `HALF_LIFE = None`: every day counts the same, also in the fits of the other cells.
 # - `SHOWN = date(2020, 3, 31)`: the year that ends in the Covid crash.
