@@ -492,8 +492,8 @@ def ewm_moments(
     window = _window_values(values, valid, min_observations)
     if window is None:
         return None
-    ages = (len(valid) - 1 - np.flatnonzero(valid)).astype(np.float64)
-    weights = 0.5 ** (ages / half_life)
+    ages = len(valid) - 1 - np.flatnonzero(valid)
+    weights = decay_weights(ages, half_life)
     v1, v2 = weights.sum(), (weights * weights).sum()
     mean = float(weights @ window / v1)
     deviations = window - mean
