@@ -55,23 +55,24 @@ from numpy.typing import NDArray
 from windtunnel.components.strategy.exits import TimeStop, exit_specs
 from windtunnel.components.strategy.factor_model import (
     FACTOR_MODEL,
-    FactorModelFit,
     FactorModelParams,
     OlsFactorModel,
     WlsFactorModel,
     factor_model_param,
-    fit_factor_model,
-    residual_returns,
 )
 from windtunnel.components.strategy.features import (
+    FactorModelFit,
     Fit,
     FitId,
+    cumulative_residual_returns,
     decay_weights,
     equal_weights,
+    fit_factor_model,
     log_returns,
     log_total_return_index,
     total_return_index,
     valid_sessions,
+    window_cumulative_residual_returns,
 )
 from windtunnel.components.strategy.pair_signal import (
     FIT,
@@ -342,16 +343,13 @@ class ResidualPairsTrading:
         fit = fit_factor_model(returns[:, :2], returns[:, 2:], weights, self._min_observations)
         if fit is None:
             return None
-        cumulative = np.cumsum(fit.residual_returns, axis=0)
-        cumulative_residual_returns = np.vstack([np.zeros((1, 2)), cumulative])
+        window_returns = window_cumulative_residual_returns(fit)
         # Cumulative residual return 0 belongs to the first valid session, k to ends[k-1] (D2
         # on #214). The hedge window is the last hedge.lookback calendar sessions up to the
         # refit session (D6 on #212); its cumulative residual returns keep the factor window's
         # origin (D14 on #212).
         in_hedge_window = np.flatnonzero(valid) >= len(index) - self._hedge_lookback
-        level_fit = fit_levels(
-            cumulative_residual_returns, in_hedge_window, self._hedge_min_observations
-        )
+        level_fit = fit_levels(window_returns, in_hedge_window, self._hedge_min_observations)
         if level_fit is None:
             return None
         # Both fits are built here, in one expression, from the one `refit_session` argument.
@@ -362,7 +360,7 @@ class ResidualPairsTrading:
             self._factors,
             # The fit's count check leaves at least factor_model.min_observations >= 3 returns.
             sessions[ends[-1]],
-            (float(cumulative_residual_returns[-1, 0]), float(cumulative_residual_returns[-1, 1])),
+            (float(window_returns[-1, 0]), float(window_returns[-1, 1])),
         )
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
@@ -376,7 +374,14 @@ class ResidualPairsTrading:
         def cumulative_residual_returns_of(
             fitted: _FittedState, sessions: int
         ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-            rows, valid = self._cumulative_residual_returns(ctx, index, fitted, sessions)
+            rows, valid = cumulative_residual_returns(
+                index,
+                ctx.data_view.sessions,
+                fitted.factor_model,
+                fitted.anchor_session,
+                fitted.anchor_cumulative_residual_returns,
+                sessions,
+            )
             decision_rows[fitted.factor_model.fit_id] = rows[-1]
             return rows, valid
 
@@ -399,44 +404,3 @@ class ResidualPairsTrading:
                 },
             )
         return intents
-
-    def _cumulative_residual_returns(
-        self,
-        ctx: DecisionContext,
-        total_return: NDArray[np.float64],
-        fitted: _FittedState,
-        sessions: int,
-    ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-        """Both legs' cumulative residual returns under `fitted` over the last `sessions` calendar
-        sessions of the data view (rows), NaN where a session is invalid, and the validity
-        mask: a session is valid if both legs and every factor have a close > 0. The cumulative
-        residual returns are anchored at the fitted state's anchor (D14 on #212; D4 on #215)."""
-        view_sessions = ctx.data_view.sessions
-        anchor = view_sessions.index(fitted.anchor_session)
-        first = max(len(view_sessions) - sessions, 0)
-        start = min(anchor, first)
-        index = total_return[start:]
-        valid = valid_sessions(index)
-        returns, ends = log_returns(index, valid)
-        residuals = residual_returns(
-            returns[:, :2],
-            returns[:, 2:],
-            fitted.factor_model.parameters.constants,
-            fitted.factor_model.parameters.loadings,
-        )
-        anchor_cumulative_residual_returns = np.array(fitted.anchor_cumulative_residual_returns)
-        # Rows of `index`; the returns are ordered by the row they end at.
-        anchor_row = anchor - start
-        after_anchor = int(np.searchsorted(ends, anchor_row, side="right"))
-        cumulative_residual_returns = np.full((len(index), 2), np.nan)
-        for row in np.flatnonzero(valid[first - start :]) + (first - start):
-            through_row = int(np.searchsorted(ends, row, side="right"))
-            if row >= anchor_row:
-                cumulative_residual_returns[row] = anchor_cumulative_residual_returns + residuals[
-                    after_anchor:through_row
-                ].sum(axis=0)
-            else:
-                cumulative_residual_returns[row] = anchor_cumulative_residual_returns - residuals[
-                    through_row:after_anchor
-                ].sum(axis=0)
-        return cumulative_residual_returns[first - start :], valid[first - start :]
