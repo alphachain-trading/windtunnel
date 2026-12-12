@@ -104,9 +104,9 @@ All files of run `n` live in `.autopilot/<n>/` (git-ignored). The ledger
 `.autopilot/<n>/ledger.md` gets one line per dispatch, status, review round,
 question to the owner, owner's answer and decision
 (`Decision: <what> — <why> — <if wrong>`). Each line under the `#` header reads
-`<time> <phase> <text>`, the time taken from `date -Iseconds` by the command that appends
-the line, never typed. The first such line opens the run: it is written before anything
-else, with phase `rest`.
+`<time> <phase> <text>`, the text naming the step and the time taken from `date -Iseconds`
+by the command that appends the line, never typed. The first such line opens the run: it is
+written before anything else, with phase `rest`.
 
 The phase names what runs from this line until the next one: `plan`, `review-plan`,
 `fix-plan`, `re-review-plan` (steps 2–4), `implement`, `review-code`, `fix-code`,
@@ -114,7 +114,9 @@ The phase names what runs from this line until the next one: `plan`, `review-pla
 `rest`, and `end` on the last line. `fix-*` is an author working on that stage's findings,
 `re-review-*` its scoped re-review. With several subagents running it is the first of
 theirs in this list; `owner` only while a question is open (or the run is stopped) and no
-subagent runs; otherwise `rest`, a question check included.
+subagent runs; otherwise `rest`, a question check included. A run that stops early writes
+an `owner` line and then an `end` line; a resumed run deletes that `end` line, so the stop
+counts as waiting for the owner.
 
 After a compaction, trust the ledger and `git log` over your recollection; resume at the
 first step without a ledger line.
@@ -285,8 +287,8 @@ never merge.
   state; if not, what has to be undone by hand. If the PR is closed unmerged: comment
   "superseded, PR closed unmerged" on the issue.
 - **Phase durations**: the output of `python scripts/phase_durations.py
-  .autopilot/<n>/ledger.md`, pasted unchanged. A run that stops early ends its ledger with
-  `end` and puts the table in its report too.
+  .autopilot/<n>/ledger.md`, pasted unchanged. A run that stops early ends its ledger as
+  Workspace and ledger says and puts the table in its report too.
 - **Effects outside the PR**: every GitHub write, with links.
 - **Reviewer**: findings of passes A and B and what happened to each.
 - **Retro due**: yes or no, with the reason. Due if a dispatch, resume or controller
