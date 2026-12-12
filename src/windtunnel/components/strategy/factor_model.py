@@ -23,6 +23,8 @@ from numpy.typing import NDArray
 from windtunnel.components.strategy.param_groups import group_param
 from windtunnel.kernel import ParamValue, int_param
 
+# The fit name of the factor-model fit: the name of its parameter group (glossary: Fit).
+FACTOR_MODEL: Final = "factor_model"
 _WLS: Final = "wls"
 _WLS_KEYS: Final = frozenset(
     {"kind", "factors", "return_type", "lookback", "min_observations", "half_life"}
@@ -89,7 +91,7 @@ def factor_model_param(value: ParamValue, pair: tuple[str, str]) -> FactorModelP
     (D1 on #195). Refuses anything else with a `ValueError`."""
     return group_param(
         value,
-        "factor_model",
+        FACTOR_MODEL,
         {_WLS: _WLS_KEYS, _OLS: _OLS_KEYS},
         lambda group: _factor_model(group, pair),
     )

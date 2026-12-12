@@ -82,6 +82,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from windtunnel.components.strategy.exits import Cooldown, TimeStop, first_exit
+from windtunnel.components.strategy.features import Fit
 from windtunnel.components.strategy.param_groups import group_param
 from windtunnel.kernel import (
     Instrument,
@@ -107,6 +108,8 @@ from windtunnel.strategy_interface import (
 _Z_SCORE_EXIT: Final = "z_score_exit"
 _UNWIND: Final = "unwind"
 _OLS: Final = "ols"
+# The fit name of the level fit: the name of its parameter group (glossary: Fit).
+HEDGE: Final = "hedge"
 _HEDGE_KEYS: Final = frozenset({"kind", "lookback", "min_observations"})
 _FROZEN: Final = "frozen"
 _ROLLING: Final = "rolling"
@@ -188,7 +191,7 @@ def hedge_param(value: ParamValue) -> HedgeParams:
     """The parameter group `hedge` (module `param_groups`): `kind` `"ols"`, `lookback` an
     int ≥ 3 and `min_observations` an int with 3 ≤ `min_observations` ≤ `lookback`.
     Refuses anything else with a `ValueError`."""
-    return group_param(value, "hedge", {_OLS: _HEDGE_KEYS}, _hedge)
+    return group_param(value, HEDGE, {_OLS: _HEDGE_KEYS}, _hedge)
 
 
 def _window(group: Mapping[str, ParamValue]) -> tuple[int, int]:
@@ -349,9 +352,10 @@ def fit_levels(
     return LevelFit(hedge_ratio, float(spread.mean()), standard_deviation)
 
 
-def fit_record(level_fit: LevelFit | None) -> dict[str, TraceScalar | None]:
+def fit_record(hedge: Fit[LevelFit] | None) -> dict[str, TraceScalar | None]:
     """The values of the `fit` record of a refit call: None values if the refit is invalid (not
     adopted), whatever the cause."""
+    level_fit = None if hedge is None else hedge.parameters
     return {
         "valid": level_fit is not None,
         "hedge_ratio": None if level_fit is None else level_fit.hedge_ratio,
@@ -417,14 +421,15 @@ def _z_score_of(
 
 class FittedState(Protocol):
     """What the pair signal needs from its user's fitted state: the refit session, the
-    level fit and the strategy reference recorded with an `open`, given the mean and
-    standard deviation of the `open`'s decision (D16 on #212)."""
+    `hedge` fit (the level fit under its fit ID) and the strategy reference recorded with
+    an `open`, given the mean and standard deviation of the `open`'s decision (D16 on
+    #212). The refit session is the `hedge` fit's."""
 
     @property
     def refit_session(self) -> Session: ...
 
     @property
-    def level_fit(self) -> LevelFit: ...
+    def hedge(self) -> Fit[LevelFit]: ...
 
     def strategy_reference(self, mean: float, standard_deviation: float) -> str: ...
 
@@ -599,7 +604,7 @@ class PairSignal[F: FittedState]:
     def _z(self, fitted: F, levels_of: LevelsOf[F]) -> _ZScore | None:
         """The decision session's z-score under `fitted`, or None."""
         levels, valid = levels_of(fitted, self._z_score.sessions)
-        return _z_score_of(self._z_score, fitted.level_fit, levels, valid)
+        return _z_score_of(self._z_score, fitted.hedge.parameters, levels, valid)
 
     def _evaluate_exit(
         self, ctx: DecisionContext, entry: IntentBookEntry, z: _ZScore | None
@@ -648,7 +653,7 @@ class PairSignal[F: FittedState]:
                 self._opened[intent_id] = _OpenedSpread(long, fitted)
                 sign = 1.0 if long else -1.0
                 first, second = self._pair
-                legs = (Leg(first, sign), Leg(second, -sign * fitted.level_fit.hedge_ratio))
+                legs = (Leg(first, sign), Leg(second, -sign * fitted.hedge.parameters.hedge_ratio))
                 reference = fitted.strategy_reference(z.mean, z.standard_deviation)
                 return (OpenIntent(intent_id, legs, 1.0, reference),)
             case _CooldownBlock() | _NoAction():

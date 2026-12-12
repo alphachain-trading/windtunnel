@@ -28,10 +28,15 @@ from typing import Final
 import numpy as np
 
 from windtunnel.components.strategy.exits import TimeStop, exit_specs
-from windtunnel.components.strategy.features import log_total_return_index, total_return_index
+from windtunnel.components.strategy.features import (
+    Fit,
+    log_total_return_index,
+    total_return_index,
+)
 from windtunnel.components.strategy.pair_signal import (
     FIT,
     FIT_SCHEMA,
+    HEDGE,
     SIGNAL,
     SIGNAL_SCHEMA,
     HedgeParams,
@@ -92,11 +97,14 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
 
 @dataclass(frozen=True, slots=True)
 class _FittedState:
-    """A valid refit: its session and the level fit of the log total-return indices
-    (D6 on #161)."""
+    """A valid refit: the `hedge` fit, the level fit of the log total-return indices
+    (D6 on #161), under its fit ID."""
 
-    refit_session: Session
-    level_fit: LevelFit
+    hedge: Fit[LevelFit]
+
+    @property
+    def refit_session(self) -> Session:
+        return self.hedge.refit_session
 
     def strategy_reference(self, mean: float, standard_deviation: float) -> str:
         """The canonical form recorded with an `open` (D6 on #161): a JSON object with
@@ -104,7 +112,7 @@ class _FittedState:
         `standard_deviation` are those of the `open`'s decision (D16 on #212)."""
         return json.dumps(
             {
-                "hedge_ratio": self.level_fit.hedge_ratio,
+                "hedge_ratio": self.hedge.parameters.hedge_ratio,
                 "mean": mean,
                 "refit_session": self.refit_session.isoformat(),
                 "standard_deviation": standard_deviation,
@@ -197,8 +205,9 @@ class PairsTrading:
             total_return_index(ctx.data_view, self._pair)[-self._lookback :]
         )
         level_fit = fit_levels(logs, valid, self._min_observations)
-        ctx.trace_sink.record(FIT, fit_record(level_fit))
-        self._signal.refit(None if level_fit is None else _FittedState(ctx.session, level_fit))
+        hedge = None if level_fit is None else Fit(HEDGE, ctx.session, level_fit)
+        ctx.trace_sink.record(FIT, fit_record(hedge))
+        self._signal.refit(None if hedge is None else _FittedState(hedge))
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
         """The pair signal's decision; writes the `levels` records of the decision session

@@ -17,14 +17,15 @@ Those cumulative residual returns keep the factor window's origin (D6, D14 on #2
 policy and the exits come from the pair signal (module `pair_signal`; #194, #215), on the
 cumulative residual returns.
 
-The fitted state keeps the constants and loadings and the anchor: the factor window's last
-valid session and both legs' cumulative residual returns there. At a decision, the
-cumulative residual returns of a fitted state are anchored at its anchor over any span, with
-its constants and loadings, also before the factor window (D9, D14 on #212; D4 on #215): at
-a valid session s at or after the anchor, the anchor cumulative residual return plus the
-residual returns that end after the anchor up to s; before the anchor, the anchor cumulative
-residual return minus the residual returns that end after s up to the anchor. The returns
-run between consecutive valid sessions, so an `open` freezes the
+The fitted state keeps one fit per fit name, `factor_model` (the constants and loadings) and
+`hedge` (the level fit), each with its fit ID (module `features`; ADR 0010), and the anchor:
+the factor window's last valid session and both legs' cumulative residual returns there. At a
+decision, the cumulative residual returns of a fitted state are anchored at its anchor over
+any span, with its constants and loadings, also before the factor window (D9, D14 on #212; D4
+on #215): at a valid session s at or after the anchor, the anchor cumulative residual return
+plus the residual returns that end after the anchor up to s; before the anchor, the anchor
+cumulative residual return minus the residual returns that end after s up to the anchor. The
+returns run between consecutive valid sessions, so an `open` freezes the
 whole model for its intent (D5 on #19; D8 on #18).
 
 Trace kinds (#272; D1, D3 on #236; #226), all written whatever the selection:
@@ -53,6 +54,8 @@ from numpy.typing import NDArray
 
 from windtunnel.components.strategy.exits import TimeStop, exit_specs
 from windtunnel.components.strategy.factor_model import (
+    FACTOR_MODEL,
+    FactorModelFit,
     FactorModelParams,
     OlsFactorModel,
     WlsFactorModel,
@@ -61,6 +64,8 @@ from windtunnel.components.strategy.factor_model import (
     residual_returns,
 )
 from windtunnel.components.strategy.features import (
+    Fit,
+    FitId,
     decay_weights,
     equal_weights,
     log_returns,
@@ -71,6 +76,7 @@ from windtunnel.components.strategy.features import (
 from windtunnel.components.strategy.pair_signal import (
     FIT,
     FIT_SCHEMA,
+    HEDGE,
     SIGNAL,
     SIGNAL_SCHEMA,
     HedgeParams,
@@ -152,19 +158,22 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
 
 @dataclass(frozen=True, slots=True)
 class _FittedState:
-    """A valid refit: its session, the level fit of the cumulative residual returns, per leg the
-    constant and loadings, and the anchor (the factor window's last valid session and both
-    legs' cumulative residual returns there). The leg and factor IDs key the strategy reference."""
+    """A valid refit: one fit per fit name, `factor_model` (per leg the constant and
+    loadings) and `hedge` (the level fit of the cumulative residual returns), both with the
+    refit's session and their fit IDs, and the anchor (the factor window's last valid
+    session and both legs' cumulative residual returns there). The leg and factor IDs key
+    the strategy reference."""
 
-    refit_session: Session
-    level_fit: LevelFit
+    factor_model: Fit[FactorModelFit]
+    hedge: Fit[LevelFit]
     pair: tuple[Instrument, Instrument]
     factors: tuple[Instrument, ...]
-    # One entry and one row per leg (first leg first), the columns in factor order.
-    constants: NDArray[np.float64]
-    loadings: NDArray[np.float64]
     anchor_session: Session
     anchor_cumulative_residual_returns: tuple[float, float]
+
+    @property
+    def refit_session(self) -> Session:
+        return self.hedge.refit_session
 
     def strategy_reference(self, mean: float, standard_deviation: float) -> str:
         """The canonical form recorded with an `open` (D6 on #161; D6 on #195): a JSON
@@ -177,12 +186,15 @@ class _FittedState:
                 "loadings": dict(zip(map(str, self.factors), loadings, strict=True)),
             }
             for leg, constant, loadings in zip(
-                self.pair, self.constants.tolist(), self.loadings.tolist(), strict=True
+                self.pair,
+                self.factor_model.parameters.constants.tolist(),
+                self.factor_model.parameters.loadings.tolist(),
+                strict=True,
             )
         }
         return json.dumps(
             {
-                "hedge_ratio": self.level_fit.hedge_ratio,
+                "hedge_ratio": self.hedge.parameters.hedge_ratio,
                 "legs": legs,
                 "mean": mean,
                 "refit_session": self.refit_session.isoformat(),
@@ -289,7 +301,7 @@ class ResidualPairsTrading:
         index = total_return_index(ctx.data_view, self._instruments)[-window:]
         sessions = ctx.data_view.sessions[-window:]
         fitted = self._fit(index, sessions, ctx.session)
-        ctx.trace_sink.record(FIT, fit_record(None if fitted is None else fitted.level_fit))
+        ctx.trace_sink.record(FIT, fit_record(None if fitted is None else fitted.hedge))
         for record in self._factor_fit_records(fitted):
             ctx.trace_sink.record(_FACTOR_FIT, record)
         self._signal.refit(fitted)
@@ -300,12 +312,13 @@ class ResidualPairsTrading:
         """The values of the `factor_fit` records of a refit call, leg-major (first leg first,
         factors in factor order), the leg's constant repeated per factor; None values if the
         refit is invalid (not adopted), whatever the cause."""
+        parameters = None if fitted is None else fitted.factor_model.parameters
         return [
             {
                 "instrument": str(leg),
                 "factor": str(factor),
-                "constant": None if fitted is None else float(fitted.constants[k]),
-                "loading": None if fitted is None else float(fitted.loadings[k, j]),
+                "constant": None if parameters is None else float(parameters.constants[k]),
+                "loading": None if parameters is None else float(parameters.loadings[k, j]),
             }
             for k, leg in enumerate(self._pair)
             for j, factor in enumerate(self._factors)
@@ -341,13 +354,12 @@ class ResidualPairsTrading:
         )
         if level_fit is None:
             return None
+        # Both fits are built here, in one expression, from the one `refit_session` argument.
         return _FittedState(
-            refit_session,
-            level_fit,
+            Fit(FACTOR_MODEL, refit_session, fit),
+            Fit(HEDGE, refit_session, level_fit),
             self._pair,
             self._factors,
-            fit.constants,
-            fit.loadings,
             # The fit's count check leaves at least factor_model.min_observations >= 3 returns.
             sessions[ends[-1]],
             (float(cumulative_residual_returns[-1, 0]), float(cumulative_residual_returns[-1, 1])),
@@ -357,21 +369,22 @@ class ResidualPairsTrading:
         """The pair signal's decision; writes the `levels` records of the decision session
         (first leg first) after it."""
         index = total_return_index(ctx.data_view, self._instruments)
-        # The decision session's row per fitted state (by refit session), taken from the
+        # The decision session's row per `factor_model` fit (by fit ID), taken from the
         # rows the z-scores are computed from, so the `levels` record needs no second pass.
-        decision_rows: dict[Session, NDArray[np.float64]] = {}
+        decision_rows: dict[FitId, NDArray[np.float64]] = {}
 
         def cumulative_residual_returns_of(
             fitted: _FittedState, sessions: int
         ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
             rows, valid = self._cumulative_residual_returns(ctx, index, fitted, sessions)
-            decision_rows[fitted.refit_session] = rows[-1]
+            decision_rows[fitted.factor_model.fit_id] = rows[-1]
             return rows, valid
 
         intents = self._signal.decide(ctx, cumulative_residual_returns_of)
         current = self._signal.fitted
-        # The row under the current fitted state, the entry z-score's; a missing key raises.
-        entry_row = None if current is None else decision_rows[current.refit_session]
+        # The row under the current `factor_model` fit, the entry z-score's; a missing key
+        # raises.
+        entry_row = None if current is None else decision_rows[current.factor_model.fit_id]
         logs, valid_row = log_total_return_index(index[-1:])
         valid_session = bool(valid_row[0])
         for k, leg in enumerate(self._pair):
@@ -406,7 +419,10 @@ class ResidualPairsTrading:
         valid = valid_sessions(index)
         returns, ends = log_returns(index, valid)
         residuals = residual_returns(
-            returns[:, :2], returns[:, 2:], fitted.constants, fitted.loadings
+            returns[:, :2],
+            returns[:, 2:],
+            fitted.factor_model.parameters.constants,
+            fitted.factor_model.parameters.loadings,
         )
         anchor_cumulative_residual_returns = np.array(fitted.anchor_cumulative_residual_returns)
         # Rows of `index`; the returns are ordered by the row they end at.

@@ -10,12 +10,33 @@ The total-return index is glossary: Total return; D3 on #19; #192.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import NewType
 
 import numpy as np
 from numpy.typing import NDArray
 
-from windtunnel.kernel import Instrument
+from windtunnel.kernel import Instrument, Session
 from windtunnel.strategy_interface import BarField, DataView
+
+FitId = NewType("FitId", str)
+
+
+@dataclass(frozen=True, slots=True)
+class Fit[P]:
+    """A fit (glossary: Fit): the parameters estimated at one refit under one fit name,
+    constant for its whole life. The fit name is the name of its parameter group, the
+    refit session the session of the refit that adopted it."""
+
+    fit_name: str
+    refit_session: Session
+    parameters: P
+
+    @property
+    def fit_id(self) -> FitId:
+        """The fit ID (glossary: Fit ID): the fit name and the refit session, e.g.
+        `factor_model-2026-03-31`; derived, never stored (ADR 0010)."""
+        return FitId(f"{self.fit_name}-{self.refit_session.isoformat()}")
 
 
 def total_return_index(view: DataView, instruments: Sequence[Instrument]) -> NDArray[np.float64]:
