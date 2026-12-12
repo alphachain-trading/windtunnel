@@ -15,14 +15,16 @@ library modules `factor_model` and `pair_signal`. The next steps need these seri
 reusable building blocks: entry conditions that consume them
 ([#297](https://github.com/alphachain-trading/windtunnel/issues/297)), a filter such as
 d|z| that needs a series of z-scores under one frozen fit, and later several fits of one
-pair alive at once (cohorts, [#239](https://github.com/alphachain-trading/windtunnel/issues/239)).
+pair alive at once (cohorts,
+[#239](https://github.com/alphachain-trading/windtunnel/issues/239)).
 Two places already compute the same decay weights
 ([#291](https://github.com/alphachain-trading/windtunnel/issues/291)).
 
 What is expensive to change later is where these series live, how a series under a fit
 is keyed, and what causality means for it. Prior art checked: Zipline Pipeline (series
-computed by the framework per session, attached to the algorithm), LEAN alpha models and
-their indicators, NautilusTrader indicators (owned and wired up by the strategy in code).
+computed by the framework per session, attached to the algorithm), LEAN alpha models with
+their indicators and the insights they emit, NautilusTrader indicators (owned and wired up
+by the strategy in code).
 
 Facts from the code that this ADR builds on:
 
@@ -43,12 +45,16 @@ Facts from the code that this ADR builds on:
   component, stored only for the selected kinds
   ([ADR 0005](/docs/adr/0005-strategy-interface.md), Trace).
 
-This ADR supersedes the deferred grillings
+This ADR covers the deferred grillings
 [#279](https://github.com/alphachain-trading/windtunnel/issues/279) (the factor model as
-its own layer) and [#205](https://github.com/alphachain-trading/windtunnel/issues/205)
-(composable inputs, indicators and signals). Terms are used as defined in
-[GLOSSARY.md](/GLOSSARY.md); Feature, Fitted state and Fit ID are new with this ADR.
-Decided in [#295](https://github.com/alphachain-trading/windtunnel/issues/295).
+its own layer, including its derived-dataset ID, which becomes the deferred feature
+caching) and [#205](https://github.com/alphachain-trading/windtunnel/issues/205)
+(composable inputs, indicators and signals); both were closed as not planned in its
+favour. Where the body of #295 differs from this ADR (refit schedule, causality per
+session, path-dependent records in the trace), the decision comments on #295 hold.
+Terms are used as defined in [GLOSSARY.md](/GLOSSARY.md); Feature, Fit, Fitted state and
+Fit ID are new with this ADR. Decided in
+[#295](https://github.com/alphachain-trading/windtunnel/issues/295).
 
 ## Rejected options
 
@@ -82,8 +88,8 @@ not, so two strategies on the same factor model compute it twice. The Strategy i
 features. A feature function returns arrays aligned to the data view's sessions plus a
 validity mask, as the pair signal's `levels_of` does; there is no series type.
 
-**Determinism.** A feature is a deterministic function of the data view, its parameters
-and, if fit-based, the fitted state. The data view follows from the snapshot ID and the
+**Determinism.** A feature's output depends only on the data view, its parameters and,
+if fit-based, the fitted state. The data view follows from the snapshot ID and the
 decision time.
 
 **Two classes of features.**
@@ -94,7 +100,9 @@ decision time.
   spread, rolling or exponentially weighted moments, z-score) is keyed by (instrument or
   pair, fit ID, t). Its value at t under a fit with refit session s uses data up to
   max(t, s) and is visible only at decision times at or after max(t, s). Values for
-  t < s are in-sample values under that fit.
+  t < s are in-sample values under that fit. A parameter of a fit (e.g. the hedge ratio)
+  is also a fit-based feature, constant in t under one fit ID, so a later time-varying
+  estimator replaces the feature function without changing its consumers.
 
 **Causality.** The guarantee is ADR 0001's information set, unchanged: everything a
 decision at d uses depends only on data at or before d. ADR 0001's contract test guards
@@ -109,9 +117,10 @@ refit schedule, as before; the strategy calls the fit-based feature functions th
   `factor_model-2026-03-31`; the fit name is the fit's parameter group. It is unique
   within a strategy, since a refit runs at most once per session (ADR 0001). A refit that
   keeps the previous fit issues none; its `fit` trace record with `valid` False stays.
-- A fit records the fit IDs of the fits it was fitted on (lineage), e.g.
-  `hedge-2026-04-07` on `factor_model-2026-03-31`. A fit-based feature is keyed by the fit
-  ID of the last fit in its chain.
+- A fit records the fit IDs of the fits it was fitted on, e.g. `hedge-2026-04-07` on
+  `factor_model-2026-03-31`. A fit-based feature is keyed by the fit ID of the last fit it
+  depends on. Precedent for recording lineage: MLflow parent runs and OpenLineage; for the
+  ID format, none (it names the identity the code already uses, the refit session).
 - A new fit invalidates the fits fitted on it: they are refit at the same refit, or the
   new fit is not adopted. A downstream fit is therefore refit at least as often as the
   fits it depends on. Adoption stays joint, as today.
@@ -127,8 +136,8 @@ them later touches every feature, its callers and the trace.
 unchanged). A feature value leaves a strategy only through the strategy reference of an
 `open` or through trace records. Portfolio construction and the Risk manager do not
 consume features; one that needs a feature meets the reopen trigger of the first rejected
-option, and then the features module moves to a place every component kind may import (an
-amendment of ADR 0008).
+option. Then the features module moves to a place every component kind may import (an
+amendment of ADR 0008), and features computed by the framework get their own ADR.
 
 **Trace.** Feature values are traced by the strategy that computes them, as its own
 declared trace kinds (ADR 0005 unchanged). A feature module may export a trace kind (name,
@@ -136,7 +145,8 @@ schema and record builder) that the calling strategy declares and writes, as `pa
 does with `fit` and `signal`. Collection, checking and storage stay as they are, bundled
 per strategy (ADR 0006). A trace record keeps its key (strategy ID, trace kind, session,
 intent ID); a feature's key enters as ordinary fields, `instrument` and, for fit-based
-values, `fit_id`. Trace kind names are free. Path-dependent records (intents, fates,
+values, `fit_id`; `trace_schema_version` does not change, since fields are per kind. Trace
+kind names are free. Path-dependent records (intents, fates,
 fills) stay in the audit trail; features are recomputable and need not be stored, and
 storing them as trace records is optional.
 
@@ -161,11 +171,13 @@ No specs here; each item is built only at its trigger.
 
 - [#296](https://github.com/alphachain-trading/windtunnel/issues/296) moves the existing
   computations into `windtunnel.components.strategy.features` without behaviour change;
-  the exponentially weighted moments become one shared feature function (resolves #291).
+  the exponentially weighted moments become one shared feature function, which settles
+  [#291](https://github.com/alphachain-trading/windtunnel/issues/291) (owner, in the
+  session on #295).
   It threads fit IDs through the code but adds no trace field, so trace output stays
   identical; trace fields carrying `fit_id` come with #297 or later.
 - The public factor-model fit used by the demos stays a thin facade over the feature
-  functions.
+  functions, as #296 asks.
 - #297's entry conditions consume features. If its cost filter belongs in the Risk
   manager, that meets the reopen trigger above, and #297 revisits this ADR first.
 - A fit's identity is visible and comparable across runs; the cooldown and the strategy
