@@ -56,12 +56,17 @@ from windtunnel.components.strategy.factor_model import (
     FactorModelParams,
     OlsFactorModel,
     WlsFactorModel,
-    decay_weights,
-    equal_weights,
     factor_model_param,
     fit_factor_model,
-    log_returns,
     residual_returns,
+)
+from windtunnel.components.strategy.features import (
+    decay_weights,
+    equal_weights,
+    log_returns,
+    log_total_return_index,
+    total_return_index,
+    valid_sessions,
 )
 from windtunnel.components.strategy.pair_signal import (
     FIT,
@@ -79,7 +84,6 @@ from windtunnel.components.strategy.pair_signal import (
     threshold_params,
     z_score_param,
 )
-from windtunnel.components.strategy.total_return import total_return_index
 from windtunnel.kernel import (
     Instrument,
     ParamValue,
@@ -144,12 +148,6 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
     z_score = z_score_param(params["z_score"])
     entry_z, exit_z = threshold_params(params["entry_z"], params["exit_z"])
     return _Params(pair, factor_model, hedge, z_score, entry_z, exit_z, exit_specs(params["exits"]))
-
-
-def _valid_sessions(index: NDArray[np.float64]) -> NDArray[np.bool_]:
-    """The validity mask of the rows of a total-return index (legs and factors): a session is
-    valid if both legs and every factor have a close > 0."""
-    return np.asarray((index > 0).all(axis=1), dtype=np.bool_)
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,7 +315,7 @@ class ResidualPairsTrading:
         self, index: NDArray[np.float64], sessions: Sequence[Session], refit_session: Session
     ) -> _FittedState | None:
         """The fitted state of a window's total-return index, or None if it is invalid."""
-        valid = _valid_sessions(index)
+        valid = valid_sessions(index)
         returns, ends = log_returns(index, valid)
         # Age in calendar sessions from a return's end session to the refit session.
         ages = len(index) - 1 - ends
@@ -374,15 +372,14 @@ class ResidualPairsTrading:
         current = self._signal.fitted
         # The row under the current fitted state, the entry z-score's; a missing key raises.
         entry_row = None if current is None else decision_rows[current.refit_session]
-        valid_session = bool(_valid_sessions(index[-1:])[0])
+        logs, valid_row = log_total_return_index(index[-1:])
+        valid_session = bool(valid_row[0])
         for k, leg in enumerate(self._pair):
             ctx.trace_sink.record(
                 _LEVELS,
                 {
                     "instrument": str(leg),
-                    "log_total_return_index": (
-                        float(np.log(index[-1, k])) if valid_session else None
-                    ),
+                    "log_total_return_index": float(logs[0, k]) if valid_session else None,
                     "cumulative_residual_return": (
                         float(entry_row[k]) if valid_session and entry_row is not None else None
                     ),
@@ -406,7 +403,7 @@ class ResidualPairsTrading:
         first = max(len(view_sessions) - sessions, 0)
         start = min(anchor, first)
         index = total_return[start:]
-        valid = _valid_sessions(index)
+        valid = valid_sessions(index)
         returns, ends = log_returns(index, valid)
         residuals = residual_returns(
             returns[:, :2], returns[:, 2:], fitted.constants, fitted.loadings

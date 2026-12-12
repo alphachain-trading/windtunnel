@@ -5,7 +5,7 @@ OLS with intercept of the first leg's log total-return index on the second's, in
 space, and the mean and sample standard deviation of the spread s = log index₁ - β · log
 index₂ over the valid sessions of the last `hedge.lookback` calendar sessions (D1 on #18;
 D2, D8 on #161). The index includes the cash dividends and is computed from history start
-(D3 on #19; `total_return`).
+(D3 on #19; module `features`).
 The level fit, the z-score of every `z_score` kind, the decisions with the unwind policy
 and the exits come from the pair signal (module `pair_signal`; #194, #215), on the log
 total-return indices.
@@ -26,9 +26,9 @@ from decimal import Decimal
 from typing import Final
 
 import numpy as np
-from numpy.typing import NDArray
 
 from windtunnel.components.strategy.exits import TimeStop, exit_specs
+from windtunnel.components.strategy.features import log_total_return_index, total_return_index
 from windtunnel.components.strategy.pair_signal import (
     FIT,
     FIT_SCHEMA,
@@ -45,7 +45,6 @@ from windtunnel.components.strategy.pair_signal import (
     threshold_params,
     z_score_param,
 )
-from windtunnel.components.strategy.total_return import total_return_index
 from windtunnel.kernel import (
     Instrument,
     ParamValue,
@@ -55,7 +54,6 @@ from windtunnel.kernel import (
     check_param_keys,
 )
 from windtunnel.strategy_interface import (
-    DataView,
     DecisionContext,
     Intent,
     PriceBasis,
@@ -115,24 +113,6 @@ class _FittedState:
             separators=(",", ":"),
             allow_nan=False,
         )
-
-
-def _log_index(
-    view: DataView, pair: tuple[Instrument, Instrument], lookback: int
-) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    """The log total-return indices of the last `lookback` sessions (rows) of the pair
-    (columns), NaN where a session is invalid, and the validity mask.
-
-    A session is valid if both legs have a close > 0 (D2 on #161). The index is NaN where
-    a leg has none, which compares as False, and with dividends >= 0 positive where it has
-    one. The log is taken only where valid, so a missing close raises no RuntimeWarning.
-    Run refuses closes <= 0 before the first step (ADR 0002); the mask stays, because it
-    also masks missing closes."""
-    index = total_return_index(view, pair)[-lookback:]
-    valid = (index > 0).all(axis=1)
-    logs = np.full(index.shape, np.nan)
-    np.log(index, out=logs, where=valid[:, None])
-    return logs, valid
 
 
 class PairsTrading:
@@ -213,7 +193,9 @@ class PairsTrading:
     def refit(self, ctx: RefitContext) -> None:
         """Replace the fitted state by a valid fit of the window; otherwise keep it. Writes
         the `fit` record of the call."""
-        logs, valid = _log_index(ctx.data_view, self._pair, self._lookback)
+        logs, valid = log_total_return_index(
+            total_return_index(ctx.data_view, self._pair)[-self._lookback :]
+        )
         level_fit = fit_levels(logs, valid, self._min_observations)
         ctx.trace_sink.record(FIT, fit_record(level_fit))
         self._signal.refit(None if level_fit is None else _FittedState(ctx.session, level_fit))
@@ -224,9 +206,11 @@ class PairsTrading:
         # The log total-return indices do not depend on the fitted state, so one
         # computation serves the levels and both z-scores (D3 on #226). The pair signal asks
         # for the z-score window, `z_score.sessions` sessions, the window computed here.
-        logs, valid = _log_index(ctx.data_view, self._pair, self._z_score_sessions)
+        logs, valid = log_total_return_index(
+            total_return_index(ctx.data_view, self._pair)[-self._z_score_sessions :]
+        )
         for leg, level in zip(self._pair, logs[-1], strict=True):
-            # NaN where `_log_index` masks the session as invalid for the pair.
+            # NaN where `log_total_return_index` masks the session as invalid for the pair.
             ctx.trace_sink.record(
                 _LEVELS,
                 {"instrument": str(leg), "level": None if np.isnan(level) else float(level)},

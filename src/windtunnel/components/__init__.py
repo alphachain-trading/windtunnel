@@ -8,13 +8,15 @@ See docs/adr/0008-architecture.md
 
 from windtunnel.components.strategy.factor_model import (
     FactorModelFit,
-    decay_weights,
-    equal_weights,
     fit_factor_model,
-    log_returns,
     residual_returns,
 )
-from windtunnel.components.strategy.total_return import total_return_index
+from windtunnel.components.strategy.features import (
+    decay_weights,
+    equal_weights,
+    log_returns,
+    total_return_index,
+)
 
 __all__ = [
     "FactorModelFit",

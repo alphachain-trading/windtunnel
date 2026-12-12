@@ -279,34 +279,6 @@ def _weighted_design(
     return weighted
 
 
-def log_returns(
-    index: NDArray[np.float64], valid: NDArray[np.bool_]
-) -> tuple[NDArray[np.float64], NDArray[np.intp]]:
-    """The log returns log(index_t / index_p) between consecutive valid sessions p < t
-    (D1 on #195), one row per return and one column per instrument, and the row of `index`
-    each return ends at.
-
-    `index` holds one row per session, `valid` the sessions to use. Over invalid sessions
-    there is one multi-session return, one observation (D11 on #19). The log is taken only
-    of valid rows, so an invalid row raises no RuntimeWarning.
-    """
-    rows = np.flatnonzero(valid)
-    return np.log(index[rows[1:]] / index[rows[:-1]]), rows[1:]
-
-
-def decay_weights(ages: NDArray[np.intp], half_life: int) -> NDArray[np.float64]:
-    """The decay weights 0.5^(age / `half_life`) of returns of these ages in calendar
-    sessions, from the end session of the return to the refit session (D4, D11 on #19). The
-    rule `half_life` >= 1 is checked where the parameter is parsed."""
-    weights: NDArray[np.float64] = 0.5 ** (ages / half_life)
-    return weights
-
-
-def equal_weights(n: int) -> NDArray[np.float64]:
-    """The weight 1 for each of n returns (ordinary least squares)."""
-    return np.ones(n)
-
-
 def _check_weights(weights: NDArray[np.float64], n: int) -> None:
     """Refuse weights that are not one value per return, not finite or negative, each with
     its own `ValueError`."""
