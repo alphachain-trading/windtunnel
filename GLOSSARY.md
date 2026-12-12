@@ -243,7 +243,7 @@ it.
 _Avoid_: trader, alpha model
 
 **Signal**:
-An indicator event inside a strategy, such as a z-score crossing a threshold. The
+An event on a feature inside a strategy, such as a z-score crossing a threshold. The
 framework never interprets signals.
 _Avoid_: insight, alpha
 
@@ -424,6 +424,40 @@ state, estimated at a refit, or recomputed at each decision over a window of the
 spread's recent values, e.g. rolling or exponentially weighted. A z-score crossing an
 entry or exit threshold is a signal.
 _Avoid_: normalized spread, score
+
+**Feature**:
+A derived series that a pure, deterministic function computes from a data view and, for
+a fit-based feature, a fitted state, e.g. returns, residual returns, a spread or a
+z-score. Strategies call feature functions; a feature is never an event and never
+decides. A fit-free feature's value at session t uses only data at or before t. A
+fit-based feature is keyed by a fit ID; its value at t uses data up to the later of t
+and the fit's refit session. Industry terms: feature (machine learning), indicator
+(NautilusTrader, LEAN).
+_Avoid_: input, factor (see Factor), indicator (for the series), alpha
+
+**Fit**:
+One estimation at a refit that the strategy adopts, e.g. a factor model's constants and
+loadings, or the hedge ratio, mean and standard deviation of a level fit. Its fit name is
+its parameter group (`factor_model`, `hedge`); its fit ID identifies it. Its parameters
+are constant for its whole life, and each is also a fit-based feature, constant in t
+under that fit ID.
+_Avoid_: model, calibration, fit (for a rejected estimation)
+
+**Fitted state**:
+The fits a strategy currently uses, one per fit name, e.g. a factor model's constants and
+loadings and a hedge ratio, each identified by its fit ID. A new fit invalidates the fits
+fitted on it; they are refit at the same refit or the new fit is not adopted. An intent
+keeps the fitted state of its entry.
+_Avoid_: model, calibration
+
+**Fit ID**:
+The identifier of one adopted fit: its fit name and refit session,
+`<fit name>-<refit session>`, e.g. `factor_model-2026-03-31`; unique within a strategy,
+since a refit runs at most once per session. While a strategy has one refit schedule, a
+fit shares its refit session with the fits it was fitted on. A refit that keeps the
+previous fit issues none. Every fit-based feature is keyed by the fit ID of the last fit
+it depends on.
+_Avoid_: fit date, fit number
 
 **Total return**:
 The return of an instrument including its cash dividends: from close p to close t,
