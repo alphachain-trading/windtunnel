@@ -145,7 +145,9 @@ def test_a_bad_line_gives_no_table(
 def test_a_ledger_without_end_gives_no_table(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code, lines, err = run(tmp_path, capsys, "2026-01-05T09:00:00+01:00 rest start\n")
+    ledger = "2026-01-05T09:00:00+01:00 rest start\n2026-01-05T09:02:00+01:00 plan\n"
+
+    code, lines, err = run(tmp_path, capsys, ledger)
 
     assert code == 2
     assert lines == []
