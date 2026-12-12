@@ -453,9 +453,10 @@ _Avoid_: model, calibration
 **Fit ID**:
 The identifier of one adopted fit: its fit name and refit session,
 `<fit name>-<refit session>`, e.g. `factor_model-2026-03-31`; unique within a strategy,
-since a refit runs at most once per session. A fit records the fit IDs of the fits it
-was fitted on. A refit that keeps the previous fit issues none. Every fit-based feature
-is keyed by the fit ID of the last fit it depends on.
+since a refit runs at most once per session. While a strategy has one refit schedule, a
+fit shares its refit session with the fits it was fitted on. A refit that keeps the
+previous fit issues none. Every fit-based feature is keyed by the fit ID of the last fit
+it depends on.
 _Avoid_: fit date, fit number
 
 **Total return**:
