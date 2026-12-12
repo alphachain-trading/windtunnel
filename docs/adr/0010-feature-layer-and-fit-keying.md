@@ -117,20 +117,20 @@ refit schedule, as before; the strategy calls the fit-based feature functions th
   `factor_model-2026-03-31`; the fit name is the fit's parameter group. It is unique
   within a strategy, since a refit runs at most once per session (ADR 0001). A refit that
   keeps the previous fit issues none; its `fit` trace record with `valid` False stays.
-- A fit records the fit IDs of the fits it was fitted on, e.g. `hedge-2026-04-07` on
-  `factor_model-2026-03-31`. A fit-based feature is keyed by the fit ID of the last fit it
-  depends on. Precedent for recording lineage: MLflow parent runs and OpenLineage; for the
-  ID format, none (it names the identity the code already uses, the refit session).
+- A fit-based feature is keyed by the fit ID of the last fit it depends on. While a
+  strategy has one refit schedule, a fit shares its refit session with the fits it was
+  fitted on, so their fit IDs follow from its own and no fit records them. Precedent for
+  the ID format: none (it names the identity the code already uses, the refit session).
 - A new fit invalidates the fits fitted on it: they are refit at the same refit, or the
   new fit is not adopted. A downstream fit is therefore refit at least as often as the
   fits it depends on. Adoption stays joint, as today.
 - The fitted state is the set of current fits, one per fit name. An intent keeps the
   fitted state of its entry. The refit session stays an attribute of each fit.
 
-Keying by fit ID from day one, while only one fit per fit name is ever live, is a
-deliberate exception to CODING_STANDARDS.md rule 7: no behaviour is built for parallel
-fits, but the keys and signatures that cohorts (#239) need are fixed now, because changing
-them later touches every feature, its callers and the trace.
+Keying by fit ID names a distinction the code already makes: after a refit while an
+intent is open, the z-score is computed at one session under the intent's fit and under
+the current fit (`signal.exit_z_score`, `signal.z_score`). Today only the first drives a
+decision; with several intents per pair (#239) both would.
 
 **Boundary to the Decision pipeline.** The Decision pipeline sees only intents (ADR 0003
 unchanged). A feature value leaves a strategy only through the strategy reference of an
@@ -160,9 +160,10 @@ No specs here; each item is built only at its trigger.
   runtime (sweeps, sector runs), shown by a profile (#125).
 - Feature registry (config type name → class): new features should be added through
   config alone.
-- Concurrent fits and cohorts, including refit schedules per fit: parallel cohorts are
-  implemented (#239), or a rule the strategy cannot express inside its refit (ADR 0008,
-  open point on the refit schedule).
+- Concurrent fits and cohorts, including refit schedules per fit and recording the fit
+  IDs a fit was fitted on (precedent: MLflow parent runs, OpenLineage): parallel cohorts
+  are implemented (#239), or a rule the strategy cannot express inside its refit (ADR
+  0008, open point on the refit schedule).
 - Results / Artifacts / Trace redesign, including trace records from components other
   than strategies: its own grilling, after this ADR; at the latest when the first
   component outside a strategy needs diagnostics.
