@@ -35,7 +35,12 @@ def snapshot_id(data_root: Path) -> str:
     return build_snapshot(data_root / "snapshots", SESSIONS, bars)
 
 
-def estimate_run(data_root: Path, snapshot_id: str, gross_notional: str) -> Path:
+def estimate_run(
+    data_root: Path,
+    snapshot_id: str,
+    gross_notional: str,
+    strategy: str = "EstimateStrategy",
+) -> Path:
     estimate_strategy.ANSWERS.clear()
     config = make_config(
         snapshot_id,
@@ -51,7 +56,7 @@ def estimate_run(data_root: Path, snapshot_id: str, gross_notional: str) -> Path
         ),
     )
     entry = replace(
-        config.strategies[0], component="tests.components.estimate_strategy:EstimateStrategy"
+        config.strategies[0], component=f"tests.components.estimate_strategy:{strategy}"
     )
     completed = run(replace(config, strategies=(entry,)), data_root=data_root)
     return completed.run_dir
@@ -115,3 +120,18 @@ def test_legs_without_a_close_are_unsizable_with_the_reason_of_the_first_such_le
         answer == RejectedUnsizable("no close for BBB at decision time")
         for _, answer in estimate_strategy.ANSWERS
     )
+
+
+def test_a_leg_with_a_zero_target_books_no_fill_and_costs_nothing(
+    data_root: Path, snapshot_id: str
+) -> None:
+    run_dir = estimate_run(data_root, snapshot_id, "1000", "ZeroWeightEstimateStrategy")
+
+    # BBB has weight 0 and a zero target (a correct Portfolio construction allows it); AAA
+    # 1000 * 1 / 1 / 10 = 100 long. Fills: +100 @ 10.002 and -100 @ 9.998, each at the 1.00
+    # brokerage minimum (the 1 % cap is 10.00): commission 2.00; slippage 100 * 0.002 * 2 =
+    # 0.40; no short leg, so no borrow. Total 2.40; gross 1000.
+    expected = RoundTripEstimate(cost=Decimal("2.40"), gross_notional=Decimal("1000"))
+    assert estimate_strategy.ANSWERS
+    assert all(answer == expected for _, answer in estimate_strategy.ANSWERS)
+    assert read_run_result(run_dir).tables.fills == ()

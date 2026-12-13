@@ -26,7 +26,18 @@ ANSWERS: list[tuple[Session, RoundTripEstimate | RejectedUnsizable]] = []
 class EstimateStrategy(ScriptedStrategy):
     """`ScriptedStrategy` with the same parameters; also calls the cost estimate."""
 
+    def legs(self) -> list[Leg]:
+        return [Leg(Instrument("AAA"), 1.0), Leg(Instrument("BBB"), -1.0)]
+
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
-        legs = [Leg(Instrument("AAA"), 1.0), Leg(Instrument("BBB"), -1.0)]
+        legs = self.legs()
         ANSWERS.append((ctx.session, ctx.cost_estimate.round_trip(legs, HOLDING_DAYS)))
         return super().decide(ctx)
+
+
+class ZeroWeightEstimateStrategy(EstimateStrategy):
+    """As `EstimateStrategy`, with BBB at weight 0: Portfolio construction gives it a zero
+    target, which books no fill."""
+
+    def legs(self) -> list[Leg]:
+        return [Leg(Instrument("AAA"), 1.0), Leg(Instrument("BBB"), 0.0)]

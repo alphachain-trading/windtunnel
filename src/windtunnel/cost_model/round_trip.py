@@ -48,7 +48,8 @@ def round_trip_cost(
 
     Pure: it calls the three cost interfaces and books nothing. Per leg, an entry fill of
     `quantity` at its entry reference price and an exit fill of `-quantity` at its exit
-    reference price, each priced by `slippage.fill_price`. Commission is the sum of all
+    reference price, each priced by `slippage.fill_price`; a leg of quantity 0 books no fill
+    and is skipped. Commission is the sum of all
     lines of the fills. Slippage is the sum of |q| * |fill price - reference price|,
     exact at scale 6 and never rounded; it is no cost line, the booked fills hold it.
     Borrow is one `borrow.borrow` call over the sum of |q| * entry reference price of the
@@ -65,6 +66,9 @@ def round_trip_cost(
     slippage_total = Decimal(0)
     short_value = Decimal(0)
     for leg in legs:
+        # A zero quantity (a zero target on a zero-weight leg) books no fill: nothing to price.
+        if leg.quantity == 0:
+            continue
         for quantity, reference_price in (
             (leg.quantity, leg.entry_reference_price),
             (-leg.quantity, leg.exit_reference_price),
