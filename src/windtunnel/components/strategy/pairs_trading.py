@@ -6,9 +6,10 @@ space, and the mean and sample standard deviation of the spread s = log index₁
 index₂ over the valid sessions of the last `hedge.lookback` calendar sessions (D1 on #18;
 D2, D8 on #161). The index includes the cash dividends and is computed from history start
 (D3 on #19; module `features`).
-The level fit, the z-score of every `z_score` kind, the decisions with the unwind policy
-and the exits come from the pair signal (module `pair_signal`; #194, #215), on the log
-total-return indices.
+The level fit, the spread, the moments and the z-score are feature functions (module
+`features`; ADR 0010), composed by the pair signal for every `z_score` kind; the decisions
+with the unwind policy and the exits come from the pair signal (module `pair_signal`; #194,
+#215), on the log total-return indices.
 
 Trace kinds (#226; D3 on #220): `fit`, one record per refit call, valid or not, with the
 hedge ratio, mean and standard deviation of the level fit (None if it is invalid; valid

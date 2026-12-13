@@ -6,16 +6,18 @@ sessions of the data view; a session is valid if both legs and every factor have
 > 0 (D11 on #19). Its returns are the log returns of the total-return index (D3 on #19; D1 on #195)
 between consecutive valid sessions, a multi-session return over invalid ones. Per leg one
 weighted least-squares regression on a constant and the factors' returns with decay
-weights (`"wls"`) or unit weights (`"ols"`; module `factor_model`); the cumulative residual
+weights (`"wls"`) or unit weights (`"ols"`; the parameter group in module `factor_model`, the
+fit in module `features`); the cumulative residual
 returns start at 0 at the factor window's first valid session. Under `"ols"` the residuals
 of the window sum to 0, so the cumulative residual returns end at 0 at the anchor and, under
 a `"frozen"` z-score, the z-score at the anchor is -mean/sd of the level fit. The level fit
 runs on the cumulative residual returns in the hedge window: the last `hedge.lookback`
 calendar sessions, ending at the refit session.
 Those cumulative residual returns keep the factor window's origin (D6, D14 on #212; D2 on
-#214). The level fit, the z-score of every `z_score` kind, the decisions with the unwind
-policy and the exits come from the pair signal (module `pair_signal`; #194, #215), on the
-cumulative residual returns.
+#214). The level fit, the spread, the moments and the z-score are feature functions (module
+`features`; ADR 0010), composed by the pair signal for every `z_score` kind; the decisions
+with the unwind policy and the exits come from the pair signal (module `pair_signal`; #194,
+#215), on the cumulative residual returns.
 
 The fitted state keeps one fit per fit name, `factor_model` (the constants and loadings) and
 `hedge` (the level fit), each with its fit ID (module `features`; ADR 0010), and the anchor:
@@ -343,13 +345,13 @@ class ResidualPairsTrading:
         fit = fit_factor_model(returns[:, :2], returns[:, 2:], weights, self._min_observations)
         if fit is None:
             return None
-        window_returns = window_cumulative_residual_returns(fit)
+        window_cumulative = window_cumulative_residual_returns(fit)
         # Cumulative residual return 0 belongs to the first valid session, k to ends[k-1] (D2
         # on #214). The hedge window is the last hedge.lookback calendar sessions up to the
         # refit session (D6 on #212); its cumulative residual returns keep the factor window's
         # origin (D14 on #212).
         in_hedge_window = np.flatnonzero(valid) >= len(index) - self._hedge_lookback
-        level_fit = fit_levels(window_returns, in_hedge_window, self._hedge_min_observations)
+        level_fit = fit_levels(window_cumulative, in_hedge_window, self._hedge_min_observations)
         if level_fit is None:
             return None
         # Both fits are built here, in one expression, from the one `refit_session` argument.
@@ -360,7 +362,7 @@ class ResidualPairsTrading:
             self._factors,
             # The fit's count check leaves at least factor_model.min_observations >= 3 returns.
             sessions[ends[-1]],
-            (float(window_returns[-1, 0]), float(window_returns[-1, 1])),
+            (float(window_cumulative[-1, 0]), float(window_cumulative[-1, 1])),
         )
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:

@@ -4,7 +4,7 @@ library code a strategy calls (ADR 0005); not a component path.
 A feature function is pure and deterministic: its value depends only on its arguments. The
 strategies compose them explicitly in `refit` and `decide`.
 
-The total-return index is glossary: Total return; D3 on #19; #192.
+The total-return index (glossary: Total return; D3 on #19; #192) is one of them.
 
 The level fit estimates the hedge ratio β by OLS with intercept of the first leg's level on
 the second's, and the mean and sample standard deviation of the spread s = level₁ - β ·
@@ -121,9 +121,11 @@ def log_returns(
 
 
 def decay_weights(ages: NDArray[np.intp], half_life: int) -> NDArray[np.float64]:
-    """The decay weights 0.5^(age / `half_life`) of returns of these ages in calendar
-    sessions, from the end session of the return to the refit session (D4, D11 on #19). The
-    rule `half_life` >= 1 is checked where the parameter is parsed."""
+    """The decay weights 0.5^(age / `half_life`) of these ages in calendar sessions, from an
+    observation's session to the caller's reference session: for the factor-model fit a
+    return's end session to the refit session (D4, D11 on #19), for the EWM moments a
+    spread value's session to the window's last session (#291). The rule `half_life` >= 1
+    is checked where the parameter is parsed."""
     weights: NDArray[np.float64] = 0.5 ** (ages / half_life)
     return weights
 
