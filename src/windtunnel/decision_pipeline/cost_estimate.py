@@ -8,7 +8,6 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Final, Protocol
 
-from windtunnel.decision_pipeline.errors import DecisionPipelineError
 from windtunnel.decision_pipeline.portfolio_construction import PortfolioConstruction, Target
 from windtunnel.decision_pipeline.sizing_checks import check_sized
 from windtunnel.kernel import Instrument, PortfolioView, price_from_float
@@ -80,10 +79,13 @@ class PipelineCostEstimate:
         # The decision-time price EqualSize sizes at: the last close of the data view.
         instruments = list(result.quantities)
         closes = self._data_view.bars(BarField.CLOSE, instruments, lookback=1)
-        if closes.shape[0] == 0 or any(math.isnan(close) for close in closes[-1]):
-            raise DecisionPipelineError(
-                "Portfolio construction sized legs that have no close at decision time"
-            )
+        # A target for legs without a close is unsizable here, with EqualSize's reasons
+        # (D10 on #297).
+        if closes.shape[0] == 0:
+            return RejectedUnsizable("no session in the data view")
+        for instrument, close in zip(instruments, closes[-1], strict=True):
+            if math.isnan(close):
+                return RejectedUnsizable(f"no close for {instrument} at decision time")
         prices = {
             instrument: price_from_float(float(close))
             for instrument, close in zip(instruments, closes[-1], strict=True)

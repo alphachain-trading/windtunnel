@@ -90,3 +90,28 @@ def test_an_unsizable_estimate_returns_the_portfolio_constructions_reason(
         answer == RejectedUnsizable("AAA rounds to zero shares")
         for _, answer in estimate_strategy.ANSWERS
     )
+
+
+def test_legs_without_a_close_are_unsizable_with_the_reason_of_the_first_such_leg(
+    data_root: Path,
+) -> None:
+    # OneShare sizes without prices, so Portfolio construction returns a target for BBB, which
+    # has a bar on the first session only: its close at the decision is missing (D10 on #297).
+    bars = constant("AAA", SESSIONS, 10.0) + constant("BBB", SESSIONS[:1], 20.0)
+    snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, bars)
+    estimate_strategy.ANSWERS.clear()
+    config = make_config(
+        snapshot_id,
+        (),
+        portfolio_construction=ComponentConfig("tests.components.one_share:OneShare", {}),
+    )
+    entry = replace(
+        config.strategies[0], component="tests.components.estimate_strategy:EstimateStrategy"
+    )
+    run(replace(config, strategies=(entry,)), data_root=data_root)
+
+    assert estimate_strategy.ANSWERS
+    assert all(
+        answer == RejectedUnsizable("no close for BBB at decision time")
+        for _, answer in estimate_strategy.ANSWERS
+    )
