@@ -41,6 +41,10 @@ of the period; if that session is a refit session, the refit runs once.
 Amended: 2026-12-01 ([#195](https://github.com/alphachain-trading/windtunnel/issues/195)):
 the built-in multi-leg strategies share one unwind policy for one-sided spread fills.
 
+Amended: 2026-12-13 ([#297](https://github.com/alphachain-trading/windtunnel/issues/297)):
+the strategy also receives the cost estimate of ADR 0005, which besides its arguments
+depends only on the data view and the run config.
+
 ## Context
 
 windtunnel must compare strategies without look-ahead bias, and results must not depend
@@ -107,7 +111,7 @@ handle ([#19](https://github.com/alphachain-trading/windtunnel/issues/19)).
    whose ex-session is t;
 3. on a refit session, and at `period_start` unless the refit schedule is `never`,
    calls the refit once, then runs the decision pipeline for the daily decision:
-   the strategy with the data view, its intent book and its feedback;
+   the strategy with the data view, its intent book, its feedback and the cost estimate;
    Portfolio construction and the Risk manager with the data view, the portfolio view
    and the intent book ([ADR 0003](0003-decision-pipeline.md), ADR 0005);
 4. queues the returned orders.
