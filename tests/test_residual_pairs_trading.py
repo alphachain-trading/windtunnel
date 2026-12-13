@@ -1574,3 +1574,31 @@ def test_the_traced_model_of_an_open_is_its_reference_and_gives_its_z_score(
     )
     z = (spread - parsed["mean"]) / parsed["standard_deviation"]
     assert open_row["z_score"] == pytest.approx(z, rel=REL)
+
+
+# --- #296: the refit session of a fit is the session of the refit, not the anchor's -------
+#
+# Case c with test 1's steps of #214 (STEPS_2), hedge lookback 4 and min_observations 3, and
+# AAA without a bar on 03-20, a refit session (end of the ISO week). The refit of 03-20 is
+# adopted: its anchor, the last valid session of the factor window, is 03-19. pair-1 opens on
+# 03-19 under the fit of 03-13 and the decision of 03-20 closes it; pair-2 opens on 03-23
+# under the fit of 03-20, whose refit session is 03-20, not the anchor 03-19. A fit built
+# with the anchor session records 03-19 in `fit_session` and in the strategy reference.
+
+
+def test_the_refit_session_of_an_adopted_refit_is_its_session_when_a_leg_has_no_bar_there(
+    data_root: Path,
+) -> None:
+    missing = {day(20): frozenset({AAA})}
+    snapshot_id = snapshot(data_root, Design(CASE_C, STEPS_2, missing=missing))
+    strategy_params = params(hedge=hedge(lookback=4, min_observations=3))
+    traced_run = traced(
+        data_root, config(snapshot_id, day(23), strategy_params), frozenset({"signal"})
+    )
+    assert records(traced_run.tables) == [
+        ("pair-1", day(19), OPEN, PASSED),
+        ("pair-1", day(20), CLOSE, PASSED),
+        ("pair-2", day(23), OPEN, PASSED),
+    ]
+    assert row_at(traced_run.trace["signal"], day(23))["fit_session"] == day(20)
+    assert reference(traced_run.tables, "pair-2")["refit_session"] == day(20).isoformat()
