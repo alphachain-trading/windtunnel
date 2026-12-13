@@ -11,11 +11,12 @@ The level fit, the spread, the moments and the z-score are feature functions (mo
 with the unwind policy and the exits come from the pair signal (module `pair_signal`; #194,
 #215), on the log total-return indices.
 
-Trace kinds (#226; D3 on #220): `fit`, one record per refit call, valid or not, with the
+Trace kinds (#226; D3 on #220; #297): `fit`, one record per refit call, valid or not, with the
 hedge ratio, mean and standard deviation of the level fit (None if it is invalid; valid
 means adopted); `levels`, two records per decision, first leg then second, with the log
 total-return index of the decision session as seen at that decision, None where the
-session is invalid for the pair; and the pair signal's `signal`.
+session is invalid for the pair; and the pair signal's `signal`, plus the kind of each
+configured entry condition (module `entry_conditions`).
 """
 
 from __future__ import annotations
@@ -28,6 +29,10 @@ from typing import Final
 
 import numpy as np
 
+from windtunnel.components.strategy.entry_conditions import (
+    EntryCondition,
+    entry_conditions,
+)
 from windtunnel.components.strategy.exits import TimeStop, exit_specs
 from windtunnel.components.strategy.features import (
     Fit,
@@ -45,10 +50,11 @@ from windtunnel.components.strategy.pair_signal import (
     HedgeParams,
     PairSignal,
     ZScoreParams,
+    exit_z_param,
     fit_record,
     hedge_param,
     pair_param,
-    threshold_params,
+    pair_trace_kinds,
     z_score_param,
 )
 from windtunnel.kernel import (
@@ -66,7 +72,7 @@ from windtunnel.strategy_interface import (
     RefitContext,
 )
 
-_KEYS: Final = frozenset({"pair", "hedge", "z_score", "entry_z", "exit_z", "exits"})
+_KEYS: Final = frozenset({"pair", "hedge", "z_score", "entry_conditions", "exit_z", "exits"})
 _LEVELS: Final = "levels"
 _TRACE_KINDS: Final[Mapping[str, TraceSchema]] = {
     FIT: FIT_SCHEMA,
@@ -82,7 +88,7 @@ class _Params:
     pair: tuple[str, str]
     hedge: HedgeParams
     z_score: ZScoreParams
-    entry_z: Decimal
+    entry_conditions: tuple[EntryCondition, ...]
     exit_z: Decimal
     exits: tuple[TimeStop, ...]
 
@@ -92,8 +98,9 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
     pair = pair_param(params["pair"])
     hedge = hedge_param(params["hedge"])
     z_score = z_score_param(params["z_score"])
-    entry_z, exit_z = threshold_params(params["entry_z"], params["exit_z"])
-    return _Params(pair, hedge, z_score, entry_z, exit_z, exit_specs(params["exits"]))
+    conditions = entry_conditions(params["entry_conditions"])
+    exit_z = exit_z_param(params["exit_z"], conditions)
+    return _Params(pair, hedge, z_score, conditions, exit_z, exit_specs(params["exits"]))
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,7 +155,10 @@ class PairsTrading:
       Under `"rolling"` the decision session's |z| is at most (n - 1)/√n for n valid
       sessions in the window, and less under `"ewm"`; an `entry_z` above it never opens
       (D21 on #212).
-    - `entry_z` > 0 and `exit_z` with 0 ≤ `exit_z` < `entry_z`, `Decimal` (a str in TOML).
+    - `entry_conditions`: a non-empty array of entry conditions as in the module
+      `entry_conditions`, with exactly one of kind `"z_threshold"` and its `entry_z` > 0,
+      `Decimal` (a str in TOML); an intent opens iff every condition passes.
+    - `exit_z` with 0 ≤ `exit_z` < the `z_threshold`'s `entry_z`, `Decimal` (a str in TOML).
     - `exits`: an array of exit specs as in the module `exits`; `[]` is an explicit value.
 
     The refit schedule is the strategy entry's. `min_history` is `hedge.min_observations`,
@@ -170,7 +180,7 @@ class PairsTrading:
             "pair": p.pair,
             "hedge": p.hedge.normalized(),
             "z_score": p.z_score.normalized(),
-            "entry_z": p.entry_z,
+            "entry_conditions": tuple(c.normalized() for c in p.entry_conditions),
             "exit_z": p.exit_z,
             "exits": params["exits"],
         }
@@ -181,7 +191,10 @@ class PairsTrading:
         self._lookback, self._min_observations = p.hedge.lookback, p.hedge.min_observations
         self._min_history = max(p.hedge.min_observations, p.z_score.min_levels)
         self._z_score_sessions = p.z_score.sessions
-        self._signal = PairSignal[_FittedState](self._pair, p.z_score, p.entry_z, p.exit_z, p.exits)
+        self._trace_kinds = pair_trace_kinds(_TRACE_KINDS, p.entry_conditions)
+        self._signal = PairSignal[_FittedState](
+            self._pair, p.z_score, p.entry_conditions, p.exit_z, p.exits
+        )
 
     @property
     def price_basis(self) -> PriceBasis:
@@ -197,7 +210,7 @@ class PairsTrading:
 
     @property
     def trace_kinds(self) -> Mapping[str, TraceSchema]:
-        return _TRACE_KINDS
+        return self._trace_kinds
 
     def refit(self, ctx: RefitContext) -> None:
         """Replace the fitted state by a valid fit of the window; otherwise keep it. Writes

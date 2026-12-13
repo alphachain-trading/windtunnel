@@ -18,17 +18,20 @@ import logging
 import platform
 import socket
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
 from typing import cast
 
 from windtunnel.analysis import PerformanceMetrics, analyse_run
-from windtunnel.cost_model import Borrow, Commission, Slippage
+from windtunnel.cost_model import Borrow, Commission, RoundTripLeg, Slippage, round_trip_cost
 from windtunnel.decision_pipeline import DecisionPipeline, PortfolioConstruction, RiskManager
 from windtunnel.kernel import (
     ComponentConfig,
+    Instrument,
     LedgerCashRow,
     Provenance,
     ResultTables,
@@ -296,6 +299,32 @@ def _check_no_session_after_period_end(config: RunConfig, tables: ResultTables) 
         )
 
 
+@dataclass(frozen=True)
+class _RoundTripCost:
+    """The pipeline's `RoundTripCostFunction`, built from the run's own cost components
+    (the instances Portfolio accounting and the backend use; ADR 0008, Wiring)."""
+
+    commission: Commission
+    slippage: Slippage
+    borrow: Borrow
+
+    def __call__(
+        self,
+        quantities: Mapping[Instrument, int],
+        reference_prices: Mapping[Instrument, Decimal],
+        holding_days: int,
+    ) -> Decimal:
+        # Pre-trade the exit reference price is the entry reference price (the gain is
+        # measured separately).
+        legs = [
+            RoundTripLeg(quantity, reference_prices[instrument], reference_prices[instrument])
+            for instrument, quantity in quantities.items()
+        ]
+        return round_trip_cost(
+            self.commission, self.slippage, self.borrow, legs, holding_days
+        ).total
+
+
 def _execute(
     config: RunConfig,
     root: ResolvedDataRoot,
@@ -345,6 +374,10 @@ def _execute(
         portfolio_construction=cast(PortfolioConstruction, portfolio_construction),
         risk_manager=cast(RiskManager, risk_manager),
         order_management=order_management,
+        round_trip_cost=_RoundTripCost(
+            cast(Commission, commission), cast(Slippage, slippage), cast(Borrow, borrow)
+        ),
+        initial_capital=config.initial_capital.amount,
         trace=trace,
     )
     check_preconditions(config, snapshot, cast(Strategy, strategy), trace)

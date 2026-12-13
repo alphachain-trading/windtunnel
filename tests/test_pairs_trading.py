@@ -4,9 +4,9 @@ The pair is (BBB, AAA): BBB is the first leg (weight 1), AAA the second, so a st
 that sorts the IDs trades the inverse pair. Every close is exp of a log value chosen by
 hand, written below as y = log close of BBB and x = log close of AAA; open = close, so a
 fill takes the session's own value. Refits run on the last session of each ISO week
-(Fridays); `z_score` is "frozen", `entry_z` 2 and `exit_z` 0.5 unless a scenario says
-otherwise. Each expected hedge ratio β, mean, standard deviation (sd, ddof 1) and z-score
-is derived in the comments; each wrong implementation named there changes the audit
+(Fridays); `z_score` is "frozen", `entry_z` 2 (of its `z_threshold`) and `exit_z` 0.5 unless a
+scenario says otherwise. Each expected hedge ratio β, mean, standard deviation (sd, ddof 1)
+and z-score is derived in the comments; each wrong implementation named there changes the audit
 trail. The strategy works on the log total-return index, which equals the log close in a
 path without dividends.
 
@@ -38,10 +38,16 @@ from tests.cost_configs import ZERO_BORROW, ZERO_COMMISSION, ZERO_SLIPPAGE
 from tests.synthetic_snapshots import build_snapshot
 from tests.test_run_preconditions import assert_fails_without_run_result
 from tests.test_walking_skeleton import run_leaves_nothing
+from windtunnel.components.borrow.flat_borrow import FlatBorrow
+from windtunnel.components.commission.ibkr_fixed import IbkrFixed
+from windtunnel.components.slippage.fixed_bps import FixedBpsSlippage
+from windtunnel.cost_model import RoundTripLeg, round_trip_cost
+from windtunnel.decision_pipeline import COST_ESTIMATE_INTENT_ID
 from windtunnel.kernel import (
     AllocationOutcome,
     AuditRecordRow,
     ComponentConfig,
+    CostKind,
     ExpiryReason,
     FateKind,
     FillConvention,
@@ -59,6 +65,7 @@ from windtunnel.kernel import (
 from windtunnel.persistence import read_run_result, read_trace
 from windtunnel.run import RunError, run
 from windtunnel.snapshot import Bar, Dividend
+from windtunnel.strategy_interface import OpenIntent
 
 pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
 
@@ -149,15 +156,18 @@ def ewm(**changes: Any) -> dict[str, Any]:
     return {k: v for k, v in group.items() if v is not None}
 
 
-def params(**changes: Any) -> dict[str, Any]:
+def params(entry_z: str | None = None, **changes: Any) -> dict[str, Any]:
+    """The strategy parameters; `entry_z` replaces the threshold of the one `z_threshold`."""
     base: dict[str, Any] = {
         "pair": ["BBB", "AAA"],
         "hedge": hedge(),
         "z_score": {"kind": "frozen"},
-        "entry_z": "2",
+        "entry_conditions": [{"kind": "z_threshold", "entry_z": "2"}],
         "exit_z": "0.5",
         "exits": [],
     }
+    if entry_z is not None:
+        base["entry_conditions"] = [{"kind": "z_threshold", "entry_z": entry_z}]
     return base | changes
 
 
@@ -1237,12 +1247,23 @@ HEDGE_KEYS: Final = "hedge: parameters must be exactly ['kind', 'lookback', 'min
 Z_SCORE_KINDS: Final = "z_score: kind must be one of ['frozen', 'rolling', 'ewm']"
 
 
+Z_THRESHOLD: Final = {"kind": "z_threshold", "entry_z": "2"}
+COST_FILTER: Final = {
+    "kind": "cost_filter",
+    "min_gain_cost_ratio": "1.5",
+    "expected_holding_days": 10,
+}
+
+
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
         ({"exit_z": "2"}, "exit_z must satisfy 0 <= exit_z < entry_z (2), got '2'"),
         ({"exit_z": "-0.1"}, "exit_z must satisfy 0 <= exit_z < entry_z (2), got '-0.1'"),
-        ({"entry_z": "0"}, "entry_z must be > 0, got '0'"),
+        (
+            {"entry_conditions": [{"kind": "z_threshold", "entry_z": "0"}]},
+            "entry_conditions[0]: entry_z must be > 0, got '0'",
+        ),
         ({"hedge": 3}, "hedge must be a table, got 3"),
         ({"hedge": hedge(kind="pca")}, "hedge: kind must be one of ['ols'], got 'pca'"),
         # `kind` is checked before the keys.
@@ -1301,6 +1322,86 @@ Z_SCORE_KINDS: Final = "z_score: kind must be one of ['frozen', 'rolling', 'ewm'
         ),
         ({"z_score": ewm(half_life=0)}, "z_score: half_life must be >= 1, got 0"),
         ({"z_score": ewm(half_life=1.5)}, "z_score: half_life must be an int, got 1.5"),
+        # Entry conditions (#297): the array, its kinds and keys, one `z_threshold`.
+        (
+            {"entry_conditions": "z"},
+            "entry_conditions must be a non-empty array of tables, got 'z'",
+        ),
+        ({"entry_conditions": []}, "entry_conditions must be a non-empty array of tables, got ()"),
+        (
+            {"entry_conditions": [3]},
+            "entry_conditions[0]: an entry condition must be a table, got 3",
+        ),
+        (
+            {"entry_conditions": [{"kind": "ratchet", "entry_z": "2"}]},
+            "entry_conditions[0]: kind must be one of ['cost_filter', 'z_threshold'], "
+            "got 'ratchet'",
+        ),
+        (
+            {"entry_conditions": [{"entry_z": "2"}]},
+            "entry_conditions[0]: kind must be one of ['cost_filter', 'z_threshold'], got None",
+        ),
+        (
+            {"entry_conditions": [{"kind": "z_threshold"}]},
+            "entry_conditions[0]: parameters must be exactly ['entry_z', 'kind'], got ['kind']",
+        ),
+        (
+            {"entry_conditions": [{"kind": "z_threshold", "entry_z": "2", "ratio": "1"}]},
+            "entry_conditions[0]: parameters must be exactly ['entry_z', 'kind'], "
+            "got ['entry_z', 'kind', 'ratio']",
+        ),
+        (
+            {"entry_conditions": [{"kind": "z_threshold", "entry_z": "2"}] * 2},
+            "entry_conditions[1]: a second condition of kind 'z_threshold'",
+        ),
+        (
+            {"entry_conditions": [{"kind": "z_threshold", "entry_z": "-1"}]},
+            "entry_conditions[0]: entry_z must be > 0, got '-1'",
+        ),
+        (
+            {"entry_conditions": [COST_FILTER]},
+            "entry_conditions needs one condition of kind 'z_threshold'",
+        ),
+        (
+            {"entry_conditions": [Z_THRESHOLD, COST_FILTER, COST_FILTER]},
+            "entry_conditions[2]: a second condition of kind 'cost_filter'",
+        ),
+        (
+            {"entry_conditions": [Z_THRESHOLD, {"kind": "cost_filter"}]},
+            "entry_conditions[1]: parameters must be exactly ['expected_holding_days', "
+            "'kind', 'min_gain_cost_ratio'], got ['kind']",
+        ),
+        (
+            {"entry_conditions": [Z_THRESHOLD, COST_FILTER | {"entry_z": "2"}]},
+            "entry_conditions[1]: parameters must be exactly ['expected_holding_days', "
+            "'kind', 'min_gain_cost_ratio'], got ['entry_z', 'expected_holding_days', "
+            "'kind', 'min_gain_cost_ratio']",
+        ),
+        (
+            {"entry_conditions": [Z_THRESHOLD, COST_FILTER | {"min_gain_cost_ratio": "0"}]},
+            "entry_conditions[1]: min_gain_cost_ratio must be > 0, got '0'",
+        ),
+        (
+            {"entry_conditions": [Z_THRESHOLD, COST_FILTER | {"min_gain_cost_ratio": 1.5}]},
+            "entry_conditions[1]: min_gain_cost_ratio must be a Decimal or a str, got 1.5",
+        ),
+        (
+            {"entry_conditions": [Z_THRESHOLD, COST_FILTER | {"expected_holding_days": 0}]},
+            "entry_conditions[1]: expected_holding_days must be >= 1, got 0",
+        ),
+        (
+            {"entry_conditions": [Z_THRESHOLD, COST_FILTER | {"expected_holding_days": True}]},
+            "entry_conditions[1]: expected_holding_days must be an int, got True",
+        ),
+        (
+            {"entry_conditions": [Z_THRESHOLD, COST_FILTER | {"expected_holding_days": "10"}]},
+            "entry_conditions[1]: expected_holding_days must be an int, got '10'",
+        ),
+        # `exit_z` is checked against the `z_threshold`'s `entry_z`.
+        (
+            {"entry_conditions": [{"kind": "z_threshold", "entry_z": "0.5"}]},
+            "exit_z must satisfy 0 <= exit_z < entry_z (0.5), got '0.5'",
+        ),
         ({"pair": ["AAA"]}, "pair must be an array of two instrument IDs, got ('AAA',)"),
         (
             {"pair": ["AAA", "BBB", "CCC"]},
@@ -1371,7 +1472,7 @@ def test_invalid_exits_fail_before_the_run_id(data_root: Path, exits: Any, messa
 
 
 PARAMETER_KEYS: Final = (
-    "parameters must be exactly ['entry_z', 'exit_z', 'exits', 'hedge', 'pair', 'z_score']"
+    "parameters must be exactly ['entry_conditions', 'exit_z', 'exits', 'hedge', 'pair', 'z_score']"
 )
 
 
@@ -1381,18 +1482,18 @@ PARAMETER_KEYS: Final = (
         # A group is required: no default group (test 4 of #213).
         (
             {k: v for k, v in params().items() if k != "z_score"},
-            "['entry_z', 'exit_z', 'exits', 'hedge', 'pair']",
+            "['entry_conditions', 'exit_z', 'exits', 'hedge', 'pair']",
         ),
         # `exits` is required: an empty array is an explicit value, not a default (D3 on
         # #189).
         (
             {k: v for k, v in params().items() if k != "exits"},
-            "['entry_z', 'exit_z', 'hedge', 'pair', 'z_score']",
+            "['entry_conditions', 'exit_z', 'hedge', 'pair', 'z_score']",
         ),
         # A flat key of the former form beside the groups.
         (
             params(lookback=4),
-            "['entry_z', 'exit_z', 'exits', 'hedge', 'lookback', 'pair', 'z_score']",
+            "['entry_conditions', 'exit_z', 'exits', 'hedge', 'lookback', 'pair', 'z_score']",
         ),
     ],
 )
@@ -1680,3 +1781,363 @@ def test_the_z_score_at_each_open_follows_from_the_levels_and_the_reference(
             parsed["mean"],
             parsed["standard_deviation"],
         )
+
+
+# --- Entry conditions (#297; glossary: Entry condition) ----------------------------------
+#
+# Path C with `entry_z` 2, `exit_z` 0.5, the refit of 03-06 (hedge window 03-04 to 03-06:
+# β 0.6, mean 0.9, sd sqrt(0.000175) = 0.0132288). The decisions with an entry z-score:
+# 03-06 s = 2.885 - 0.6 * 3.3 = 0.905, z = +0.378; 03-09 z = -2.268, which opens pair-1;
+# 03-10 s = 2.75 - 0.6 * 3.1 = 0.89, z = -0.756, with pair-1 active.
+Z_THRESHOLD_ROWS: Final = [
+    (day(6), None, pytest.approx(0.378, abs=1e-3), False),
+    (day(9), "pair-1", pytest.approx(-2.268, abs=1e-3), True),
+    (day(10), "pair-1", pytest.approx(-0.756, abs=1e-3), False),
+]
+
+
+def test_z_threshold_records_every_decision_with_an_entry_z_score(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, PATH_C)
+    kinds = frozenset({"signal", "z_threshold"})
+    result = traced(data_root, config(snapshot_id, day(4), day(6), day(10), params()), kinds)
+
+    rows = result.trace["z_threshold"]
+    assert [(r["session"], r["intent_id"], r["z_score"], r["passed"]) for r in rows] == (
+        Z_THRESHOLD_ROWS
+    )
+    # The fit ID is that of the current `hedge` fit; entry_z is the configured one.
+    assert {(r["fit_id"], r["entry_z"]) for r in rows} == {("hedge-2026-03-06", 2.0)}
+    # The entry rule fires where the condition passes, on the side of the z-score's sign.
+    signals = {r["session"]: r for r in result.trace["signal"]}
+    assert [signals[r["session"]]["side"] for r in rows] == [None, "long", None]
+    assert [signals[r["session"]]["z_score"] for r in rows] == [r["z_score"] for r in rows]
+    assert records(result.tables) == [("pair-1", day(9), OPEN, PASSED)]
+
+
+def test_a_z_score_exactly_at_entry_z_passes(data_root: Path) -> None:
+    # `entry_z <= |z|`: with entry_z exactly the decision's own |z| (the float's exact
+    # decimal) the condition passes (control for `<`), and a threshold just above it does not.
+    snapshot_id = snapshot(data_root, PATH_C)
+    kinds = frozenset({"z_threshold"})
+    first = traced(data_root, config(snapshot_id, day(4), day(6), day(10), params()), kinds)
+    z = first.trace["z_threshold"][1]["z_score"]
+    assert isinstance(z, float)
+    at = traced(
+        data_root,
+        config(snapshot_id, day(4), day(6), day(10), params(entry_z=str(Decimal(abs(z))))),
+        kinds,
+    )
+    above = traced(
+        data_root,
+        config(
+            snapshot_id, day(4), day(6), day(10), params(entry_z=str(Decimal(abs(z) * 1.0000001)))
+        ),
+        kinds,
+    )
+    assert [r["passed"] for r in at.trace["z_threshold"]][1] is True
+    assert [r["passed"] for r in above.trace["z_threshold"]][1] is False
+
+
+# --- The cost filter (#297; D1, D3 on #297) --------------------------------------------
+#
+# Path "cost": Scenario A up to 03-10 (the open decision, z -2.404 under the fit of 03-06:
+# β 0.5000000000000008, mean 0.9999999999999974, sd 0.014142135623731015), then AAA at the
+# literal close 22.5 on 03-11, 03-12, 03-13 and 03-16, and BBB at the log close
+# s + 0.5 ln 22.5 with s = 0.98, 0.99, 0.996; on 03-16 BBB's log close is chosen so that the
+# spread equals the mean of the 03-13 fit (z = 0): nothing opens there. The expected values
+# come from the independent scratch script of the plan of #297 (numpy and decimal only).
+# Costs: IbkrFixed (0.005 a share, 1.00 minimum, 1 % cap, SEC 0.0000278, TAF 0.000166 up to
+# 8.30, CAT 0.000035), 2 bps slippage, borrow 3.2 % ACT/360; EqualSize 10000.
+#
+# The estimate at 03-10 sizes at the closes 12.378982 (BBB) and 22.197951 (AAA): 538 and
+# -150 shares, gross 9989.584966; commission 7.83, slippage 3.996176, borrow
+# 150 * 22.197951 * 0.032 * 10 / 360 = 2.96, cost 14.786176; the gain is
+# 9989.584966 * 0.034 / 1.5 = 226.4306, so the ratio is 15.3137.
+LN_AAA: Final = math.log(22.5)
+PATH_COST: Final = (
+    *PATH_A[:7],
+    Day(day(11), repr(0.98 + 0.5 * LN_AAA), 22.5),
+    Day(day(12), repr(0.99 + 0.5 * LN_AAA), 22.5),
+    Day(day(13), repr(0.996 + 0.5 * LN_AAA), 22.5),
+    Day(day(16), "2.5454243212718533", 22.5),
+)
+COST_PARAMS: Final = {
+    "per_share": "0.005",
+    "min_per_order": "1.00",
+    "max_pct_of_trade_value": "0.01",
+    "sec_fee_rate_on_sale_value": "0.0000278",
+    "taf_rate_per_share_sold": "0.000166",
+    "taf_max_per_trade": "8.30",
+    "cat_rate_per_share": "0.000035",
+}
+COST_TRACE: Final = frozenset({"signal", "z_threshold", "cost_filter"})
+
+
+def cost_filter_params(ratio: str, **changes: Any) -> dict[str, Any]:
+    """A `z_threshold` 2 and a `cost_filter` with `ratio` and 10 expected holding days."""
+    conditions = [
+        {"kind": "z_threshold", "entry_z": "2"},
+        {"kind": "cost_filter", "min_gain_cost_ratio": ratio, "expected_holding_days": 10},
+    ]
+    return params(entry_conditions=conditions, **changes)
+
+
+def cost_config(
+    snapshot_id: str, strategy_params: dict[str, Any], costs: bool = True, **changes: Any
+) -> RunConfig:
+    run_config = config(snapshot_id, day(2), day(5), day(16), strategy_params)
+    if costs:
+        run_config = replace(
+            run_config,
+            commission=ComponentConfig("windtunnel.components.commission:IbkrFixed", COST_PARAMS),
+            slippage=ComponentConfig(
+                "windtunnel.components.slippage:FixedBpsSlippage", {"bps": "2"}
+            ),
+            borrow=ComponentConfig(
+                "windtunnel.components.borrow:FlatBorrow",
+                {"borrow_rate_annual": "0.032", "day_count": "ACT/360"},
+            ),
+        )
+    return replace(run_config, **changes)
+
+
+def cost_run(data_root: Path, strategy_params: dict[str, Any], costs: bool = True) -> Traced:
+    snapshot_id = snapshot(data_root, PATH_COST)
+    return traced(data_root, cost_config(snapshot_id, strategy_params, costs), COST_TRACE)
+
+
+def test_the_cost_filter_record_at_the_open_and_after_a_refit(data_root: Path) -> None:
+    result = cost_run(data_root, cost_filter_params("15.3"))
+
+    cost = row_at(result.trace["cost_filter"], day(10))
+    assert cost["fit_id"] == "hedge-2026-03-06"
+    assert cost["expected_gain"] == pytest.approx(226.43059256266602, rel=1e-9)
+    assert cost["expected_cost"] == 14.786176
+    assert cost["gain_cost_ratio"] == pytest.approx(15.313668156166004, rel=1e-9)
+    assert cost["unsizable_reason"] is None
+    assert cost["passed"] is True
+    threshold = row_at(result.trace["z_threshold"], day(10))
+    assert threshold["z_score"] == pytest.approx(-2.404163056034245, rel=1e-9)
+    assert (threshold["entry_z"], threshold["passed"]) == (2.0, True)
+    # The refit of 03-13 happens while pair-1 is active: the conditions read the current fit.
+    for kind in ("cost_filter", "z_threshold"):
+        assert row_at(result.trace[kind], day(13))["fit_id"] == "hedge-2026-03-13"
+    assert records(result.tables)[:2] == [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-1", day(13), CLOSE, PASSED),
+    ]
+    assert closes(result.tables) == [("pair-1", day(13), "z_score_exit")]
+
+
+def test_the_cost_filter_blocks_an_entry_that_z_threshold_passes(data_root: Path) -> None:
+    # Test 3 is the positive control: the ratio 15.3137 passes at 15.3 and fails at 15.32.
+    result = cost_run(data_root, cost_filter_params("15.32"))
+
+    assert records(result.tables) == []
+    cost = row_at(result.trace["cost_filter"], day(10))
+    assert cost["passed"] is False
+    assert cost["expected_cost"] == 14.786176
+    assert cost["gain_cost_ratio"] == pytest.approx(15.313668156166004, rel=1e-9)
+    assert row_at(result.trace["z_threshold"], day(10))["passed"] is True
+    assert row_at(result.trace["signal"], day(10))["side"] is None
+
+
+def test_every_condition_is_recorded_whether_or_not_another_passed(data_root: Path) -> None:
+    # 03-09: z -1.838 fails the `z_threshold`; the `cost_filter` is still evaluated.
+    result = cost_run(data_root, cost_filter_params("15.3"))
+
+    assert row_at(result.trace["z_threshold"], day(9))["passed"] is False
+    cost = row_at(result.trace["cost_filter"], day(9))
+    assert cost["expected_gain"] is not None
+    assert cost["expected_cost"] is not None
+    assert cost["gain_cost_ratio"] is not None
+
+
+def test_an_unsizable_estimate_fails_the_condition_and_records_the_reason(
+    data_root: Path,
+) -> None:
+    # gross_notional 15: BBB 15 * 1 / 1.5 / 12.38 rounds to zero shares.
+    snapshot_id = snapshot(data_root, PATH_COST)
+    portfolio_construction = ComponentConfig(
+        "windtunnel.components.portfolio_construction:EqualSize", {"gross_notional": "15"}
+    )
+    result = traced(
+        data_root,
+        cost_config(
+            snapshot_id,
+            cost_filter_params("15.3"),
+            portfolio_construction=portfolio_construction,
+        ),
+        COST_TRACE,
+    )
+
+    assert records(result.tables) == []
+    cost = row_at(result.trace["cost_filter"], day(10))
+    assert cost["passed"] is False
+    assert cost["unsizable_reason"] == "BBB rounds to zero shares"
+    assert (cost["expected_gain"], cost["expected_cost"], cost["gain_cost_ratio"]) == (
+        None,
+        None,
+        None,
+    )
+    # Positive control: without the filter the `open` is decided and rejected as unsizable.
+    control = traced(
+        data_root,
+        cost_config(snapshot_id, params(), portfolio_construction=portfolio_construction),
+        frozenset({"z_threshold"}),
+    )
+    assert [r[:3] for r in records(control.tables)] == [("pair-1", day(10), OPEN)]
+    assert records(control.tables)[0][3] is FateKind.REJECTED_UNSIZABLE
+    assert [r.reason for r in control.tables.audit_records] == ["BBB rounds to zero shares"]
+
+
+def test_a_zero_cost_run_passes_iff_the_gain_is_positive(data_root: Path) -> None:
+    result = cost_run(data_root, cost_filter_params("1.5"), costs=False)
+
+    rows = result.trace["cost_filter"]
+    assert rows
+    assert {r["expected_cost"] for r in rows} == {0.0}
+    assert {r["gain_cost_ratio"] for r in rows} == {None}
+    assert row_at(rows, day(10))["passed"] is True
+    # 03-16: the spread equals the mean of the fit in force, so the gain is exactly 0 and
+    # `0 < 0` fails (a pass rule `<=` would pass).
+    last = row_at(rows, day(16))
+    assert last["expected_gain"] == 0.0
+    assert last["passed"] is False
+
+
+# --- The estimate's portfolio view and call pattern (#297; D1) -----------------------------
+#
+# `ViewDependentSize` sizes at N = 10000 on an empty portfolio view and at 5000 once a position
+# is held. pair-1 opens on 03-10 and fills on 03-11, so on 03-11 the real view holds it while
+# the conditions are still evaluated: the estimate must still size against the empty portfolio
+# (527 and -148 shares at the 03-11 closes, gross 9990.555902, cost 14.686512, gain
+# 133.20741202666596, ratio 9.070050943795637); sized against the real view it would give
+# 5000 (cost 8.325728, gain 66.51944850666632, ratio 7.989625472591264).
+def view_dependent(mode: str) -> ComponentConfig:
+    return ComponentConfig(
+        "tests.components.view_dependent_size:ViewDependentSize",
+        {"gross_notional": "10000", "estimate_calls": mode},
+    )
+
+
+def test_the_estimate_sizes_against_an_empty_portfolio_at_most_once_per_decision(
+    data_root: Path,
+) -> None:
+    snapshot_id = snapshot(data_root, PATH_COST)
+    result = traced(
+        data_root,
+        cost_config(
+            snapshot_id,
+            cost_filter_params("15.3"),
+            portfolio_construction=view_dependent("at_most_one_per_session"),
+        ),
+        COST_TRACE,
+    )
+
+    # Positive control: the decision's own sizing saw the empty view; pair-1 opens on 03-10
+    # and is filled on 03-11.
+    assert records(result.tables)[0] == ("pair-1", day(10), OPEN, PASSED)
+    assert sorted(f.quantity for f in result.tables.fills[:2]) == [-150, 538]
+    assert row_at(result.trace["cost_filter"], day(10))["expected_cost"] == 14.786176
+    cost = row_at(result.trace["cost_filter"], day(11))
+    assert cost["expected_cost"] == 14.686512
+    assert cost["expected_gain"] == pytest.approx(133.20741202666596, rel=1e-9)
+    assert cost["gain_cost_ratio"] == pytest.approx(9.070050943795637, rel=1e-9)
+
+
+def test_no_estimate_is_computed_when_no_cost_filter_asks_for_one(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, PATH_COST)
+    result = traced(
+        data_root,
+        cost_config(
+            snapshot_id,
+            params(),
+            portfolio_construction=view_dependent("forbidden"),
+        ),
+        frozenset({"z_threshold"}),
+    )
+
+    assert records(result.tables)[0] == ("pair-1", day(10), OPEN, PASSED)
+
+
+def test_the_guard_of_view_dependent_size_raises_on_an_estimate_call() -> None:
+    # Positive control of the two tests above: the component does raise on the placeholder.
+    from tests.components.view_dependent_size import ViewDependentSize
+
+    component = ViewDependentSize({"gross_notional": "10000", "estimate_calls": "forbidden"})
+    intent = OpenIntent(COST_ESTIMATE_INTENT_ID, (), 1.0, None)
+    with pytest.raises(RuntimeError, match="forbidden"):
+        component.size({("pairs", COST_ESTIMATE_INTENT_ID): intent}, None, None)  # type: ignore[arg-type]  # guard fires first
+
+
+def test_the_declared_trace_kinds_follow_the_configured_conditions(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, PATH_COST)
+    without = cost_config(snapshot_id, params())
+    with pytest.raises(
+        RunError, match="trace selects kinds no component of the run declares: cost_filter"
+    ):
+        run(without, data_root=data_root, trace=frozenset({"cost_filter"}))
+    # Positive control: the same selection runs once the condition is configured.
+    with_filter = cost_config(snapshot_id, cost_filter_params("15.3"))
+    assert run(with_filter, data_root=data_root, trace=frozenset({"cost_filter"}))
+
+
+# --- Consistency: the estimate and the booked cost (#297; D7) ------------------------------
+#
+# pair-1 of the cost path is filled on 03-11 and closed on 03-16, 5 calendar days. The short
+# leg's mark is the constant 22.5 over the holding period and the daily borrow is exactly
+# 0.30 (150 * 22.5 * 0.032 / 360), so the single-call borrow of `round_trip_cost` equals the
+# per-interval booking (its documented limit). Recomputing `round_trip_cost` from the
+# realized fills' reference prices, quantities and holding must equal, field by field, the
+# booked commission lines (7.83), the booked borrow lines (1.50) and the slippage in the fills
+# (4.081964; slippage is no cost line, so it is compared with the fills, not with a line).
+def test_the_round_trip_cost_of_the_realized_fills_equals_the_booked_cost(
+    data_root: Path,
+) -> None:
+    snapshot_id = snapshot(data_root, PATH_COST)
+    run_config = cost_config(snapshot_id, cost_filter_params("15.3"))
+    result = traced(data_root, run_config, COST_TRACE)
+    assert records(result.tables)[:2] == [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-1", day(13), CLOSE, PASSED),
+    ]
+    fills = result.tables.fills
+    assert [f.session for f in fills] == [day(11), day(11), day(16), day(16)]
+    entry, exit_ = fills[:2], fills[2:]
+    assert {f.instrument: f.quantity for f in exit_} == {f.instrument: -f.quantity for f in entry}
+    reference_exit = {f.instrument: f.reference_price for f in exit_}
+    legs = [
+        RoundTripLeg(f.quantity, f.reference_price, reference_exit[f.instrument]) for f in entry
+    ]
+    holding_days = (exit_[0].session - entry[0].session).days
+    assert holding_days == 5
+
+    recomputed = round_trip_cost(
+        IbkrFixed(COST_PARAMS),
+        FixedBpsSlippage({"bps": "2"}),
+        FlatBorrow({"borrow_rate_annual": "0.032", "day_count": "ACT/360"}),
+        legs,
+        holding_days,
+    )
+
+    lines = result.tables.cost_lines
+    booked_commission = sum((c.amount for c in lines if c.kind is not CostKind.BORROW), Decimal(0))
+    booked_borrow = sum((c.amount for c in lines if c.kind is CostKind.BORROW), Decimal(0))
+    in_fills = sum(
+        (abs(f.quantity) * abs(f.fill_price - f.reference_price) for f in fills), Decimal(0)
+    )
+    assert recomputed.commission == booked_commission == Decimal("7.83")
+    assert recomputed.borrow == booked_borrow == Decimal("1.50")
+    assert recomputed.slippage == in_fills == Decimal("4.081964")
+    # The estimate at the open's decision: the same function at the decision closes and 10 days.
+    closes = {BBB: Decimal("12.378982"), AAA: Decimal("22.197951")}
+    estimate = round_trip_cost(
+        IbkrFixed(COST_PARAMS),
+        FixedBpsSlippage({"bps": "2"}),
+        FlatBorrow({"borrow_rate_annual": "0.032", "day_count": "ACT/360"}),
+        [RoundTripLeg(538, closes[BBB], closes[BBB]), RoundTripLeg(-150, closes[AAA], closes[AAA])],
+        10,
+    )
+    assert row_at(result.trace["cost_filter"], day(10))["expected_cost"] == float(estimate.total)
+    assert estimate.total == Decimal("14.786176")

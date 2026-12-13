@@ -166,7 +166,7 @@ def run_config(snapshot_id: str) -> RunConfig:
                     "pair": PAIR,
                     "hedge": HEDGE,
                     "z_score": Z_SCORE,
-                    "entry_z": ENTRY_Z,
+                    "entry_conditions": ({"kind": "z_threshold", "entry_z": ENTRY_Z},),
                     "exit_z": EXIT_Z,
                     "exits": EXITS,
                 },
@@ -373,7 +373,8 @@ fig_spread  # noqa: B018  # the cell's output in Jupyter
 # z = (s - mean) / sd at every decision (trace `signal`, which holds the mean and sd used):
 # those of the fit under `Z_SCORE` `frozen`, recomputed over the last `Z_SCORE["lookback"]`
 # sessions under `rolling`. Without an active intent, z at or
-# beyond ±`ENTRY_Z` opens long or short spread. An active intent keeps the fit of its
+# beyond ±`ENTRY_Z` (the entry condition `z_threshold`, the only one configured) opens long
+# or short spread. An active intent keeps the fit of its
 # entry (under `rolling` its mean and sd are recomputed at every decision, with the β of
 # that fit); its z-score (dotted) closes it at `EXIT_Z`, or the time stop closes it. A signal
 # that opened nothing is blocked: by the active intent, by the cooldown after a time stop
@@ -617,7 +618,8 @@ print(f"z-score consistent at {len(checked)} opens, largest relative difference 
 #   section 5's band shows the entry thresholds (under `rolling` it draws the fit's, not the
 #   rolling ones).
 # - `EXITS = ()`: no time stop; intents stay open until the spread reverts.
-# - `ENTRY_Z = Decimal("2.5")`: fewer, more extreme entries.
+# - `ENTRY_Z = Decimal("2.5")`: fewer, more extreme entries (the `entry_z` of the `z_threshold`
+#   entry condition).
 # - `PAIR = ("GM", "F")`: the other pair, with its own snapshot.
 #
 # The results are not a basis for decisions; tuning parameters on the outcome overfits.

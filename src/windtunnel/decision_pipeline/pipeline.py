@@ -10,13 +10,16 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from decimal import Decimal
 from fractions import Fraction
 from typing import Final
 
+from windtunnel.decision_pipeline.cost_estimate import PipelineCostEstimate, RoundTripCostFunction
 from windtunnel.decision_pipeline.errors import DecisionPipelineError
 from windtunnel.decision_pipeline.netting import cross_split
 from windtunnel.decision_pipeline.portfolio_construction import PortfolioConstruction, Target
 from windtunnel.decision_pipeline.risk_manager import ProposedOrder, RiskManager
+from windtunnel.decision_pipeline.sizing_checks import check_sized
 from windtunnel.decision_pipeline.trace_recorder import TraceRecorder, TraceRow
 from windtunnel.kernel import (
     AuditLegRow,
@@ -101,6 +104,8 @@ class DecisionPipeline:
         portfolio_construction: PortfolioConstruction,
         risk_manager: RiskManager,
         order_management: OrderManagement,
+        round_trip_cost: RoundTripCostFunction,
+        initial_capital: Decimal,
         trace: frozenset[str],
     ) -> None:
         # Checks the strategy's trace kinds before the first step (D2 on #41).
@@ -111,6 +116,8 @@ class DecisionPipeline:
         self._portfolio_construction = portfolio_construction
         self._risk_manager = risk_manager
         self._order_management = order_management
+        self._round_trip_cost = round_trip_cost
+        self._initial_capital = initial_capital
         # The session of the previous decision, whose records the feedback reports.
         self._previous: Session | None = None
 
@@ -148,6 +155,13 @@ class DecisionPipeline:
             intent_book=self._order_management.intent_book(self._strategy_id, previous, marks),
             feedback=self._order_management.feedback(self._strategy_id, previous),
             trace_sink=self._trace.sink(session),
+            cost_estimate=PipelineCostEstimate(
+                self._strategy_id,
+                self._portfolio_construction,
+                self._round_trip_cost,
+                self._initial_capital,
+                data_view,
+            ),
         )
         records = self._keyed(self._strategy.decide(ctx))
         if not records:
@@ -244,30 +258,7 @@ class DecisionPipeline:
         if not intents:
             return {}
         sized = self._portfolio_construction.size(intents, data_view, portfolio_view)
-        if set(sized) != set(intents):
-            raise DecisionPipelineError(
-                f"Portfolio construction returned keys {sorted(sized)}, expected {sorted(intents)}"
-            )
-        results: dict[IntentKey, Target | RejectedUnsizable] = {}
-        for key, result in sized.items():
-            if not isinstance(result, RejectedUnsizable):
-                legs = {leg.instrument for leg in intents[key].legs}
-                if set(result.quantities) != legs:
-                    raise DecisionPipelineError(f"target of {key} does not cover exactly its legs")
-                # Every leg with a nonzero weight gets a nonzero target, otherwise the
-                # record is unsizable (ADR 0003, Responsibilities; D4 on #59).
-                zero = sorted(
-                    str(leg.instrument)
-                    for leg in intents[key].legs
-                    if leg.weight != 0 and result.quantities[leg.instrument] == 0
-                )
-                if zero:
-                    raise DecisionPipelineError(
-                        f"target of {key} is zero on {zero}, whose weights are nonzero; "
-                        "Portfolio construction must reject it as unsizable"
-                    )
-            results[key] = result
-        return results
+        return check_sized(sized, intents)
 
     def _propose(
         self,
