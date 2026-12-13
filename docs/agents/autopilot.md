@@ -142,9 +142,9 @@ ledger line.
 8. **Reviewer pass B** (fresh) with `issue.md`, `plan.md`, `report.md`, `pr.md` and the
    review package of the whole branch → `review-B.md`.
 9. **Code fix loop**: findings go to the same implementer.
-10. **Controller:** set the draft PR's body to the report on top (Report), `pr.md` below
-    and the plan last in a collapsed `<details>` block (`gh pr edit --body-file`); run
-    checklist B.8 on that body; adjust the title if needed (`gh pr edit --title`); mark
+10. **Controller:** post the final `plan.md` as a comment on the PR and read it back;
+    set the draft PR's body to the report on top (Report), with a link to that plan
+    comment, and `pr.md` below (`gh pr edit --body-file`); run checklist B.8 on that body; adjust the title if needed (`gh pr edit --title`); mark
     the PR ready (`gh pr ready`); wait for CI on the head and read it back; a red CI is
     a finding for the implementer (Code fix loop). End with Next step.
 
@@ -199,7 +199,7 @@ sequenceDiagram
     C->>I: 9 findings
     I->>G: 9 fix commits pushed
     C->>R: 9 scoped re-review: fix-diff package
-    C->>G: 10 PR body (report, pr.md, plan), title, ready
+    C->>G: 10 plan comment, PR body (report, pr.md), title, ready
     G->>C: 10 CI on the head
     C->>O: 10 report and next step
 ```
