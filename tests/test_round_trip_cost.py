@@ -54,7 +54,7 @@ def test_the_round_trip_of_the_realized_path_c_legs() -> None:
     assert result.total == Decimal("13.411964")
 
 
-def test_the_exit_is_priced_at_its_own_reference_price() -> None:
+def test_equal_reference_prices_give_twice_the_entry_slippage() -> None:
     same = [RoundTripLeg(538, Decimal("12.638626"), Decimal("12.638626")), LEGS[1]]
     # 538 * 0.002528 * 2 + 150 * 0.0045 * 2 = 2.720128 + 1.35 = 4.070128 (not 4.081964)
     assert cost(same, 5).slippage == Decimal("4.070128")
