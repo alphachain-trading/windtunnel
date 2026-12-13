@@ -48,6 +48,8 @@ def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """The probes must not depend on the environment the suite runs in."""
     # COLUMNS would mask a lost width pin; pytest's running_on_ci() (CI or BUILD_NUMBER non-empty)
     # disables trimming of the short summary, so on CI every probe line is whole whatever the width.
+    # A colour setting would mask a lost colour pin: NO_COLOR or PY_COLORS=0 mask the FORCE_COLOR
+    # case, PYTEST_ADDOPTS=--color=no masks the PY_COLORS and FORCE_COLOR cases.
     for name in (
         "PYTHONPATH",
         "PYTHONDONTWRITEBYTECODE",
@@ -55,6 +57,10 @@ def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "COLUMNS",
         "CI",
         "BUILD_NUMBER",
+        "PY_COLORS",
+        "NO_COLOR",
+        "FORCE_COLOR",
+        "PYTEST_ADDOPTS",
     ):
         monkeypatch.delenv(name, raising=False)
     for name in [n for n in os.environ if n.startswith("GIT_")]:
@@ -111,6 +117,26 @@ def test_a_failing_tests_first_error_is_listed_whole_whatever_the_callers_width_
     assert out[1] == "pytest test_wide.py: caught"
     assert out[2] == "FAILED test_wide.py::test_wide - AssertionError: " + WIDE_MESSAGE
     assert out[3].startswith("1 failed in ")
+    assert len(out) == 4
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("PY_COLORS", "1"), ("FORCE_COLOR", "1"), ("PYTEST_ADDOPTS", "--color=yes")],
+)
+def test_a_caught_mutation_lists_its_failing_test_whatever_colour_the_caller_asks_for(
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    value: str,
+) -> None:
+    monkeypatch.setenv(name, value)
+    assert probe(root, "a + b", "a - b") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "pytest test_calc.py: caught"
+    assert out[2] == "FAILED test_calc.py::test_add - assert -1 == 5"
+    assert out[3].startswith("1 failed, 1 passed in ")
     assert len(out) == 4
 
 
