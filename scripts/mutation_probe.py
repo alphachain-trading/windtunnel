@@ -4,8 +4,8 @@ The change replaces `old` by `new` in one file inside the project root (an absol
 accepted, one outside the root is refused); `old` must occur exactly once. The project root
 must be a git repository. The probe never writes to it: it copies the working tree to a
 temporary directory, changes the file there and runs pytest from that copy with
-`-q --tb=line --show-capture=no -rfE`. So the change is seen by nothing else running in the
-checkout, and no bytecode compiled from it is left behind.
+`-q --tb=line --show-capture=no -rfE --color=no`. So the change is seen by nothing else
+running in the checkout, and no bytecode compiled from it is left behind.
 
 The copy holds the files `git ls-files --cached --others --exclude-standard` lists
 (tracked and untracked, not ignored) that exist in the working tree, so `.gitignore` and the
@@ -46,7 +46,9 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-PYTEST_ARGS = ("-q", "--tb=line", "--show-capture=no", "-rfE")
+# --color=no: a colour asked for by the caller (PY_COLORS, FORCE_COLOR, PYTEST_ADDOPTS) would put
+# an escape sequence before each FAILED or ERROR line, and the filter would drop it.
+PYTEST_ARGS = ("-q", "--tb=line", "--show-capture=no", "-rfE", "--color=no")
 # pytest cuts summary lines at the terminal width; a wide one keeps each first error whole.
 COLUMNS = "1000"
 VERDICTS = {
