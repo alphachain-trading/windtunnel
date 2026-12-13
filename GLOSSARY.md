@@ -237,10 +237,19 @@ calls it and receives only orders.
 _Avoid_: signal pipeline, order pipeline
 
 **Strategy**:
-The pluggable component that turns the data view, its intent book and its feedback at
-decision time into intents. Signals and the meaning of composite holdings stay inside
-it.
+The pluggable component that turns the data view, its intent book, its feedback and
+the cost estimate at decision time into intents. Signals and the meaning of composite
+holdings stay inside it.
 _Avoid_: trader, alpha model
+
+**Cost estimate**:
+The pre-trade estimate a strategy gets at decision time for the legs of an `open` it
+might emit: the round-trip cost (commission, slippage and borrow over a given number
+of calendar days) and gross notional that the run's Portfolio construction and cost
+components give at the decision's closes, sized against an empty portfolio with no
+positions and the run's initial capital as cash. It books nothing. Industry term:
+pre-trade cost estimate, the output of pre-trade transaction-cost analysis (TCA).
+_Avoid_: expected fees, cost forecast
 
 **Signal**:
 An event on a feature inside a strategy, such as a z-score crossing a threshold. The
@@ -499,6 +508,16 @@ _Avoid_: time exit, max holding days
 A period after an exit during which a strategy does not enter again, e.g. until its next
 valid refit.
 _Avoid_: lockout, re-entry delay
+
+**Entry condition**:
+A rule a strategy checks before it emits an `open`. Identified by a kind, with required
+parameters, it consumes features and records its value each time it is checked. A
+strategy opens only if all its entry conditions pass; they combine with AND, without
+OR or nesting. One condition may test a signal, e.g. the z-score crossing its entry
+threshold; another is no signal, e.g. a minimum ratio of expected gain to cost
+estimate.
+_Avoid_: entry filter, entry rule (for one condition), entry signal (for an entry
+condition)
 
 ## Runs
 
