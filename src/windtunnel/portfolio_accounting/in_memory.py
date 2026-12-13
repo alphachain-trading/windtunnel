@@ -88,7 +88,7 @@ class InMemoryPortfolioAccounting:
             self._positions.pop(fill.instrument, None)
         else:
             self._positions[fill.instrument] = quantity
-        lines = self._commission.commission_lines(fill)
+        lines = self._commission.commission_lines(fill.quantity, fill.fill_price)
         unknown = sorted(set(lines) - set(_COMMISSION_KINDS))
         if unknown:
             raise PortfolioAccountingError(
