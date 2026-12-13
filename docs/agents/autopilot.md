@@ -55,6 +55,9 @@ the output file. A subagent writes its full output to that file and returns only
 status, commits (if any) and one line of summary. Where a part of a role's output does
 not apply (tests, mutation probes, the test-ID diff on a docs-only change), the role
 writes `none` with the reason.
+A role's work ends with its hand-back. If the hand-back notice says the subagent still
+runs background work, the controller stops it (`TaskStop`) before the next step and
+records it in the ledger, with what was running.
 
 ## Modes
 
