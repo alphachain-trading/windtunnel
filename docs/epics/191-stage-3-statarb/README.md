@@ -42,17 +42,21 @@ This section answers [ADR 0008](/docs/adr/0008-architecture.md), "StatArb's modu
   StatArb pair strategy `ResidualPairsTrading` (module `residual_pairs_trading`).
 - Shared building blocks, plain library code the strategies call
   ([ADR 0005](/docs/adr/0005-strategy-interface.md)), each a module of
-  `windtunnel.components.strategy` without a component path: the total-return index
-  (`total_return`); the pair signal (`pair_signal`: level-space fit, z-score with its
-  statistics frozen at the refit, rolling or exponentially weighted, the parameter groups
-  `hedge` and `z_score`, frozen fit per intent, and the decision flow with the unwind policy
-  and the exits); the exits (`exits`: time
+  `windtunnel.components.strategy` without a component path: the feature functions
+  (`features`, [ADR 0010](/docs/adr/0010-feature-layer-and-fit-keying.md): total-return
+  index, validity mask, log total-return index, level fit (hedge ratio, mean, standard
+  deviation), spread, rolling and exponentially weighted moments, z-score; fits with fit
+  IDs); the pair signal (`pair_signal`: the parameter groups `hedge` and `z_score`, the
+  z-score composed per kind from the feature functions (frozen at the refit, rolling or
+  exponentially weighted), frozen fit per intent, and the decision flow with the unwind
+  policy and the exits); the exits (`exits`: time
   stop with cooldown; a new exit is a new `kind`, D3 on #189).
-- The StatArb pair strategy's own building block: the factor model, module `factor_model`
-  without a component path (weighted least squares with decay, log returns of the total-return
-  index, one validity mask, multi-session returns over gaps). It becomes shared only when a
-  second strategy needs it (D4 on #18; the constraint from
-  [#4](https://github.com/alphachain-trading/windtunnel/issues/4), quoted on #19).
+- The factor model: its parameter group in module `factor_model`; its fit (weighted least
+  squares with decay), the log returns of the total-return index (one validity mask,
+  multi-session returns over gaps) and the residual returns are feature functions in
+  `features` ([ADR 0010](/docs/adr/0010-feature-layer-and-fit-keying.md): "The code is
+  shared; the computation is not"; #296), which supersedes D12's "own building block" for the
+  code location; so far only `ResidualPairsTrading` uses them.
 
 ## Order
 

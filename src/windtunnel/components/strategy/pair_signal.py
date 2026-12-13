@@ -2,22 +2,19 @@
 (ADR 0005); not a component path. Shared by the pair strategies, each of which supplies
 its own levels, one series per leg.
 
-The level fit estimates the hedge ratio β by OLS with intercept of the first leg's level
-on the second's, and the mean and sample standard deviation of the spread
-s = level₁ - β · level₂ over the valid sessions of a window (D1 on #18; D2, D8 on #161).
-The parameter groups `hedge` and `z_score` of both pair strategies are parsed here
-(module `param_groups`; #213).
+The level fit, the spread, the moments of every kind of `z_score` and the z-score are
+feature functions in module `features` (ADR 0010; #296), composed here. The parameter groups
+`hedge` and `z_score` of both pair strategies are parsed here (module `param_groups`; #213).
 
-The z-score of a decision session is (s - mean) / standard deviation under a fitted state,
-computed here for every kind of `z_score` (D5 on #212; #215). Its user supplies, under a
-given fitted state, both legs' levels over the last n calendar sessions up to and
-including the decision session and their validity; the spread takes the fitted state's β.
+The z-score of a decision session is (s - mean) / standard deviation under a fitted state
+(D5 on #212; #215). Its user supplies, under a given fitted state, both legs' levels over the
+last n calendar sessions up to and including the decision session and their validity; the
+spread takes the fitted state's β.
 - `"frozen"`: n is 1, mean and standard deviation are the level fit's.
 - `"rolling"`: n is `lookback`; mean and sample standard deviation (ddof 1) of the spread
   at the valid sessions of the window, recomputed at every decision.
-- `"ewm"`: as `"rolling"`, with weights 0.5^(age / `half_life`), age in calendar sessions
-  to the decision session; the weighted mean and the weighted variance with the
-  reliability-weight correction V1² / (V1² - V2) (D12, D13 on #212).
+- `"ewm"`: as `"rolling"`, with exponentially decaying weights, age in calendar sessions to
+  the decision session (D12, D13 on #212).
 A decision has no z-score if its session is invalid, or, under `"rolling"` and `"ewm"`,
 if the window holds fewer than `min_observations` valid levels or all spread values in it
 are equal, detected on the inputs (D15 on #212). Under `"rolling"` the decision session's
@@ -82,6 +79,14 @@ import numpy as np
 from numpy.typing import NDArray
 
 from windtunnel.components.strategy.exits import Cooldown, TimeStop, first_exit
+from windtunnel.components.strategy.features import (
+    Fit,
+    LevelFit,
+    ewm_moments,
+    rolling_moments,
+    spread,
+    z_score,
+)
 from windtunnel.components.strategy.param_groups import group_param
 from windtunnel.kernel import (
     Instrument,
@@ -107,6 +112,8 @@ from windtunnel.strategy_interface import (
 _Z_SCORE_EXIT: Final = "z_score_exit"
 _UNWIND: Final = "unwind"
 _OLS: Final = "ols"
+# The fit name of the level fit: the name of its parameter group (glossary: Fit).
+HEDGE: Final = "hedge"
 _HEDGE_KEYS: Final = frozenset({"kind", "lookback", "min_observations"})
 _FROZEN: Final = "frozen"
 _ROLLING: Final = "rolling"
@@ -188,7 +195,7 @@ def hedge_param(value: ParamValue) -> HedgeParams:
     """The parameter group `hedge` (module `param_groups`): `kind` `"ols"`, `lookback` an
     int ≥ 3 and `min_observations` an int with 3 ≤ `min_observations` ≤ `lookback`.
     Refuses anything else with a `ValueError`."""
-    return group_param(value, "hedge", {_OLS: _HEDGE_KEYS}, _hedge)
+    return group_param(value, HEDGE, {_OLS: _HEDGE_KEYS}, _hedge)
 
 
 def _window(group: Mapping[str, ParamValue]) -> tuple[int, int]:
@@ -311,47 +318,10 @@ def _z_score(group: Mapping[str, ParamValue]) -> ZScoreParams:
     return EwmZScore(lookback, min_observations, half_life)
 
 
-@dataclass(frozen=True, slots=True)
-class LevelFit:
-    """A valid level fit: the hedge ratio and the spread's mean and sample standard
-    deviation (D6 on #161)."""
-
-    hedge_ratio: float
-    mean: float
-    standard_deviation: float
-
-
-def fit_levels(
-    levels: NDArray[np.float64], valid: NDArray[np.bool_], min_observations: int
-) -> LevelFit | None:
-    """The level fit of a window, or None if the fit is invalid (D2, D8 on #161).
-
-    `levels` holds one row per session and one column per leg (first, second), `valid`
-    the sessions to use. Pure: OLS, mean and standard deviation use only the valid
-    sessions (pairwise deletion). Invalid with fewer than `min_observations` of them, if
-    a leg's valid levels are all equal (detected on the inputs, since the mean of equal
-    floats need not equal them) or if the spread's standard deviation is 0.
-    """
-    rows = levels[valid]
-    if len(rows) < min_observations:
-        return None
-    first, second = rows[:, 0], rows[:, 1]
-    if np.ptp(first) == 0:
-        return None
-    if np.ptp(second) == 0:
-        return None
-    dx = second - second.mean()
-    hedge_ratio = float(dx @ (first - first.mean()) / (dx @ dx))
-    spread = first - hedge_ratio * second
-    standard_deviation = float(spread.std(ddof=1))
-    if standard_deviation == 0:
-        return None
-    return LevelFit(hedge_ratio, float(spread.mean()), standard_deviation)
-
-
-def fit_record(level_fit: LevelFit | None) -> dict[str, TraceScalar | None]:
+def fit_record(hedge: Fit[LevelFit] | None) -> dict[str, TraceScalar | None]:
     """The values of the `fit` record of a refit call: None values if the refit is invalid (not
     adopted), whatever the cause."""
+    level_fit = None if hedge is None else hedge.parameters
     return {
         "valid": level_fit is not None,
         "hedge_ratio": None if level_fit is None else level_fit.hedge_ratio,
@@ -369,62 +339,48 @@ class _ZScore:
     standard_deviation: float
 
 
-def _moments(
-    params: ZScoreParams, fit: LevelFit, spread: NDArray[np.float64], ages: NDArray[np.float64]
-) -> tuple[float, float] | None:
-    """Mean and standard deviation of the spread values at the valid sessions of the
-    window, or None if they give no z-score (D15 on #212)."""
-    if isinstance(params, FrozenZScore):
-        return fit.mean, fit.standard_deviation
-    if len(spread) < params.min_observations:
-        return None
-    # Detected on the inputs: the mean of equal floats need not equal them (D8 on #161).
-    # Otherwise the standard deviation is positive (D5 on #215).
-    if np.ptp(spread) == 0:
-        return None
-    if isinstance(params, RollingZScore):
-        return float(spread.mean()), float(spread.std(ddof=1))
-    weights = 0.5 ** (ages / params.half_life)
-    v1, v2 = weights.sum(), (weights * weights).sum()
-    mean = float(weights @ spread / v1)
-    deviations = spread - mean
-    # The reliability-weight correction V1² / (V1² - V2) of the variance weights @ d² / V1.
-    variance = float(weights @ (deviations * deviations) * v1 / (v1 * v1 - v2))
-    return mean, float(np.sqrt(variance))
-
-
 def _z_score_of(
     params: ZScoreParams,
-    fit: LevelFit,
+    hedge: Fit[LevelFit],
     levels: NDArray[np.float64],
     valid: NDArray[np.bool_],
 ) -> _ZScore | None:
-    """The z-score of the window's last session under `fit`, or None (D15 on #212).
+    """The z-score of the window's last session under the `hedge` fit, or None (D15 on #212),
+    composed from the feature functions: the spread, the moments of the `z_score` kind and
+    the z-score.
 
     `levels` holds one row per calendar session of the window, the last the decision
     session, and one column per leg (first, second); `valid` the sessions with levels."""
     if not valid[-1]:
         return None
-    rows = levels[valid]
-    spread = rows[:, 0] - fit.hedge_ratio * rows[:, 1]
-    ages = (len(valid) - 1 - np.flatnonzero(valid)).astype(np.float64)
-    moments = _moments(params, fit, spread, ages)
+    values, _ = spread(levels, valid, hedge)
+    moments: tuple[float, float] | None
+    match params:
+        case FrozenZScore():
+            moments = (hedge.parameters.mean, hedge.parameters.standard_deviation)
+        case RollingZScore(min_observations=min_observations):
+            moments = rolling_moments(values, valid, min_observations)
+        case EwmZScore(min_observations=min_observations, half_life=half_life):
+            moments = ewm_moments(values, valid, half_life, min_observations)
+        case _:
+            assert_never(params)
     if moments is None:
         return None
     mean, standard_deviation = moments
-    return _ZScore(float((spread[-1] - mean) / standard_deviation), mean, standard_deviation)
+    return _ZScore(z_score(values[valid][-1], mean, standard_deviation), mean, standard_deviation)
 
 
 class FittedState(Protocol):
     """What the pair signal needs from its user's fitted state: the refit session, the
-    level fit and the strategy reference recorded with an `open`, given the mean and
-    standard deviation of the `open`'s decision (D16 on #212)."""
+    `hedge` fit (the level fit under its fit ID) and the strategy reference recorded with
+    an `open`, given the mean and standard deviation of the `open`'s decision (D16 on
+    #212). The refit session is the `hedge` fit's."""
 
     @property
     def refit_session(self) -> Session: ...
 
     @property
-    def level_fit(self) -> LevelFit: ...
+    def hedge(self) -> Fit[LevelFit]: ...
 
     def strategy_reference(self, mean: float, standard_deviation: float) -> str: ...
 
@@ -599,7 +555,7 @@ class PairSignal[F: FittedState]:
     def _z(self, fitted: F, levels_of: LevelsOf[F]) -> _ZScore | None:
         """The decision session's z-score under `fitted`, or None."""
         levels, valid = levels_of(fitted, self._z_score.sessions)
-        return _z_score_of(self._z_score, fitted.level_fit, levels, valid)
+        return _z_score_of(self._z_score, fitted.hedge, levels, valid)
 
     def _evaluate_exit(
         self, ctx: DecisionContext, entry: IntentBookEntry, z: _ZScore | None
@@ -648,7 +604,7 @@ class PairSignal[F: FittedState]:
                 self._opened[intent_id] = _OpenedSpread(long, fitted)
                 sign = 1.0 if long else -1.0
                 first, second = self._pair
-                legs = (Leg(first, sign), Leg(second, -sign * fitted.level_fit.hedge_ratio))
+                legs = (Leg(first, sign), Leg(second, -sign * fitted.hedge.parameters.hedge_ratio))
                 reference = fitted.strategy_reference(z.mean, z.standard_deviation)
                 return (OpenIntent(intent_id, legs, 1.0, reference),)
             case _CooldownBlock() | _NoAction():
