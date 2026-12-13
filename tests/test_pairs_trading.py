@@ -4,9 +4,9 @@ The pair is (BBB, AAA): BBB is the first leg (weight 1), AAA the second, so a st
 that sorts the IDs trades the inverse pair. Every close is exp of a log value chosen by
 hand, written below as y = log close of BBB and x = log close of AAA; open = close, so a
 fill takes the session's own value. Refits run on the last session of each ISO week
-(Fridays); `z_score` is "frozen", `entry_z` 2 and `exit_z` 0.5 unless a scenario says
-otherwise. Each expected hedge ratio β, mean, standard deviation (sd, ddof 1) and z-score
-is derived in the comments; each wrong implementation named there changes the audit
+(Fridays); `z_score` is "frozen", `entry_z` 2 (of its `z_threshold`) and `exit_z` 0.5 unless a
+scenario says otherwise. Each expected hedge ratio β, mean, standard deviation (sd, ddof 1)
+and z-score is derived in the comments; each wrong implementation named there changes the audit
 trail. The strategy works on the log total-return index, which equals the log close in a
 path without dividends.
 
@@ -149,15 +149,18 @@ def ewm(**changes: Any) -> dict[str, Any]:
     return {k: v for k, v in group.items() if v is not None}
 
 
-def params(**changes: Any) -> dict[str, Any]:
+def params(entry_z: str | None = None, **changes: Any) -> dict[str, Any]:
+    """The strategy parameters; `entry_z` replaces the threshold of the one `z_threshold`."""
     base: dict[str, Any] = {
         "pair": ["BBB", "AAA"],
         "hedge": hedge(),
         "z_score": {"kind": "frozen"},
-        "entry_z": "2",
+        "entry_conditions": [{"kind": "z_threshold", "entry_z": "2"}],
         "exit_z": "0.5",
         "exits": [],
     }
+    if entry_z is not None:
+        base["entry_conditions"] = [{"kind": "z_threshold", "entry_z": entry_z}]
     return base | changes
 
 
@@ -1242,7 +1245,10 @@ Z_SCORE_KINDS: Final = "z_score: kind must be one of ['frozen', 'rolling', 'ewm'
     [
         ({"exit_z": "2"}, "exit_z must satisfy 0 <= exit_z < entry_z (2), got '2'"),
         ({"exit_z": "-0.1"}, "exit_z must satisfy 0 <= exit_z < entry_z (2), got '-0.1'"),
-        ({"entry_z": "0"}, "entry_z must be > 0, got '0'"),
+        (
+            {"entry_conditions": [{"kind": "z_threshold", "entry_z": "0"}]},
+            "entry_conditions[0]: entry_z must be > 0, got '0'",
+        ),
         ({"hedge": 3}, "hedge must be a table, got 3"),
         ({"hedge": hedge(kind="pca")}, "hedge: kind must be one of ['ols'], got 'pca'"),
         # `kind` is checked before the keys.
@@ -1301,6 +1307,46 @@ Z_SCORE_KINDS: Final = "z_score: kind must be one of ['frozen', 'rolling', 'ewm'
         ),
         ({"z_score": ewm(half_life=0)}, "z_score: half_life must be >= 1, got 0"),
         ({"z_score": ewm(half_life=1.5)}, "z_score: half_life must be an int, got 1.5"),
+        # Entry conditions (#297): the array, its kinds and keys, one `z_threshold`.
+        (
+            {"entry_conditions": "z"},
+            "entry_conditions must be a non-empty array of tables, got 'z'",
+        ),
+        ({"entry_conditions": []}, "entry_conditions must be a non-empty array of tables, got ()"),
+        (
+            {"entry_conditions": [3]},
+            "entry_conditions[0]: an entry condition must be a table, got 3",
+        ),
+        (
+            {"entry_conditions": [{"kind": "ratchet", "entry_z": "2"}]},
+            "entry_conditions[0]: kind must be one of ['z_threshold'], got 'ratchet'",
+        ),
+        (
+            {"entry_conditions": [{"entry_z": "2"}]},
+            "entry_conditions[0]: kind must be one of ['z_threshold'], got None",
+        ),
+        (
+            {"entry_conditions": [{"kind": "z_threshold"}]},
+            "entry_conditions[0]: parameters must be exactly ['entry_z', 'kind'], got ['kind']",
+        ),
+        (
+            {"entry_conditions": [{"kind": "z_threshold", "entry_z": "2", "ratio": "1"}]},
+            "entry_conditions[0]: parameters must be exactly ['entry_z', 'kind'], "
+            "got ['entry_z', 'kind', 'ratio']",
+        ),
+        (
+            {"entry_conditions": [{"kind": "z_threshold", "entry_z": "2"}] * 2},
+            "entry_conditions[1]: a second condition of kind 'z_threshold'",
+        ),
+        (
+            {"entry_conditions": [{"kind": "z_threshold", "entry_z": "-1"}]},
+            "entry_conditions[0]: entry_z must be > 0, got '-1'",
+        ),
+        # `exit_z` is checked against the `z_threshold`'s `entry_z`.
+        (
+            {"entry_conditions": [{"kind": "z_threshold", "entry_z": "0.5"}]},
+            "exit_z must satisfy 0 <= exit_z < entry_z (0.5), got '0.5'",
+        ),
         ({"pair": ["AAA"]}, "pair must be an array of two instrument IDs, got ('AAA',)"),
         (
             {"pair": ["AAA", "BBB", "CCC"]},
@@ -1371,7 +1417,7 @@ def test_invalid_exits_fail_before_the_run_id(data_root: Path, exits: Any, messa
 
 
 PARAMETER_KEYS: Final = (
-    "parameters must be exactly ['entry_z', 'exit_z', 'exits', 'hedge', 'pair', 'z_score']"
+    "parameters must be exactly ['entry_conditions', 'exit_z', 'exits', 'hedge', 'pair', 'z_score']"
 )
 
 
@@ -1381,18 +1427,18 @@ PARAMETER_KEYS: Final = (
         # A group is required: no default group (test 4 of #213).
         (
             {k: v for k, v in params().items() if k != "z_score"},
-            "['entry_z', 'exit_z', 'exits', 'hedge', 'pair']",
+            "['entry_conditions', 'exit_z', 'exits', 'hedge', 'pair']",
         ),
         # `exits` is required: an empty array is an explicit value, not a default (D3 on
         # #189).
         (
             {k: v for k, v in params().items() if k != "exits"},
-            "['entry_z', 'exit_z', 'hedge', 'pair', 'z_score']",
+            "['entry_conditions', 'exit_z', 'hedge', 'pair', 'z_score']",
         ),
         # A flat key of the former form beside the groups.
         (
             params(lookback=4),
-            "['entry_z', 'exit_z', 'exits', 'hedge', 'lookback', 'pair', 'z_score']",
+            "['entry_conditions', 'exit_z', 'exits', 'hedge', 'lookback', 'pair', 'z_score']",
         ),
     ],
 )
@@ -1680,3 +1726,58 @@ def test_the_z_score_at_each_open_follows_from_the_levels_and_the_reference(
             parsed["mean"],
             parsed["standard_deviation"],
         )
+
+
+# --- Entry conditions (#297; glossary: Entry condition) ----------------------------------
+#
+# Path C with `entry_z` 2, `exit_z` 0.5, the refit of 03-06 (hedge window 03-04 to 03-06:
+# β 0.6, mean 0.9, sd sqrt(0.000175) = 0.0132288). The decisions with an entry z-score:
+# 03-06 s = 2.885 - 0.6 * 3.3 = 0.905, z = +0.378; 03-09 z = -2.268, which opens pair-1;
+# 03-10 s = 2.75 - 0.6 * 3.1 = 0.89, z = -0.756, with pair-1 active.
+Z_THRESHOLD_ROWS: Final = [
+    (day(6), None, pytest.approx(0.378, abs=1e-3), False),
+    (day(9), "pair-1", pytest.approx(-2.268, abs=1e-3), True),
+    (day(10), "pair-1", pytest.approx(-0.756, abs=1e-3), False),
+]
+
+
+def test_z_threshold_records_every_decision_with_an_entry_z_score(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, PATH_C)
+    kinds = frozenset({"signal", "z_threshold"})
+    result = traced(data_root, config(snapshot_id, day(4), day(6), day(10), params()), kinds)
+
+    rows = result.trace["z_threshold"]
+    assert [(r["session"], r["intent_id"], r["z_score"], r["passed"]) for r in rows] == (
+        Z_THRESHOLD_ROWS
+    )
+    # The fit ID is that of the current `hedge` fit; entry_z is the configured one.
+    assert {(r["fit_id"], r["entry_z"]) for r in rows} == {("hedge-2026-03-06", 2.0)}
+    # The entry rule fires where the condition passes, on the side of the z-score's sign.
+    signals = {r["session"]: r for r in result.trace["signal"]}
+    assert [signals[r["session"]]["side"] for r in rows] == [None, "long", None]
+    assert [signals[r["session"]]["z_score"] for r in rows] == [r["z_score"] for r in rows]
+    assert records(result.tables) == [("pair-1", day(9), OPEN, PASSED)]
+
+
+def test_a_z_score_exactly_at_entry_z_passes(data_root: Path) -> None:
+    # `entry_z <= |z|`: with entry_z exactly the decision's own |z| (the float's exact
+    # decimal) the condition passes (control for `<`), and a threshold just above it does not.
+    snapshot_id = snapshot(data_root, PATH_C)
+    kinds = frozenset({"z_threshold"})
+    first = traced(data_root, config(snapshot_id, day(4), day(6), day(10), params()), kinds)
+    z = first.trace["z_threshold"][1]["z_score"]
+    assert isinstance(z, float)
+    at = traced(
+        data_root,
+        config(snapshot_id, day(4), day(6), day(10), params(entry_z=str(Decimal(abs(z))))),
+        kinds,
+    )
+    above = traced(
+        data_root,
+        config(
+            snapshot_id, day(4), day(6), day(10), params(entry_z=str(Decimal(abs(z) * 1.0000001)))
+        ),
+        kinds,
+    )
+    assert [r["passed"] for r in at.trace["z_threshold"]][1] is True
+    assert [r["passed"] for r in above.trace["z_threshold"]][1] is False

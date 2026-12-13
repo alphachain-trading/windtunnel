@@ -13,9 +13,10 @@ open carries the whole fitted state of the refit, mean and standard deviation in
 Under "rolling" and "ewm" mean and standard deviation are those of the open's decision
 (D16 on #212), so an open carries the refit's session, β and leg weights; their run config
 has its own window and thresholds (lookback 4, min_observations 4, ewm half_life 4,
-`entry_z` 1, `exit_z` 0.2), so that each run opens in [03-06, 03-13). An independent scratch
-model (in the PR of #215) gives, under "rolling", baseline opens on 03-10 (z -1.242) and
-03-13, perturbed on 03-09 (z +1.423); under "ewm", baseline on 03-10 (z -1.104) and 03-16,
+`entry_z` 1 of its `z_threshold`, `exit_z` 0.2), so that each run opens in [03-06, 03-13).
+An independent scratch model (in the PR of #215) gives, under "rolling", baseline opens on
+03-10 (z -1.242) and 03-13, perturbed on 03-09 (z +1.423); under "ewm", baseline on 03-10
+(z -1.104) and 03-16,
 perturbed on 03-09 (z +1.212).
 
 The pair is (BBB, AAA); open = close = exp of the log value; AAA, the second leg, pays a
@@ -81,7 +82,10 @@ PATH: Final = (
 )
 DIVIDEND: Final = Dividend(AAA, day(10), 0.2)
 # The strategy parameters per `z_score` kind (D7 on #215).
-WINDOWED: Final = {"entry_z": "1", "exit_z": "0.2"}
+WINDOWED: Final[dict[str, Any]] = {
+    "entry_conditions": ({"kind": "z_threshold", "entry_z": "1"},),
+    "exit_z": "0.2",
+}
 PARAMS_BY_KIND: Final[dict[str, dict[str, Any]]] = {
     "frozen": params(exits=()),
     "rolling": params(exits=(), z_score=rolling(lookback=4, min_observations=4), **WINDOWED),

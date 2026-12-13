@@ -9,7 +9,7 @@ the period start, Friday 03-13, and on the last session of each ISO week.
 
 Parameters: `factor_model` with `lookback` 6, `min_observations` 4, `half_life` 1 and
 `return_type` "log"; `hedge` the factor window (lookback 7, min_observations 5);
-`z_score` "frozen"; `entry_z` 2, `exit_z` 0.5. The refit window of 03-13 is
+`z_score` "frozen"; `entry_z` 2 (of its `z_threshold`), `exit_z` 0.5. The refit window of 03-13 is
 03-05..03-13; one instrument has no bar on 03-10, so its returns end on 03-06, 03-09,
 03-11 (over the gap), 03-12 and 03-13, with ages 5, 4, 2, 1, 0 calendar sessions and
 weights 1/32, 1/16, 1/4, 1/2, 1.
@@ -293,7 +293,7 @@ def params(two_factors: bool = False, **changes: Any) -> dict[str, Any]:
         "factor_model": factor_model(two_factors),
         "hedge": hedge(),
         "z_score": {"kind": "frozen"},
-        "entry_z": "2",
+        "entry_conditions": [{"kind": "z_threshold", "entry_z": "2"}],
         "exit_z": "0.5",
         "exits": [],
     }
@@ -1176,8 +1176,8 @@ def test_parameters_other_than_exactly_the_keys_fail_before_the_run_id(
 ) -> None:
     snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
     message = (
-        "parameters must be exactly ['entry_z', 'exit_z', 'exits', 'factor_model', 'hedge', "
-        f"'pair', 'z_score'], got {sorted(strategy_params)}"
+        "parameters must be exactly ['entry_conditions', 'exit_z', 'exits', 'factor_model', "
+        f"'hedge', 'pair', 'z_score'], got {sorted(strategy_params)}"
     )
     with pytest.raises(
         RunConfigError,
