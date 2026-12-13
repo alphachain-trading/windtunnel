@@ -239,6 +239,25 @@ def test_a_short_reduced_by_an_offset_1_fill_is_charged_unreduced_for_the_night_
     ]
 
 
+def test_a_commission_line_is_charged_on_the_fill_price_after_slippage(data_root: Path) -> None:
+    # #297: Portfolio accounting passes the fill's price after slippage to the commission.
+    # BBB -50 at open S2 = 20 with 1000 bps slippage fills at 20 * 0.9 = 18.00; the SEC fee
+    # of 1 % of the sale value is 0.01 * 50 * 18 = 9.00, not 10.00 at the reference price.
+    _, tables = run_paths(
+        data_root,
+        CONSTANT,
+        (short_bbb(S1),),
+        commission=commission(sec_fee_rate_on_sale_value="0.01", max_pct_of_trade_value="1"),
+        slippage=slippage("1000"),
+    )
+
+    assert tables.fills[0].reference_price == Decimal("20.000000")
+    assert tables.fills[0].fill_price == Decimal("18.000000")
+    assert [r for r in tables.cost_lines if r.kind is CostKind.SEC_FEE] == [
+        CostLineRow(S2, BBB, CostKind.SEC_FEE, 1, Decimal("9.00"))
+    ]
+
+
 def test_zero_amounts_are_not_booked(data_root: Path) -> None:
     # Decision 4 on #57. AAA +100 and BBB -50 at 10 and 20 under (1, open). Brokerage
     # 0.01 per share, cap 100 %: 1.00 and 0.50. CAT 0.00001 per share: 0.001 and 0.0005, both 0.00
