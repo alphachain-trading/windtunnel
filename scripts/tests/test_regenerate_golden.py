@@ -76,6 +76,12 @@ WITHIN_TOLERANCE: Edit = (PIPELINE, "else record.strength,", "else record.streng
 
 # The reference as if created with another libc: one matched provenance field differs.
 OTHER_LIBC: Edit = (str(REFERENCE / "provenance.json"), '"libc":"', '"libc":"other ')
+# The reference as if created on another Python version.
+OTHER_PYTHON: Edit = (
+    str(REFERENCE / "provenance.json"),
+    '"implementation":"CPython","version":"',
+    '"implementation":"CPython","version":"other ',
+)
 
 
 def git(repo: Path, *args: str) -> str:
@@ -351,6 +357,29 @@ def test_a_broken_expectation_is_refused(
     assert_refused(repo, (STAGE1, "--reason", reason), message)
 
 
+@pytest.mark.parametrize(
+    ("reason", "edits", "field"),
+    [
+        ("5", (OTHER_PYTHON,), "environment.python.version"),
+        ("3", (OTHER_LIBC, METRICS_BUMP), "environment.platform.libc"),
+        ("5", (OTHER_PYTHON, BOOKING), "environment.python.version"),
+    ],
+)
+def test_reasons_3_and_5_refuse_an_environment_change(
+    repo: Path, reason: str, edits: tuple[Edit, ...], field: str
+) -> None:
+    edit(repo, *edits)
+    commit(repo)
+    assert_refused(
+        repo,
+        (STAGE1, "--reason", reason),
+        f"reason {reason} needs an unchanged environment",
+        "an environment change is reason 4, regenerated on its own",
+        f"{field}: actual ",
+        ", reference other ",
+    )
+
+
 def test_reason_3_refuses_a_removed_artifact_kind(repo: Path) -> None:
     # A kind the reference has and the run no longer writes; the bump alone would pass.
     shutil.copytree(
@@ -397,6 +426,12 @@ def moved_strategy(repo: Path) -> None:
         ("1", lambda repo: edit(repo, RESULT_BUMP), True),
         ("1", lambda repo: edit(repo, *CONFIG_BUMP), False),
         ("2", lambda repo: edit(repo, BOOKING), True),
+        pytest.param(
+            "1", lambda repo: edit(repo, OTHER_LIBC, RESULT_BUMP), True, id="1-other-environment"
+        ),
+        pytest.param(
+            "2", lambda repo: edit(repo, OTHER_LIBC, BOOKING), True, id="2-other-environment"
+        ),
         ("3", lambda repo: edit(repo, METRICS_BUMP), False),
         ("4", lambda repo: edit(repo, OTHER_LIBC, WITHIN_TOLERANCE), True),
         ("5", moved_strategy, False),
