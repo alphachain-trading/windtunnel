@@ -90,6 +90,8 @@ from windtunnel.components.strategy.entry_conditions import (
     EntryEvaluation,
     EntryInput,
     evaluate,
+    trace_kinds,
+    z_threshold,
 )
 from windtunnel.components.strategy.exits import Cooldown, TimeStop, first_exit
 from windtunnel.components.strategy.features import (
@@ -174,9 +176,11 @@ def pair_param(value: ParamValue) -> tuple[str, str]:
     return first, second
 
 
-def exit_z_param(exit_z: ParamValue, entry_z: Decimal) -> Decimal:
-    """The parameter `exit_z` with 0 <= `exit_z` < `entry_z`, the `z_threshold`'s, as
-    `Decimal` (a str in TOML). Refuses anything else with a `ValueError`."""
+def exit_z_param(exit_z: ParamValue, conditions: Sequence[EntryCondition]) -> Decimal:
+    """The parameter `exit_z` with 0 <= `exit_z` < `entry_z`, the `z_threshold`'s of the
+    entry `conditions`, as `Decimal` (a str in TOML). Refuses anything else with a
+    `ValueError`."""
+    entry_z = z_threshold(conditions).entry_z
     exit_ = decimal_param(exit_z, "exit_z")
     if not 0 <= exit_ < entry_z:
         raise ValueError(f"exit_z must satisfy 0 <= exit_z < entry_z ({entry_z}), got {exit_z!r}")
@@ -326,6 +330,13 @@ def _z_score(group: Mapping[str, ParamValue]) -> ZScoreParams:
     if half_life < 1:
         raise ValueError(f"half_life must be >= 1, got {half_life!r}")
     return EwmZScore(lookback, min_observations, half_life)
+
+
+def pair_trace_kinds(
+    own: Mapping[str, TraceSchema], conditions: Sequence[EntryCondition]
+) -> Mapping[str, TraceSchema]:
+    """The trace kinds of a pair strategy: its own plus those of its entry conditions."""
+    return {**own, **trace_kinds(conditions)}
 
 
 def fit_record(hedge: Fit[LevelFit] | None) -> dict[str, TraceScalar | None]:
@@ -552,7 +563,7 @@ class PairSignal[F: FittedState]:
             mean=z.mean,
             fit_id=str(fitted.hedge.fit_id),
             hedge_ratio=fitted.hedge.parameters.hedge_ratio,
-            legs=self._legs(z.value < 0, fitted),
+            legs=self._legs(z_threshold(self._entry_conditions).long(z.value), fitted),
             cost_estimate=ctx.cost_estimate,
         )
         return evaluate(self._entry_conditions, entry)

@@ -32,8 +32,6 @@ import numpy as np
 from windtunnel.components.strategy.entry_conditions import (
     EntryCondition,
     entry_conditions,
-    trace_kinds,
-    z_threshold,
 )
 from windtunnel.components.strategy.exits import TimeStop, exit_specs
 from windtunnel.components.strategy.features import (
@@ -56,6 +54,7 @@ from windtunnel.components.strategy.pair_signal import (
     fit_record,
     hedge_param,
     pair_param,
+    pair_trace_kinds,
     z_score_param,
 )
 from windtunnel.kernel import (
@@ -100,7 +99,7 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
     hedge = hedge_param(params["hedge"])
     z_score = z_score_param(params["z_score"])
     conditions = entry_conditions(params["entry_conditions"])
-    exit_z = exit_z_param(params["exit_z"], z_threshold(conditions).entry_z)
+    exit_z = exit_z_param(params["exit_z"], conditions)
     return _Params(pair, hedge, z_score, conditions, exit_z, exit_specs(params["exits"]))
 
 
@@ -192,7 +191,7 @@ class PairsTrading:
         self._lookback, self._min_observations = p.hedge.lookback, p.hedge.min_observations
         self._min_history = max(p.hedge.min_observations, p.z_score.min_levels)
         self._z_score_sessions = p.z_score.sessions
-        self._trace_kinds = {**_TRACE_KINDS, **trace_kinds(p.entry_conditions)}
+        self._trace_kinds = pair_trace_kinds(_TRACE_KINDS, p.entry_conditions)
         self._signal = PairSignal[_FittedState](
             self._pair, p.z_score, p.entry_conditions, p.exit_z, p.exits
         )

@@ -66,6 +66,9 @@ class PipelineCostEstimate:
     def round_trip(
         self, legs: Sequence[Leg], holding_days: int
     ) -> RoundTripEstimate | RejectedUnsizable:
+        """Each call sizes `legs` anew. "At most one call per decision" holds because the
+        strategy calls it at most once per decision (one `cost_filter`), not because the
+        estimate caches."""
         key = (self._strategy_id, COST_ESTIMATE_INTENT_ID)
         intents = {key: OpenIntent(COST_ESTIMATE_INTENT_ID, tuple(legs), 1.0, None)}
         sized = check_sized(
@@ -83,13 +86,11 @@ class PipelineCostEstimate:
         # (D10 on #297).
         if closes.shape[0] == 0:
             return RejectedUnsizable("no session in the data view")
+        prices: dict[Instrument, Decimal] = {}
         for instrument, close in zip(instruments, closes[-1], strict=True):
             if math.isnan(close):
                 return RejectedUnsizable(f"no close for {instrument} at decision time")
-        prices = {
-            instrument: price_from_float(float(close))
-            for instrument, close in zip(instruments, closes[-1], strict=True)
-        }
+            prices[instrument] = price_from_float(float(close))
         gross = sum(
             (
                 abs(quantity) * prices[instrument]

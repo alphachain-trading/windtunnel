@@ -165,13 +165,15 @@ class CostFilter:
                     "passed": False,
                 },
             )
+        # A float estimate booked nowhere, built from float features, not money (D11 on #297);
+        # compared exactly with the Decimal side below (#161).
         gain = (
             float(estimate.gross_notional)
             * abs(entry.spread - entry.mean)
             / (1 + abs(entry.hedge_ratio))
         )
         cost = estimate.cost
-        # Decimal on the left: Python compares it with a float exactly (CODING_STANDARDS).
+        # Decimal on the left: Python compares it with a float exactly (#161).
         passed = self.min_gain_cost_ratio * cost < gain
         return Evaluated(
             self.kind,
