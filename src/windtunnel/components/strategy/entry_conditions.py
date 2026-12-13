@@ -8,6 +8,19 @@ kinds so far:
 - `kind = "z_threshold"`: `entry_z`, a Decimal > 0 (a str in TOML). Passes iff
   `entry_z <= |z|` for the decision's z-score z; the spread is long iff z < 0. It is a
   test on a signal (glossary: Signal).
+- `kind = "cost_filter"`: `min_gain_cost_ratio`, a Decimal > 0, and `expected_holding_days`,
+  an int >= 1 in calendar days (D2 on #297; not capped by an exit). Asks the cost estimate
+  once per decision for the round trip of the legs the pair signal would open, held
+  `expected_holding_days`, and passes iff
+  `min_gain_cost_ratio * expected_cost < expected_gain`, with
+  `expected_gain = gross_notional * |s - mean| / (1 + |beta|)` (s the decision session's
+  spread, beta the `hedge` fit's hedge ratio; first order in log returns, currency) and
+  `expected_cost` the round trip's commission, slippage and borrow (module `cost_model`,
+  `round_trip_cost`; implementation shortfall, Perold 1988). `gain_cost_ratio` is
+  `expected_gain / expected_cost`, null when the cost is 0; a zero-cost run then passes iff
+  `expected_gain > 0`. An unsizable estimate fails the condition, with the reason in
+  `unsizable_reason` and null gain, cost and ratio. It is no signal (glossary: Entry
+  condition).
 
 The array holds exactly one `z_threshold`, which gives the side and the threshold of the
 `exit_z` check, and at most one condition of each kind, as `exits` refuses a second spec
@@ -34,8 +47,9 @@ from windtunnel.kernel import (
     TraceSchema,
     check_param_keys,
     decimal_param,
+    int_param,
 )
-from windtunnel.strategy_interface import TraceScalar
+from windtunnel.strategy_interface import CostEstimate, Leg, RejectedUnsizable, TraceScalar
 
 Z_THRESHOLD: Final = "z_threshold"
 Z_THRESHOLD_SCHEMA: Final[TraceSchema] = {
@@ -47,13 +61,32 @@ Z_THRESHOLD_SCHEMA: Final[TraceSchema] = {
 _Z_THRESHOLD_KEYS: Final = frozenset({"kind", "entry_z"})
 
 
+COST_FILTER: Final = "cost_filter"
+COST_FILTER_SCHEMA: Final[TraceSchema] = {
+    "fit_id": TraceFieldType.STR,
+    "expected_gain": TraceFieldType.FLOAT,
+    "expected_cost": TraceFieldType.FLOAT,
+    "gain_cost_ratio": TraceFieldType.FLOAT,
+    "unsizable_reason": TraceFieldType.STR,
+    "passed": TraceFieldType.BOOL,
+}
+_COST_FILTER_KEYS: Final = frozenset({"kind", "min_gain_cost_ratio", "expected_holding_days"})
+
+
 @dataclass(frozen=True, slots=True)
 class EntryInput:
     """What an entry condition may read at a decision with an entry z-score: the z-score
-    of the decision session and the ID of the current `hedge` fit."""
+    of the decision session, the spread value and the mean it used, the ID of the current
+    `hedge` fit and its hedge ratio, the legs the pair signal would open (on the side of
+    the z-score) and the cost estimate."""
 
     z_score: float
+    spread: float
+    mean: float
     fit_id: str
+    hedge_ratio: float
+    legs: tuple[Leg, ...]
+    cost_estimate: CostEstimate
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +104,7 @@ class ZThreshold:
     `entry_z` in absolute value."""
 
     kind: ClassVar[str] = Z_THRESHOLD
+    schema: ClassVar[TraceSchema] = Z_THRESHOLD_SCHEMA
 
     entry_z: Decimal
 
@@ -97,7 +131,63 @@ class ZThreshold:
         )
 
 
-type EntryCondition = ZThreshold
+@dataclass(frozen=True, slots=True)
+class CostFilter:
+    """The entry condition `cost_filter` (glossary: Entry condition): the expected gain
+    exceeds `min_gain_cost_ratio` times the expected cost of the round trip."""
+
+    kind: ClassVar[str] = COST_FILTER
+    schema: ClassVar[TraceSchema] = COST_FILTER_SCHEMA
+
+    min_gain_cost_ratio: Decimal
+    expected_holding_days: int
+
+    def normalized(self) -> Mapping[str, ParamValue]:
+        """The condition in its normalized form, `kind` included."""
+        return {
+            "kind": self.kind,
+            "min_gain_cost_ratio": self.min_gain_cost_ratio,
+            "expected_holding_days": self.expected_holding_days,
+        }
+
+    def evaluate(self, entry: EntryInput) -> Evaluated:
+        estimate = entry.cost_estimate.round_trip(entry.legs, self.expected_holding_days)
+        if isinstance(estimate, RejectedUnsizable):
+            return Evaluated(
+                self.kind,
+                False,
+                {
+                    "fit_id": entry.fit_id,
+                    "expected_gain": None,
+                    "expected_cost": None,
+                    "gain_cost_ratio": None,
+                    "unsizable_reason": estimate.reason,
+                    "passed": False,
+                },
+            )
+        gain = (
+            float(estimate.gross_notional)
+            * abs(entry.spread - entry.mean)
+            / (1 + abs(entry.hedge_ratio))
+        )
+        cost = estimate.cost
+        # Decimal on the left: Python compares it with a float exactly (CODING_STANDARDS).
+        passed = self.min_gain_cost_ratio * cost < gain
+        return Evaluated(
+            self.kind,
+            passed,
+            {
+                "fit_id": entry.fit_id,
+                "expected_gain": gain,
+                "expected_cost": float(cost),
+                "gain_cost_ratio": None if cost == 0 else gain / float(cost),
+                "unsizable_reason": None,
+                "passed": passed,
+            },
+        )
+
+
+type EntryCondition = ZThreshold | CostFilter
 
 
 def _z_threshold(spec: Mapping[str, ParamValue]) -> ZThreshold:
@@ -108,9 +198,21 @@ def _z_threshold(spec: Mapping[str, ParamValue]) -> ZThreshold:
     return ZThreshold(entry_z)
 
 
+def _cost_filter(spec: Mapping[str, ParamValue]) -> CostFilter:
+    check_param_keys(spec, _COST_FILTER_KEYS)
+    ratio = decimal_param(spec["min_gain_cost_ratio"], "min_gain_cost_ratio")
+    if not ratio > 0:
+        raise ValueError(f"min_gain_cost_ratio must be > 0, got {spec['min_gain_cost_ratio']!r}")
+    days = int_param(spec["expected_holding_days"], "expected_holding_days")
+    if days < 1:
+        raise ValueError(f"expected_holding_days must be >= 1, got {days!r}")
+    return CostFilter(ratio, days)
+
+
 # The registry: condition kind -> parser of its table.
 _PARSERS: Final[Mapping[str, Callable[[Mapping[str, ParamValue]], EntryCondition]]] = {
     Z_THRESHOLD: _z_threshold,
+    COST_FILTER: _cost_filter,
 }
 
 
@@ -155,7 +257,7 @@ def z_threshold(conditions: Sequence[EntryCondition]) -> ZThreshold:
 
 def trace_kinds(conditions: Sequence[EntryCondition]) -> Mapping[str, TraceSchema]:
     """The trace kinds of the configured conditions, each with its schema."""
-    return {c.kind: Z_THRESHOLD_SCHEMA for c in conditions}
+    return {c.kind: c.schema for c in conditions}
 
 
 @dataclass(frozen=True, slots=True)

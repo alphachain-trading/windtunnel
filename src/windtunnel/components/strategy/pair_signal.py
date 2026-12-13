@@ -347,6 +347,7 @@ class _ZScore:
     value: float
     mean: float
     standard_deviation: float
+    spread: float
 
 
 def _z_score_of(
@@ -377,7 +378,8 @@ def _z_score_of(
     if moments is None:
         return None
     mean, standard_deviation = moments
-    return _ZScore(z_score(values[valid][-1], mean, standard_deviation), mean, standard_deviation)
+    current = values[valid][-1]
+    return _ZScore(z_score(current, mean, standard_deviation), mean, standard_deviation, current)
 
 
 class FittedState(Protocol):
@@ -531,9 +533,7 @@ class PairSignal[F: FittedState]:
         conditions = (
             None
             if fitted is None or entry_z is None
-            else evaluate(
-                self._entry_conditions, EntryInput(entry_z.value, str(fitted.hedge.fit_id))
-            )
+            else self._evaluate_conditions(ctx, fitted, entry_z)
         )
         exit_z = None
         if entry is not None and not unwinding:
@@ -542,6 +542,26 @@ class PairSignal[F: FittedState]:
         intents = self._emit(ctx.session, evaluation)
         self._record(ctx, entry, entry_z, conditions, exit_z, evaluation, intents)
         return intents
+
+    def _evaluate_conditions(self, ctx: DecisionContext, fitted: F, z: _ZScore) -> EntryEvaluation:
+        """Every entry condition on the entry z-score `z`, with the legs the entry rule
+        would open on the side of `z`."""
+        entry = EntryInput(
+            z_score=z.value,
+            spread=z.spread,
+            mean=z.mean,
+            fit_id=str(fitted.hedge.fit_id),
+            hedge_ratio=fitted.hedge.parameters.hedge_ratio,
+            legs=self._legs(z.value < 0, fitted),
+            cost_estimate=ctx.cost_estimate,
+        )
+        return evaluate(self._entry_conditions, entry)
+
+    def _legs(self, long: bool, fitted: F) -> tuple[Leg, Leg]:
+        """The legs of an `open` on the given side: (+1, -β) long, (-1, +β) short."""
+        sign = 1.0 if long else -1.0
+        first, second = self._pair
+        return (Leg(first, sign), Leg(second, -sign * fitted.hedge.parameters.hedge_ratio))
 
     def _evaluate(
         self,
@@ -614,9 +634,7 @@ class PairSignal[F: FittedState]:
             case _Entry(long, fitted, z):
                 intent_id = f"pair-{len(self._opened) + 1}"
                 self._opened[intent_id] = _OpenedSpread(long, fitted)
-                sign = 1.0 if long else -1.0
-                first, second = self._pair
-                legs = (Leg(first, sign), Leg(second, -sign * fitted.hedge.parameters.hedge_ratio))
+                legs = self._legs(long, fitted)
                 reference = fitted.strategy_reference(z.mean, z.standard_deviation)
                 return (OpenIntent(intent_id, legs, 1.0, reference),)
             case _CooldownBlock() | _NoAction():

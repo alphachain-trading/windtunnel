@@ -44,7 +44,7 @@ import json
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -74,6 +74,10 @@ from tests.test_pairs_trading import (
 )
 from tests.test_run_preconditions import assert_fails_without_run_result
 from tests.test_walking_skeleton import run_leaves_nothing
+from windtunnel.components.borrow.flat_borrow import FlatBorrow
+from windtunnel.components.commission.ibkr_fixed import IbkrFixed
+from windtunnel.components.slippage.fixed_bps import FixedBpsSlippage
+from windtunnel.cost_model import RoundTripLeg, round_trip_cost
 from windtunnel.kernel import (
     ComponentConfig,
     FillConvention,
@@ -86,11 +90,12 @@ from windtunnel.kernel import (
     RunConfigError,
     Session,
     StrategyEntry,
+    price_from_float,
 )
 from windtunnel.persistence import read_run_result
 from windtunnel.run import RunError, run
 from windtunnel.run.normalization import normalize_run_config
-from windtunnel.snapshot import Bar, Dividend
+from windtunnel.snapshot import Bar, Dividend, read_snapshot
 
 pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
 
@@ -1602,3 +1607,82 @@ def test_the_refit_session_of_an_adopted_refit_is_its_session_when_a_leg_has_no_
     ]
     assert row_at(traced_run.trace["signal"], day(23))["fit_session"] == day(20)
     assert reference(traced_run.tables, "pair-2")["refit_session"] == day(20).isoformat()
+
+
+# --- #297: the cost filter of ResidualPairsTrading ---------------------------------------
+#
+# Case a (test 1) with a cost config and a `cost_filter` that passes (ratio 0.000001): a
+# cross-check of the composition for the second strategy, not a hand derivation. At the
+# open's decision the record is that of the current `hedge` fit; the gain is
+# gross * |s - mean| / (1 + |beta|) = gross * |z| * sd / (1 + |beta|), with gross the sum of
+# |order quantity| * close at the decision, from the run's own orders and snapshot; the cost
+# is `round_trip_cost` at those quantities and closes, held 10 days.
+
+
+def test_the_cost_filter_composes_for_residual_pairs_trading(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
+    conditions = [
+        {"kind": "z_threshold", "entry_z": "2"},
+        {"kind": "cost_filter", "min_gain_cost_ratio": "0.000001", "expected_holding_days": 10},
+    ]
+    commission = ComponentConfig(
+        "windtunnel.components.commission:IbkrFixed",
+        {
+            "per_share": "0.005",
+            "min_per_order": "1.00",
+            "max_pct_of_trade_value": "0.01",
+            "sec_fee_rate_on_sale_value": "0.0000278",
+            "taf_rate_per_share_sold": "0.000166",
+            "taf_max_per_trade": "8.30",
+            "cat_rate_per_share": "0.000035",
+        },
+    )
+    slippage = ComponentConfig("windtunnel.components.slippage:FixedBpsSlippage", {"bps": "2"})
+    borrow = ComponentConfig(
+        "windtunnel.components.borrow:FlatBorrow",
+        {"borrow_rate_annual": "0.032", "day_count": "ACT/360"},
+    )
+    run_config = replace(
+        config(snapshot_id, day(19), params(entry_conditions=conditions)),
+        commission=commission,
+        slippage=slippage,
+        borrow=borrow,
+    )
+    result = traced(data_root, run_config, frozenset({"signal", "cost_filter"}))
+
+    (open_row,) = [r for r in result.trace["signal"] if r["action"] == "open"]
+    session = open_row["session"]
+    assert isinstance(session, date)
+    cost = row_at(result.trace["cost_filter"], Session(session))
+    parsed = reference(result.tables, "pair-1")
+    assert cost["fit_id"] == f"hedge-{parsed['refit_session']}"
+    assert cost["passed"] is True
+
+    orders = [o for o in result.tables.orders if o.decision_session == session]
+    assert len(orders) == 2
+    snap = read_snapshot(data_root / "snapshots", snapshot_id)
+    closes = {
+        (r["instrument"], r["session"]): price_from_float(r["close"])
+        for r in snap.bars.to_pylist()
+        if r["session"] == session
+    }
+    prices = {o.instrument: closes[(str(o.instrument), session)] for o in orders}
+    quantities = {o.instrument: o.quantity for o in orders}
+    gross = sum(abs(q) * prices[i] for i, q in quantities.items())
+    assert isinstance(open_row["z_score"], float)
+    assert isinstance(open_row["standard_deviation"], float)
+    gain = (
+        float(gross)
+        * abs(open_row["z_score"])
+        * open_row["standard_deviation"]
+        / (1 + abs(parsed["hedge_ratio"]))
+    )
+    assert cost["expected_gain"] == pytest.approx(gain, rel=REL)
+    expected = round_trip_cost(
+        IbkrFixed(commission.params),
+        FixedBpsSlippage(slippage.params),
+        FlatBorrow(borrow.params),
+        [RoundTripLeg(q, prices[i], prices[i]) for i, q in quantities.items()],
+        10,
+    )
+    assert cost["expected_cost"] == float(expected.total)
