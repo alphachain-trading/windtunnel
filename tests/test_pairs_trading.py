@@ -38,11 +38,16 @@ from tests.cost_configs import ZERO_BORROW, ZERO_COMMISSION, ZERO_SLIPPAGE
 from tests.synthetic_snapshots import build_snapshot
 from tests.test_run_preconditions import assert_fails_without_run_result
 from tests.test_walking_skeleton import run_leaves_nothing
+from windtunnel.components.borrow.flat_borrow import FlatBorrow
+from windtunnel.components.commission.ibkr_fixed import IbkrFixed
+from windtunnel.components.slippage.fixed_bps import FixedBpsSlippage
+from windtunnel.cost_model import RoundTripLeg, round_trip_cost
 from windtunnel.decision_pipeline import COST_ESTIMATE_INTENT_ID
 from windtunnel.kernel import (
     AllocationOutcome,
     AuditRecordRow,
     ComponentConfig,
+    CostKind,
     ExpiryReason,
     FateKind,
     FillConvention,
@@ -2076,3 +2081,63 @@ def test_the_declared_trace_kinds_follow_the_configured_conditions(data_root: Pa
     # Positive control: the same selection runs once the condition is configured.
     with_filter = cost_config(snapshot_id, cost_filter_params("15.3"))
     assert run(with_filter, data_root=data_root, trace=frozenset({"cost_filter"}))
+
+
+# --- Consistency: the estimate and the booked cost (#297; D7) ------------------------------
+#
+# pair-1 of the cost path is filled on 03-11 and closed on 03-16, 5 calendar days. The short
+# leg's mark is the constant 22.5 over the holding period and the daily borrow is exactly
+# 0.30 (150 * 22.5 * 0.032 / 360), so the single-call borrow of `round_trip_cost` equals the
+# per-interval booking (its documented limit). Recomputing `round_trip_cost` from the
+# realized fills' reference prices, quantities and holding must equal, field by field, the
+# booked commission lines (7.83), the booked borrow lines (1.50) and the slippage in the fills
+# (4.081964; slippage is no cost line, so it is compared with the fills, not with a line).
+def test_the_round_trip_cost_of_the_realized_fills_equals_the_booked_cost(
+    data_root: Path,
+) -> None:
+    snapshot_id = snapshot(data_root, PATH_COST)
+    run_config = cost_config(snapshot_id, cost_filter_params("15.3"))
+    result = traced(data_root, run_config, COST_TRACE)
+    assert records(result.tables)[:2] == [
+        ("pair-1", day(10), OPEN, PASSED),
+        ("pair-1", day(13), CLOSE, PASSED),
+    ]
+    fills = result.tables.fills
+    assert [f.session for f in fills] == [day(11), day(11), day(16), day(16)]
+    entry, exit_ = fills[:2], fills[2:]
+    assert {f.instrument: f.quantity for f in exit_} == {f.instrument: -f.quantity for f in entry}
+    reference_exit = {f.instrument: f.reference_price for f in exit_}
+    legs = [
+        RoundTripLeg(f.quantity, f.reference_price, reference_exit[f.instrument]) for f in entry
+    ]
+    holding_days = (exit_[0].session - entry[0].session).days
+    assert holding_days == 5
+
+    recomputed = round_trip_cost(
+        IbkrFixed(COST_PARAMS),
+        FixedBpsSlippage({"bps": "2"}),
+        FlatBorrow({"borrow_rate_annual": "0.032", "day_count": "ACT/360"}),
+        legs,
+        holding_days,
+    )
+
+    lines = result.tables.cost_lines
+    booked_commission = sum((c.amount for c in lines if c.kind is not CostKind.BORROW), Decimal(0))
+    booked_borrow = sum((c.amount for c in lines if c.kind is CostKind.BORROW), Decimal(0))
+    in_fills = sum(
+        (abs(f.quantity) * abs(f.fill_price - f.reference_price) for f in fills), Decimal(0)
+    )
+    assert recomputed.commission == booked_commission == Decimal("7.83")
+    assert recomputed.borrow == booked_borrow == Decimal("1.50")
+    assert recomputed.slippage == in_fills == Decimal("4.081964")
+    # The estimate at the open's decision: the same function at the decision closes and 10 days.
+    closes = {BBB: Decimal("12.378982"), AAA: Decimal("22.197951")}
+    estimate = round_trip_cost(
+        IbkrFixed(COST_PARAMS),
+        FixedBpsSlippage({"bps": "2"}),
+        FlatBorrow({"borrow_rate_annual": "0.032", "day_count": "ACT/360"}),
+        [RoundTripLeg(538, closes[BBB], closes[BBB]), RoundTripLeg(-150, closes[AAA], closes[AAA])],
+        10,
+    )
+    assert row_at(result.trace["cost_filter"], day(10))["expected_cost"] == float(estimate.total)
+    assert estimate.total == Decimal("14.786176")
