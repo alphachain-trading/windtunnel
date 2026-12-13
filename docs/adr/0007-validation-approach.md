@@ -44,6 +44,10 @@ behaviour.
 Amended: 2026-12-02 ([#220](https://github.com/alphachain-trading/windtunnel/issues/220)):
 the trace equivalence test is a repeat run; golden runs hold no trace records.
 
+Amended: 2026-12-13 ([#307](https://github.com/alphachain-trading/windtunnel/issues/307)):
+the expectations of update reasons 3 and 5 name the check that no matched provenance
+field differs, which the regeneration script enforces since #305.
+
 ## Context
 
 windtunnel has no oracle: nothing has to match statarb_sim, and no external engine is
@@ -293,11 +297,12 @@ bug to find. Regeneration runs only through a script (`scripts/regenerate_golden
 started by a human. The script refuses a dirty tree and a run that is not reproducible,
 takes the reason, enforces the reason's expectation and prints the comparison report
 against the old reference. The expectations are: for 1, at least one of the three schema
-versions differs from the old reference; for 3, the fingerprint is unchanged, at least one
-artifact kind is new or its version differs, no kind is removed, and the kinds whose
-version did not change have equal rows;
+versions differs from the old reference; for 3, no matched provenance field differs, the
+fingerprint is unchanged, at least one artifact kind is new or its version differs, no
+kind is removed, and the kinds whose version did not change have equal rows;
 for 4, at least one matched provenance field differs and the tolerance comparison
-passes; for 5, the fingerprint and the artifacts are unchanged; 2 has none. When
+passes; for 5, no matched provenance field differs, and the fingerprint and the
+artifacts are unchanged; 2 has none. When
 `snapshot_schema_version` differs, the script rebuilds the snapshot from its snapshot
 request and writes the new snapshot ID into `run_config.toml`. The PR states the reason
 and contains that report.
