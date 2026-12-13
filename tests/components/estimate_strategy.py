@@ -1,0 +1,32 @@
+"""A Scripted strategy that asks the cost estimate at every decision (#297).
+
+It records each answer in `ANSWERS`, which the test clears before a run. The legs are
+fixed: AAA +1 and BBB -1, with a holding period of `HOLDING_DAYS`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Final
+
+from tests.components.scripted_strategy import ScriptedStrategy
+from windtunnel.kernel import Instrument, Session
+from windtunnel.strategy_interface import (
+    DecisionContext,
+    Intent,
+    Leg,
+    RejectedUnsizable,
+    RoundTripEstimate,
+)
+
+HOLDING_DAYS: Final = 10
+ANSWERS: list[tuple[Session, RoundTripEstimate | RejectedUnsizable]] = []
+
+
+class EstimateStrategy(ScriptedStrategy):
+    """`ScriptedStrategy` with the same parameters; also calls the cost estimate."""
+
+    def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
+        legs = [Leg(Instrument("AAA"), 1.0), Leg(Instrument("BBB"), -1.0)]
+        ANSWERS.append((ctx.session, ctx.cost_estimate.round_trip(legs, HOLDING_DAYS)))
+        return super().decide(ctx)

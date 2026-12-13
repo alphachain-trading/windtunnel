@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from windtunnel.kernel import Instrument, Session
+from windtunnel.strategy_interface.cost_estimate import CostEstimate
 from windtunnel.strategy_interface.data_view import DataView
 from windtunnel.strategy_interface.feedback import Feedback
 from windtunnel.strategy_interface.intent_book import IntentBook
@@ -19,6 +20,10 @@ class DecisionContext:
     `feedback` the fates and allocation outcomes of its previous decision.
 
     `trace_sink` takes the strategy's trace records of this session (ADR 0005, Trace).
+
+    `cost_estimate` prices the round trip of the legs of an `open` the strategy might
+    emit, sized against an empty portfolio (no positions, the run's initial capital as
+    cash); it is computed only when called and never exposes the portfolio view.
     """
 
     session: Session
@@ -27,3 +32,4 @@ class DecisionContext:
     intent_book: IntentBook
     feedback: Feedback
     trace_sink: TraceSink
+    cost_estimate: CostEstimate
