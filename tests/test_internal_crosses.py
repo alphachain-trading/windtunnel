@@ -577,6 +577,26 @@ def test_under_zero_close_a_cross_settles_at_the_close_of_its_decision(
     )
 
 
+def test_a_cross_settles_at_the_reference_price_of_its_own_instrument(
+    data_root: Path,
+) -> None:
+    # AAA 10.0 and BBB 20.0 throughout; N = 1000. S1: open x (AAA -1), open y (AAA 1):
+    # 1000 / 10 = 100 each, crossed completely, so no order and BBB stays untraded. The
+    # fill slot is the open of S2: both cross rows settle at AAA's 10.000000, never at
+    # BBB's 20.000000 (#118).
+    tables = run_tables(
+        data_root,
+        constant("AAA", 10.0) + constant("BBB", 20.0),
+        ((S1, (open_("x", ("AAA", -1.0)), open_("y", ("AAA", 1.0)))),),
+        (),
+        period_end=S2,
+    )
+    assert tables.allocations == (
+        row("x", AAA, CROSSED, -100, None, S2, "10.000000"),
+        row("y", AAA, CROSSED, 100, None, S2, "10.000000"),
+    )
+
+
 # --- guards -------------------------------------------------------------------------
 
 
