@@ -9,13 +9,14 @@ kinds so far:
   `entry_z <= |z|` for the decision's z-score z; the spread is long iff z < 0. It is a
   test on a signal (glossary: Signal).
 - `kind = "z_reversal"`: `min_decline`, a Decimal >= 0 (a str in TOML), in z units. Passes
-  iff `min_decline < decline` with `decline = |z_prev| - |z|`, z the decision's z-score and
-  z_prev the previous calendar session's z-score under the same (current) `hedge` fit, from
-  that session's own window (ADR 0010; #304); `min_decline = 0` asks only that |z| fell.
-  Without a z-score of the previous session it fails, with null `previous_z_score` and
-  `decline`. Only |z| counts, not its sign: a jump across the mean, e.g. z -3.0 to +2.5
-  (decline 0.5), passes, and with `z_threshold` the entry opens on the side of the
-  decision's z (here short). It is a test on a signal (glossary: Signal).
+  iff `min_decline < decline` with `decline = sign(z) * (z_prev - z)`, z the decision's
+  z-score and z_prev the previous calendar session's z-score under the same (current)
+  `hedge` fit, from that session's own window (ADR 0010; #304): the decline points toward
+  the mean on the side being opened. `min_decline = 0` asks only that the z-score moved
+  toward the mean. A crossing of the mean fails (z -3.0 to +2.5 gives -5.5; +3.0 to -2.5
+  gives -5.5), and at z = 0 the decline is 0, so the condition fails. Without a z-score of
+  the previous session it fails, with null `previous_z_score` and `decline`. It is a test on
+  a signal (glossary: Signal).
 - `kind = "cost_filter"`: `min_gain_cost_ratio`, a Decimal > 0, and `expected_holding_days`,
   an int >= 1 in calendar days (D2 on #297; not capped by an exit). Asks the cost estimate
   once per decision for the round trip of the legs the pair signal would open, held
@@ -154,8 +155,9 @@ class ZThreshold:
 
 @dataclass(frozen=True, slots=True)
 class ZReversal:
-    """The entry condition `z_reversal` (glossary: Entry condition): |z| fell by more than
-    `min_decline` since the previous calendar session, both z-scores under the current fit."""
+    """The entry condition `z_reversal` (glossary: Entry condition): the z-score moved toward
+    the mean, on the side being opened, by more than `min_decline` since the previous calendar
+    session, both z-scores under the current fit."""
 
     kind: ClassVar[str] = Z_REVERSAL
     schema: ClassVar[TraceSchema] = Z_REVERSAL_SCHEMA
@@ -168,7 +170,9 @@ class ZReversal:
 
     def evaluate(self, entry: EntryInput) -> Evaluated:
         previous = entry.previous_z_score
-        decline = None if previous is None else abs(previous) - abs(entry.z_score)
+        z = entry.z_score
+        # sign(z) * (z_prev - z): positive toward the mean on z's side, negative across it.
+        decline = None if previous is None else ((z > 0) - (z < 0)) * (previous - z)
         # Decimal on the left: Python compares it with a float exactly (#161). Without a
         # previous z-score the condition fails.
         passed = decline is not None and self.min_decline < decline

@@ -2169,11 +2169,15 @@ def test_the_round_trip_cost_of_the_realized_fills_equals_the_booked_cost(
 # --- The entry condition z_reversal (#304; D1 to D5 on #304) -------------------------------
 #
 # Expected values come from the independent scratch script of the plan of #304 (numpy and
-# decimal only). `decline = |z_prev| - |z|`, z_prev the previous calendar session's z-score
-# under the current fit. Path A, fit of 03-06 (frozen): |z| on 03-05 (fit of 03-05) 1.414,
-# 03-06 0, 03-09 1.838, 03-10 2.404, 03-11 1.414, 03-12 0.707; the refit of 03-13 applies to
-# 03-12 as well: its z there is 0.2414. With entry_z 1.4 and min_decline 0 the open is on
-# 03-11, the first decision where |z| falls while it is at least entry_z.
+# decimal only). `decline = sign(z) * (z_prev - z)`, z_prev the previous calendar session's
+# z-score under the current fit (D11 on #304: toward the mean on the side being opened, a
+# crossing of the mean fails). Path A, fit of 03-06 (frozen): z on 03-05 (fit of 03-05) -1.414
+# after +0.707 (a crossing), 03-06 0, 03-09 -1.838, 03-10 -2.404, 03-11 -1.414, 03-12 -0.707;
+# the refit of 03-13 applies to 03-12 as well: its z there is 0.2414. With entry_z 1.4 and
+# min_decline 0 the open is on 03-11, the first decision where z moves toward the mean while
+# |z| is at least entry_z. Decisions whose z-score is zero up to rounding (path A 03-06, path B
+# 03-06, 03-13, 03-20) decide by the sign of the rounding: their `passed` is not asserted by
+# value, only that it follows the recorded decline.
 REVERSAL_KINDS: Final = frozenset({"signal", "z_threshold", "z_reversal"})
 
 
@@ -2210,9 +2214,19 @@ def assert_reversal_row(
     row: dict[str, object],
     previous: float | None,
     decline: float | None,
-    passed: bool,
+    passed: bool | None,
     fit_id: str | None = None,
 ) -> None:
+    """One `z_reversal` row (min_decline 0). `passed` None marks a decision whose z-score is
+    zero up to rounding: the sign of that noise decides the side of the decline, so only its
+    magnitude (or an exact 0) is expected and `passed` must follow the recorded decline."""
+    if passed is None:
+        assert decline is not None
+        assert abs(row["z_score"]) < 1e-9  # type: ignore[arg-type]  # a float
+        # An exact zero z-score gives decline 0; a rounding residue gives +-|z_prev|.
+        assert abs(row["decline"]) in (0.0, pytest.approx(abs(decline), rel=REL))  # type: ignore[arg-type]  # a float
+        assert row["passed"] is (row["decline"] > 0)  # type: ignore[operator]  # a float
+        return
     if previous is None:
         assert row["previous_z_score"] is None
     else:
@@ -2227,8 +2241,9 @@ def assert_reversal_row(
 
 
 PATH_A_ROWS: Final = (
-    (day(5), "hedge-2026-03-05", 0.7071067811865422, -0.7071067811865502, False),
-    (day(6), "hedge-2026-03-06", -1.4142135623730978, 1.41421356237309, True),
+    # A crossing of the mean (+0.707 to -1.414): decline sign(z) * (z_prev - z) = -2.121.
+    (day(5), "hedge-2026-03-05", 0.7071067811865422, -2.121320343559635, False),
+    (day(6), "hedge-2026-03-06", -1.4142135623730978, 1.41421356237309, None),
     (day(9), "hedge-2026-03-06", 0.0, -1.8384776310850168, False),
     (day(10), "hedge-2026-03-06", -1.8384776310850246, -0.5656854249492203, False),
     (day(11), "hedge-2026-03-06", -2.404163056034245, 0.9899494936611628, True),
@@ -2238,7 +2253,7 @@ PATH_A_ROWS: Final = (
 )
 
 
-def test_z_reversal_waits_for_abs_z_to_fall(data_root: Path) -> None:
+def test_z_reversal_waits_for_z_to_move_toward_the_mean(data_root: Path) -> None:
     # Positive control: `z_threshold` alone opens on 03-05, where |z| 1.414 rises from 0.707.
     control = tables_of(
         data_root,
@@ -2264,7 +2279,7 @@ def test_z_reversal_waits_for_abs_z_to_fall(data_root: Path) -> None:
         assert row["z_score"] == signals[row["session"]]["z_score"]
 
 
-def test_z_reversal_blocks_an_entry_on_a_rising_abs_z(data_root: Path) -> None:
+def test_z_reversal_blocks_an_entry_on_a_z_moving_away_from_the_mean(data_root: Path) -> None:
     # Positive control: `z_threshold` alone opens on 03-10, where |z| 2.404 rises from 1.838.
     control = tables_of(
         data_root,
@@ -2327,14 +2342,14 @@ def test_the_comparison_with_min_decline_is_exact(data_root: Path) -> None:
 # Path B, hedge 5/4: the fit of 03-06 is the current one to 03-20; the previous calendar
 # session has no z-score where it is invalid (03-09, 03-11, 03-18).
 PATH_B_ROWS: Final = (
-    (day(6), -1.4142135623730847, 1.4142135623730847, True),
+    (day(6), -1.4142135623730847, 1.4142135623730847, None),
     (day(10), None, None, False),
     (day(12), None, None, False),
-    (day(13), -0.3535533905932633, 0.3535533905932633, True),
+    (day(13), -0.3535533905932633, 0.3535533905932633, None),
     (day(16), 0.0, -2.474873734152906, False),
     (day(17), -2.474873734152906, 1.0606601717798214, True),
     (day(19), None, None, False),
-    (day(20), -0.28284271247461695, 0.28284271247461695, True),
+    (day(20), -0.28284271247461695, 0.28284271247461695, None),
 )
 
 
@@ -2354,6 +2369,36 @@ def test_z_reversal_fails_without_a_z_score_of_the_previous_session(data_root: P
     assert {r["fit_id"] for r in rows} == {"hedge-2026-03-06"}
 
 
+def test_z_reversal_fails_a_crossing_of_the_mean_where_abs_z_fell(data_root: Path) -> None:
+    # Rolling path, entry_z 1.1: on 03-17 z crosses the mean (-1.304 to +1.140), |z| fell by
+    # 0.164, but the decline sign(z) * (z_prev - z) is -2.444 (D11 on #304): no open. Positive
+    # control: with `z_threshold` alone the entry rule fires on 03-17, short (z > 0).
+    control = traced(
+        data_root / "r0",
+        config(
+            snapshot(data_root / "r0", PATH_ROLLING),
+            day(2),
+            day(9),
+            day(18),
+            params("1.1", z_score=rolling()),
+        ),
+        frozenset({"signal"}),
+    )
+    assert row_at(control.trace["signal"], day(17))["side"] == "short"
+    result = reversal_run(
+        data_root / "r1",
+        PATH_ROLLING,
+        day(18),
+        reversal_params("1.1", z_score=rolling()),
+        period_start=day(9),
+    )
+    assert row_at(result.trace["z_threshold"], day(17))["passed"] is True
+    on_17 = row_at(result.trace["z_reversal"], day(17))
+    assert on_17["decline"] == pytest.approx(-2.444301264880414, rel=REL)
+    assert on_17["passed"] is False
+    assert records(result.tables) == []
+
+
 def test_z_reversal_under_a_rolling_z_score_uses_the_previous_sessions_window(
     data_root: Path,
 ) -> None:
@@ -2368,10 +2413,10 @@ def test_z_reversal_under_a_rolling_z_score_uses_the_previous_sessions_window(
     expected = (
         (day(10), None, None, False),
         (day(11), 0.8771383957824055, -0.6872360855366713, False),
-        (day(12), 1.5643744813190767, -0.6828017015408145, False),
-        (day(13), 0.188180907399858, -0.6708636596191897, False),
+        (day(12), 1.5643744813190767, -3.8115506641789683, False),
+        (day(13), 0.188180907399858, -1.0472254744189058, False),
         (day(16), -0.8590445670190477, -0.44507870537494354, False),
-        (day(17), -1.3041232723939913, 0.16394527990756846, True),
+        (day(17), -1.3041232723939913, -2.444301264880414, False),
         (day(18), 1.1401779924864228, 1.0556434744484875, True),
     )
     rows = reversal_rows(result)

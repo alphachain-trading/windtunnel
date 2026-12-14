@@ -958,8 +958,8 @@ def test_a_rolling_z_score_reaches_before_the_factor_window_with_the_frozen_mode
 
 # `z_reversal` (#304) under the same design: the previous calendar session's z-score is
 # computed from its own window, so it equals the `signal` z-score of that session wherever
-# both are under one `factor_model` fit. On 03-16 |z| rises (03-13 +0.516, 03-16 -2.320), so
-# the open of the test above does not happen; from 03-17 |z| < 2 until the end.
+# both are under one `factor_model` fit. On 03-16 z crosses the mean (03-13 +0.516, 03-16 -2.320;
+# decline -2.84), so the open of the test above does not happen; from 03-17 |z| < 2 until the end.
 def test_z_reversal_composes_for_residual_pairs_trading(data_root: Path) -> None:
     design = Design(CASE_A, STEPS_5, missing=NO_MKT_BAR_BEFORE, before=PRE_HISTORY)
     snapshot_id = snapshot(data_root, design)
@@ -990,10 +990,11 @@ def test_z_reversal_composes_for_residual_pairs_trading(data_root: Path) -> None
         z, z_previous = row["z_score"], row["previous_z_score"]
         assert isinstance(z, float)
         assert isinstance(z_previous, float)
-        assert row["decline"] == pytest.approx(abs(z_previous) - abs(z), rel=REL, abs=1e-12)
+        side = (z > 0) - (z < 0)
+        assert row["decline"] == pytest.approx(side * (z_previous - z), rel=REL, abs=1e-12)
         compared += 1
     assert compared >= 5
-    # 03-16: |z| rose from 03-13, so the condition fails where `z_threshold` passes.
+    # 03-16: z crossed the mean from 03-13, so the condition fails where `z_threshold` passes.
     on_16 = row_at(rows, day(16))
     assert on_16["passed"] is False
     assert isinstance(on_16["decline"], float)
