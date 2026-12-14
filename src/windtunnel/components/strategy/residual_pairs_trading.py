@@ -294,9 +294,7 @@ class ResidualPairsTrading:
         self._min_history = max(
             self._min_observations + 1, self._hedge_min_observations, p.z_score.min_levels
         )
-        self._signal = PairSignal[_FittedState](
-            self._pair, p.z_score, p.entry_conditions, p.exit_z, p.exits
-        )
+        self._signal = PairSignal[_FittedState](p.z_score, p.entry_conditions, p.exit_z, p.exits)
 
     @property
     def price_basis(self) -> PriceBasis:
@@ -321,7 +319,9 @@ class ResidualPairsTrading:
         index = total_return_index(ctx.data_view, self._instruments)[-window:]
         sessions = ctx.data_view.sessions[-window:]
         fitted = self._fit(index, sessions, ctx.session)
-        ctx.trace_sink.record(FIT, fit_record(None if fitted is None else fitted.hedge))
+        ctx.trace_sink.record(
+            FIT, fit_record(None if fitted is None else fitted.hedge, fitted is not None)
+        )
         for record in self._factor_fit_records(fitted):
             ctx.trace_sink.record(_FACTOR_FIT, record)
         self._signal.refit(fitted)

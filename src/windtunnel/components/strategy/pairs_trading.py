@@ -109,6 +109,7 @@ class _FittedState:
     (D6 on #161), under its fit ID."""
 
     hedge: Fit[LevelFit]
+    pair: tuple[Instrument, Instrument]
 
     @property
     def refit_session(self) -> Session:
@@ -191,9 +192,7 @@ class PairsTrading:
         self._lookback, self._min_observations = p.hedge.lookback, p.hedge.min_observations
         self._min_history = max(p.hedge.min_observations, p.z_score.min_levels)
         self._trace_kinds = pair_trace_kinds(_TRACE_KINDS, p.entry_conditions)
-        self._signal = PairSignal[_FittedState](
-            self._pair, p.z_score, p.entry_conditions, p.exit_z, p.exits
-        )
+        self._signal = PairSignal[_FittedState](p.z_score, p.entry_conditions, p.exit_z, p.exits)
 
     @property
     def price_basis(self) -> PriceBasis:
@@ -219,8 +218,8 @@ class PairsTrading:
         )
         level_fit = fit_levels(logs, valid, self._min_observations)
         hedge = None if level_fit is None else Fit(HEDGE, ctx.session, level_fit)
-        ctx.trace_sink.record(FIT, fit_record(hedge))
-        self._signal.refit(None if hedge is None else _FittedState(hedge))
+        ctx.trace_sink.record(FIT, fit_record(hedge, hedge is not None))
+        self._signal.refit(None if hedge is None else _FittedState(hedge, self._pair))
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
         """The pair signal's decision; writes the `levels` records of the decision session
