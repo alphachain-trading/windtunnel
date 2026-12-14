@@ -81,4 +81,5 @@ def test_the_parser_gives_the_decimal_min_decline() -> None:
 def test_z_reversal_records_an_exact_zero_decline_as_positive_zero(previous: float) -> None:
     passed, decline = evaluate_reversal("0", 0.0, previous)
     assert (passed, decline) == (False, 0.0)
+    assert decline is not None
     assert math.copysign(1.0, decline) == 1.0
