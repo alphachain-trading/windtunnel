@@ -70,7 +70,9 @@ records it in the ledger, with what was running.
 - **Hard stops in both modes** (a revert of the merge does not undo them, or existing
   rules require the owner's approval): ADR or glossary text; regenerating a golden
   reference; changing a stored format (schema version, pins); merge, push to `main`,
-  deleting files, branches or data outside the working branch and `.autopilot/<n>/`.
+  deleting files, branches or data outside the working branch and `.autopilot/<n>/`; a
+  conflict inside the spec, where its literal rule yields a result its stated purpose
+  rules out (#304 D5).
   An owner's answer that shows ADR or glossary wording verbatim is the approval
   CLAUDE.md requires.
 
