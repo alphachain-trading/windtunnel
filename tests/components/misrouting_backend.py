@@ -5,7 +5,10 @@ Each is the native backend with one fault in what it reports to a component, so 
 can drive the guards through Run. Towards Order management: `DroppedCommissionBackend` never
 reports a fill's commission lines, `DoubledCommissionBackend` reports them twice;
 `DroppedCrossSettlementBackend` never triggers the settlement of internal crosses,
-`DoubledCrossSettlementBackend` triggers it twice (D1 on #61). Towards Portfolio
+`DoubledCrossSettlementBackend` triggers it twice (D1 on #61),
+`EarlyCrossSettlementBackend` settles a decision's crosses before the decision is taken
+(#118). Towards the decision pipeline and Order management's audit trail:
+`DoubledDecisionBackend` decides twice in one session (#118). Towards Portfolio
 accounting, which Run's ledger check catches (#92): `DroppedFinalLedgerCloseBackend` skips
 the close of `period_end`, `ExtraLedgerSessionBackend` closes the history start before the
 period. Towards the result tables, which Run's session check catches (#254): the native
@@ -21,7 +24,7 @@ that.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from decimal import Decimal
 from typing import ClassVar, cast
@@ -134,6 +137,76 @@ class DoubledCrossSettlementBackend(_MisroutingBackend):
 
     TIMES = 2
     WRAPPER = _MisroutedCrosses
+
+
+class _EarlySettlement:
+    """Decision pipeline that settles each decision's crosses before deciding it;
+    everything else delegates."""
+
+    def __init__(
+        self, inner: DecisionPipeline, order_management: OrderManagement, price_field: PriceField
+    ) -> None:
+        self._inner = inner
+        self._order_management = order_management
+        self._price_field = price_field
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._inner, name)
+
+    def decide(self, session: Session, *args: object) -> Sequence[Order]:
+        self._order_management.settle_crosses(
+            session, FillSlot(session, self._price_field), lambda _: None
+        )
+        return self._inner.decide(session, *args)  # type: ignore[arg-type]  # delegating wrapper
+
+
+class EarlyCrossSettlementBackend(NativeBackend):
+    """Settles each decision's internal crosses before the decision is taken."""
+
+    def run(
+        self,
+        config: RunConfig,
+        snapshot: Snapshot,
+        pipeline: DecisionPipeline,
+        accounting: PortfolioAccounting,
+        order_management: OrderManagement,
+    ) -> None:
+        early = _EarlySettlement(pipeline, order_management, config.fill_convention.price_field)
+        super().run(config, snapshot, cast(DecisionPipeline, early), accounting, order_management)
+
+
+class _DoubledDecision:
+    """Decision pipeline whose `decide` runs twice in the second session it decides;
+    everything else delegates."""
+
+    def __init__(self, inner: DecisionPipeline) -> None:
+        self._inner = inner
+        self._sessions: list[Session] = []
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._inner, name)
+
+    def decide(self, session: Session, *args: object) -> list[Order]:
+        self._sessions.append(session)
+        orders = list(self._inner.decide(session, *args))  # type: ignore[arg-type]  # delegating wrapper
+        if len(self._sessions) == 2:
+            orders += self._inner.decide(session, *args)  # type: ignore[arg-type]  # delegating wrapper
+        return orders
+
+
+class DoubledDecisionBackend(NativeBackend):
+    """Calls the decision pipeline twice in the second session it decides."""
+
+    def run(
+        self,
+        config: RunConfig,
+        snapshot: Snapshot,
+        pipeline: DecisionPipeline,
+        accounting: PortfolioAccounting,
+        order_management: OrderManagement,
+    ) -> None:
+        doubled = cast(DecisionPipeline, _DoubledDecision(pipeline))
+        super().run(config, snapshot, doubled, accounting, order_management)
 
 
 class DroppedFinalLedgerCloseBackend(NativeBackend):

@@ -38,8 +38,10 @@ class OrderManagement(Protocol):
     def record_audit(self, records: Sequence[AuditRecordRow], legs: Sequence[AuditLegRow]) -> None:
         """The pipeline: record a decision's strategy records and their legs.
 
-        Called before the decision's orders are placed; an intent's first record is its
-        `open`, and its records come in session order.
+        Called before the decision's orders are placed, so every allocation's intent has
+        a record. The pipeline guarantees that an intent's first record is its `open` and
+        that a call holds at most one record per intent. A record that is not after the
+        intent's previous one fails the run before anything is recorded.
         """
         ...
 
@@ -83,7 +85,9 @@ class OrderManagement(Protocol):
     ) -> Order:
         """Netting: record an order carrying its market allocations and assign its ID.
 
-        The order's quantity is the sum of the allocations' quantities.
+        Netting guarantees that there is at least one allocation, that all are on
+        `instrument`, and that each belongs to an intent with an audit record. The order's
+        quantity is the sum of the allocations' quantities.
         """
         ...
 
@@ -93,9 +97,11 @@ class OrderManagement(Protocol):
         """Netting: record the crossed allocations on `instrument` from one decision, in
         processing order (ADR 0003, Netting; D4 on #61).
 
-        Netting guarantees that they are nonzero, offset exactly and include at most one
-        per intent leg. They stay unsettled until the Engine calls `settle_crosses` or
-        `expire_crosses`.
+        Netting guarantees that there is at least one, that all are on `instrument`, and
+        that each belongs to an intent with an audit record. It also guarantees that they
+        are nonzero, offset exactly and include at most one per intent leg. A cross
+        recorded after the decision's crosses were settled fails the run. They stay
+        unsettled until the Engine calls `settle_crosses` or `expire_crosses`.
         """
         ...
 
