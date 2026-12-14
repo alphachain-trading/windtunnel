@@ -45,13 +45,13 @@ controller dispatches; no subagent dispatches subagents.
 
 | Role | Runs as | Model | Writes |
 |---|---|---|---|
-| Controller | this session | owner's choice | ledger, decision comments, plan commit, draft PR, question comments, PR body with the report |
+| Controller | this session | owner's choice | ledger, the run's worktree (create, remove), decision comments, plan commit, draft PR, question comments, PR body with the report |
 | Planner | subagent | per issue | plan |
 | Reviewer | subagent, fresh per pass | Opus | preparation, review, question check |
 | Implementer | subagent | per issue | commits, `pr.md`, report |
 
-Every dispatch names the model explicitly, the role's section below, the input files and
-the output file. A subagent writes its full output to that file and returns only its
+Every dispatch names the model explicitly, the role's section below, the input files, the output file and, once it exists, the run's
+worktree by absolute path. A subagent writes its full output to that file and returns only its
 status, commits (if any) and one line of summary. Where a part of a role's output does
 not apply (tests, mutation probes, the test-ID diff on a docs-only change), the role
 writes `none` with the reason.
@@ -111,6 +111,17 @@ question to the owner, owner's answer and decision
 by the command that appends the line, never typed. The first such line opens the run: it is
 written before anything else, with phase `rest`.
 
+From step 2 the run works in its own git worktree, `.autopilot/<n>/worktree`, on the run's
+branch, with its own environment (`uv sync --python 3.14` there; the main checkout's
+editable install would test the main checkout's sources). Every command on the branch
+runs there with that environment (`cd <worktree> && source .venv/bin/activate && …`).
+The other files of `.autopilot/<n>/` stay in the main checkout; roles get them by absolute
+path. The controller removes the worktree (`git worktree remove`) when the run ends, at
+step 10 or with an early stop's `end` line, since git refuses to delete a branch a worktree
+uses; a resumed run adds it again from the branch. Until the worktree exists (the planner,
+pass A step 1), roles read `main` itself (`git show main:<path>` or a scratch worktree of
+`main`), not the main checkout's working tree.
+
 The phase names what runs from this line until the next one: `plan`, `review-plan`,
 `fix-plan`, `re-review-plan` (steps 2–4), `implement`, `review-code`, `fix-code`,
 `re-review-code` (steps 6, 7), `review-b`, `fix-b`, `re-review-b` (steps 8–10), `owner`,
@@ -130,7 +141,9 @@ first step without a ledger line.
    and `--comments`); dispatch the planner.
 2. **Planner** → `plan.md`, status `PLANNED` or `UNSUITABLE` (with the reason; the
    controller stops). On `PLANNED` the controller creates the branch
-   `<type>/<n>-<slug>` from `main`, adds an empty commit `chore: plan for #<n>` with
+   `<type>/<n>-<slug>` from `main` in the run's worktree (`git worktree add -b <branch>
+   .autopilot/<n>/worktree main` from the main checkout, then `uv sync --python 3.14`
+   there), adds an empty commit `chore: plan for #<n>` with
    the body line `refs #<n>` (`git commit --allow-empty`), pushes it and opens a draft
    PR with `plan.md` as its body
    (`gh pr create --draft --title "<type>: <summary>" --body-file`; the summary in the style of the commit subjects).
@@ -150,7 +163,7 @@ first step without a ledger line.
    with its plan number or the finding it rules on, and marked `(autopilot, <mode>)`;
    read it back (CLAUDE.md).
    Later decisions of this kind, owner answers and controller rulings alike, are posted at once as further decision comments, numbered on and marked the same way; read each back.
-6. **Implementer**, on the controller's branch → commits, `pr.md` (template sections),
+6. **Implementer**, in the run's worktree on the controller's branch → commits, `pr.md` (template sections),
    `report.md`, status.
 7. **Controller:** run `/mattpocock-skills:code-review` on the branch as in
    CONTRIBUTING.md (only if the diff touches the paths listed there), with `issue.md` and
@@ -165,7 +178,8 @@ first step without a ledger line.
     fix loop). Then write the `end` ledger line, set the draft PR's body to the report on
     top (Report), with a link to that plan comment, and `pr.md` below
     (`gh pr edit --body-file`); run checklist B.8 on that body; adjust the title if needed
-    (`gh pr edit --title`); mark the PR ready (`gh pr ready`). End with Next step.
+    (`gh pr edit --title`); mark the PR ready (`gh pr ready`); remove the run's worktree (Workspace and ledger). End
+    with Next step.
 
 If the run stops after step 2, the draft PR stays open as the record; the owner closes it or resumes the run.
 
@@ -193,6 +207,7 @@ sequenceDiagram
     C->>R: 3 pass A step 1: issue.md
     R->>C: 3 prep-A.md
     P->>C: 2 plan.md
+    Note over C: 2 worktree with the branch and its environment
     C->>G: 2 branch, plan commit, draft PR with plan.md
     C->>R: 3 pass A step 2: plan.md
     R->>C: 3 review-A.md
@@ -206,7 +221,7 @@ sequenceDiagram
     C->>G: Q question comment on the draft PR
     O->>C: Q answer
     C->>G: 5 decision comment on the issue, later ones as further comments
-    C->>I: 6 plan.md and branch
+    C->>I: 6 plan.md and worktree
     I->>G: 6 commits pushed
     I->>C: 6 pr.md, report.md, status
     C->>R: 7 code-review skill: issue.md, pr.md, model Opus
@@ -220,6 +235,7 @@ sequenceDiagram
     C->>R: 9 scoped re-review: fix-diff package
     G->>C: 10 CI on the head
     C->>G: 10 plan comment, PR body (report, pr.md), title, ready
+    Note over C: 10 worktree removed
     C->>O: 10 report and next step
 ```
 
@@ -265,13 +281,15 @@ evidence and a verdict.
 
 Always: do not trust a plan or report; verify each claim against code, ADRs, issue and
 the output of commands you run; recompute hand-derived values with your own script.
-Read-only on the checkout; scratch code outside the repo or in a separate
+Read-only on the main checkout and the run's worktree;
+pass B reads the branch in the worktree; scratch code outside the repo or in a separate
 `git worktree`. Findings as Critical / Important / Minor, each with file:line and
 evidence; then a verdict.
 
 ## Implementer
 
-Implement the approved plan on the branch the controller created; commits as in
+Implement the approved plan in the run's worktree, on the branch the controller
+created; commits as in
 CONTRIBUTING.md; gate exactly as in CONTRIBUTING.md#quality; mutation probes from the
 plan. Do not run `/mattpocock-skills:code-review`: it dispatches subagents, so the
 controller runs it.
@@ -291,7 +309,8 @@ never merge.
   state; if not, what has to be undone by hand. If the PR is closed unmerged: comment
   "superseded, PR closed unmerged" on the issue.
 - **Phase durations**: the output of `python scripts/phase_durations.py
-  .autopilot/<n>/ledger.md`, pasted unchanged. A run that stops early ends its ledger as
+  .autopilot/<n>/ledger.md`, run in the main checkout, pasted
+unchanged. A run that stops early ends its ledger as
   Workspace and ledger says and puts the table in its report too.
 - **Effects outside the PR**: every GitHub write, with links.
 - **Reviewer**: findings of passes A and B and what happened to each.
