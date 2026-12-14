@@ -77,7 +77,7 @@ def factor_model_param(value: ParamValue, pair: tuple[str, str]) -> FactorModelP
     """The parameter group `factor_model` (module `param_groups`): `kind` `"wls"` (decay
     weights) or `"ols"` (unit weights, no `half_life`); `factors` a non-empty array of
     distinct instrument IDs, none of them a leg of `pair` (D4, D6 on #19); `lookback` an
-    int; `min_observations` an int with number of factors + 2 ≤ `min_observations` ≤
+    int; `min_observations` an int with number of factors + 3 ≤ `min_observations` ≤
     `lookback`; under `"wls"` `half_life` an int ≥ 1 (D3 on #195); `return_type` `"log"`
     (D1 on #195). Refuses anything else with a `ValueError`."""
     return group_param(
@@ -92,13 +92,14 @@ def _factor_model(group: Mapping[str, ParamValue], pair: tuple[str, str]) -> Fac
     factors = _factors(group["factors"], pair)
     lookback = int_param(group["lookback"], "lookback")
     min_observations = int_param(group["min_observations"], "min_observations")
-    # Enough returns for a residual with a nonzero degree of freedom after the constant
-    # and the loadings; with at least one factor also enough for the level fit (D5 on
-    # #213). This also bounds `lookback` from below.
-    lower = len(factors) + 2
+    # Enough returns for two residual degrees of freedom after the constant and the
+    # loadings: with one, both legs' residual returns are multiples of one vector, their
+    # cumulative residual returns are collinear and the level fit's spread is rounding
+    # noise (#288). This also bounds `lookback` from below.
+    lower = len(factors) + 3
     if not lower <= min_observations <= lookback:
         raise ValueError(
-            f"min_observations must satisfy number of factors + 2 = {lower} <= "
+            f"min_observations must satisfy number of factors + 3 = {lower} <= "
             f"min_observations <= lookback ({lookback}), got {min_observations!r}"
         )
     if group["kind"] == _OLS:
