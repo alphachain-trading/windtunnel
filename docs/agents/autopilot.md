@@ -119,7 +119,10 @@ runs there with that environment (`cd <worktree> && source .venv/bin/activate &&
 The other files of `.autopilot/<n>/` stay in the main checkout; roles get them by absolute
 path. The controller removes the worktree (`git worktree remove`) when the run ends, at
 step 10 or with an early stop's `end` line, since git refuses to delete a branch a worktree
-uses; a resumed run adds it again from the branch. Until the worktree exists (the planner,
+uses; never with `--force`: if git refuses (uncommitted or untracked work), the worktree
+stays and the report says why. A resumed run adds it again from the branch
+(`git worktree add .autopilot/<n>/worktree <branch>`, without `-b`, then
+`uv sync --python 3.14`). Until the worktree exists (the planner,
 pass A step 1), roles read `main` itself (`git show main:<path>` or a scratch worktree of
 `main`), not the main checkout's working tree.
 
