@@ -7,8 +7,9 @@ D the cash dividend whose ex-session is t, so the total-return index chains exac
 designed returns. Open = close, so a fill takes the session's own value. Refits run at
 the period start, Friday 03-13, and on the last session of each ISO week.
 
-Parameters: `factor_model` with `lookback` 6, `min_observations` 4, `half_life` 1 and
-`return_type` "log"; `hedge` the factor window (lookback 7, min_observations 5);
+Parameters: `factor_model` with `lookback` 6, `min_observations` 4 (5 with the factors MKT
+and SEC: number of factors + 3), `half_life` 1 and `return_type` "log"; `hedge` the factor
+window (lookback 7, min_observations 5);
 `z_score` "frozen"; `entry_z` 2 (of its `z_threshold`), `exit_z` 0.5. The refit window of 03-13 is
 03-05..03-13; one instrument has no bar on 03-10, so its returns end on 03-06, 03-09,
 03-11 (over the gap), 03-12 and 03-13, with ages 5, 4, 2, 1, 0 calendar sessions and
@@ -274,7 +275,7 @@ def factor_model(two_factors: bool = False, **changes: Any) -> dict[str, Any]:
         "factors": ["MKT", "SEC"] if two_factors else ["MKT"],
         "return_type": "log",
         "lookback": 6,
-        "min_observations": 4,
+        "min_observations": 5 if two_factors else 4,
         "half_life": 1,
     }
     return base | changes
@@ -1088,12 +1089,12 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
         ),
         (
             {"factor_model": factor_model(two_factors=True, min_observations=3)},
-            "factor_model: min_observations must satisfy number of factors + 2 = 4 <= "
+            "factor_model: min_observations must satisfy number of factors + 3 = 5 <= "
             "min_observations <= lookback (6), got 3",
         ),
         (
             {"factor_model": factor_model(min_observations=7)},
-            "factor_model: min_observations must satisfy number of factors + 2 = 3 <= "
+            "factor_model: min_observations must satisfy number of factors + 3 = 4 <= "
             "min_observations <= lookback (6), got 7",
         ),
         (
@@ -1135,7 +1136,7 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
         ),
         (
             {"factor_model": ols_factor_model(min_observations=7)},
-            "factor_model: min_observations must satisfy number of factors + 2 = 3 <= "
+            "factor_model: min_observations must satisfy number of factors + 3 = 4 <= "
             "min_observations <= lookback (6), got 7",
         ),
         (
@@ -1152,6 +1153,17 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
         (
             {"factor_model": ols_factor_model(return_type="simple")},
             "factor_model: return_type must be one of ['log'], got 'simple'",
+        ),
+        # #288: a refit needs two residual degrees of freedom, so number of factors + 3.
+        (
+            {"factor_model": factor_model(min_observations=3)},
+            "factor_model: min_observations must satisfy number of factors + 3 = 4 <= "
+            "min_observations <= lookback (6), got 3",
+        ),
+        (
+            {"factor_model": factor_model(two_factors=True, min_observations=4)},
+            "factor_model: min_observations must satisfy number of factors + 3 = 5 <= "
+            "min_observations <= lookback (6), got 4",
         ),
     ],
 )
@@ -1195,7 +1207,11 @@ def test_parameters_other_than_exactly_the_keys_fail_before_the_run_id(
 def test_a_factor_outside_the_universe_fails_the_run(data_root: Path) -> None:
     snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
     assert_fails_without_run_result(
-        config(snapshot_id, day(19), params(factor_model=factor_model(factors=["MKT", "XLF"]))),
+        config(
+            snapshot_id,
+            day(19),
+            params(factor_model=factor_model(factors=["MKT", "XLF"], min_observations=5)),
+        ),
         data_root,
         RunError,
         re.escape("the strategy requires instruments not in the universe: XLF"),

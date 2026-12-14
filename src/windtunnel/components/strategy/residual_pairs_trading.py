@@ -234,7 +234,7 @@ class ResidualPairsTrading:
       - `return_type`: `"log"`, the only value so far (D1 on #195).
       - `lookback`: int, the regression window in returns: the last `lookback` + 1
         calendar sessions.
-      - `min_observations`: int with number of factors + 2 ≤ `min_observations` ≤
+      - `min_observations`: int with number of factors + 3 ≤ `min_observations` ≤
         `lookback`, the returns a refit needs.
       - `half_life`: int ≥ 1, the decay half-life in calendar sessions (D3 on #195); only
         under `"wls"`, refused under `"ols"`.
