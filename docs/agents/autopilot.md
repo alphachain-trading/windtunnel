@@ -104,10 +104,25 @@ The model question of Start is exempt; every other question arises after step 2,
 ## Workspace and ledger
 
 All files of run `n` live in `.autopilot/<n>/` (git-ignored). The ledger
-`.autopilot/<n>/ledger.md` gets one line per dispatch, status, review round and
-decision (`Decision: <what> — <why> — <if wrong>`). After a compaction, trust the
-ledger and `git log` over your recollection; resume at the first step without a
-ledger line.
+`.autopilot/<n>/ledger.md` gets one line per dispatch, status, review round,
+question to the owner, owner's answer and decision
+(`Decision: <what> — <why> — <if wrong>`). Each line under the `#` header reads
+`<time> <phase> <text>`, the text naming the step and the time taken from `date -Iseconds`
+by the command that appends the line, never typed. The first such line opens the run: it is
+written before anything else, with phase `rest`.
+
+The phase names what runs from this line until the next one: `plan`, `review-plan`,
+`fix-plan`, `re-review-plan` (steps 2–4), `implement`, `review-code`, `fix-code`,
+`re-review-code` (steps 6, 7), `review-b`, `fix-b`, `re-review-b` (steps 8–10), `owner`,
+`rest`, and `end` on the last line. `fix-*` is an author working on that stage's findings,
+`re-review-*` its scoped re-review. With several subagents running it is the first of
+theirs in this list; `owner` only while a question is open (or the run is stopped) and no
+subagent runs; otherwise `rest`, a question check included. A run that stops early writes
+an `owner` line and then an `end` line; a resumed run deletes that `end` line, so the stop
+counts as waiting for the owner.
+
+After a compaction, trust the ledger and `git log` over your recollection; resume at the
+first step without a ledger line.
 
 ## Flow
 
@@ -145,11 +160,12 @@ ledger line.
 8. **Reviewer pass B** (fresh) with `issue.md`, `plan.md`, `report.md`, `pr.md` and the
    review package of the whole branch → `review-B.md`.
 9. **Code fix loop**: findings go to the same implementer.
-10. **Controller:** post the final `plan.md` as a comment on the PR and read it back;
-    set the draft PR's body to the report on top (Report), with a link to that plan
-    comment, and `pr.md` below (`gh pr edit --body-file`); run checklist B.8 on that body; adjust the title if needed (`gh pr edit --title`); mark
-    the PR ready (`gh pr ready`); wait for CI on the head and read it back; a red CI is
-    a finding for the implementer (Code fix loop). End with Next step.
+10. **Controller:** post the final `plan.md` as a comment on the PR and read it back; wait
+    for CI on the head and read it back; a red CI is a finding for the implementer (Code
+    fix loop). Then write the `end` ledger line, set the draft PR's body to the report on
+    top (Report), with a link to that plan comment, and `pr.md` below
+    (`gh pr edit --body-file`); run checklist B.8 on that body; adjust the title if needed
+    (`gh pr edit --title`); mark the PR ready (`gh pr ready`). End with Next step.
 
 If the run stops after step 2, the draft PR stays open as the record; the owner closes it or resumes the run.
 
@@ -202,8 +218,8 @@ sequenceDiagram
     C->>I: 9 findings
     I->>G: 9 fix commits pushed
     C->>R: 9 scoped re-review: fix-diff package
-    C->>G: 10 plan comment, PR body (report, pr.md), title, ready
     G->>C: 10 CI on the head
+    C->>G: 10 plan comment, PR body (report, pr.md), title, ready
     C->>O: 10 report and next step
 ```
 
@@ -274,6 +290,9 @@ never merge.
 - **Revert check**: one line, whether reverting the merge fully restores the previous
   state; if not, what has to be undone by hand. If the PR is closed unmerged: comment
   "superseded, PR closed unmerged" on the issue.
+- **Phase durations**: the output of `python scripts/phase_durations.py
+  .autopilot/<n>/ledger.md`, pasted unchanged. A run that stops early ends its ledger as
+  Workspace and ledger says and puts the table in its report too.
 - **Effects outside the PR**: every GitHub write, with links.
 - **Reviewer**: findings of passes A and B and what happened to each.
 - **Retro due**: yes or no, with the reason. Due on a trigger of CONTRIBUTING.md#quality,
