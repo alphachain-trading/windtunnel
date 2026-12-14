@@ -2174,7 +2174,6 @@ def test_the_round_trip_cost_of_the_realized_fills_equals_the_booked_cost(
 # 03-06 0, 03-09 1.838, 03-10 2.404, 03-11 1.414, 03-12 0.707; the refit of 03-13 applies to
 # 03-12 as well: its z there is 0.2414. With entry_z 1.4 and min_decline 0 the open is on
 # 03-11, the first decision where |z| falls while it is at least entry_z.
-REVERSAL: Final = {"kind": "z_reversal", "min_decline": "0"}
 REVERSAL_KINDS: Final = frozenset({"signal", "z_threshold", "z_reversal"})
 
 

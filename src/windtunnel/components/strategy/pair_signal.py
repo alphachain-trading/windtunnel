@@ -604,27 +604,37 @@ class PairSignal[F: FittedState]:
             return self._evaluate_exit(ctx, entry, exit_z)
         return self._evaluate_entry(entry_z, conditions)
 
-    def _z(self, fitted: F, levels_of: LevelsOf[F]) -> _ZScore | None:
-        """The decision session's z-score under `fitted`, or None, from the last n of the
-        `sessions` rows."""
+    def _z_before(
+        self,
+        fitted: F,
+        levels: NDArray[np.float64],
+        valid: NDArray[np.bool_],
+        sessions_before: int,
+    ) -> _ZScore | None:
+        """The z-score of the session `sessions_before` sessions before the last row of
+        `levels` under `fitted`, from its own window: the last n rows up to it. The one place
+        that slices the window, for the decision's z-score (0) and the previous session's (1)."""
         n = self._z_score.sessions
+        last = len(levels) - sessions_before
+        return _z_score_of(self._z_score, fitted.hedge, levels[:last][-n:], valid[:last][-n:])
+
+    def _z(self, fitted: F, levels_of: LevelsOf[F]) -> _ZScore | None:
+        """The decision session's z-score under `fitted`, or None."""
         levels, valid = levels_of(fitted, self.sessions)
-        return _z_score_of(self._z_score, fitted.hedge, levels[-n:], valid[-n:])
+        return self._z_before(fitted, levels, valid, 0)
 
     def _zs(self, fitted: F, levels_of: LevelsOf[F]) -> tuple[_ZScore | None, _ZScore | None]:
         """The decision session's z-score under `fitted` and the previous calendar
         session's under the same fitted state, each from its own window of the last n
         sessions, by the same function (ADR 0010); None where there is none. The previous
         one is None without the decision's."""
-        n = self._z_score.sessions
         levels, valid = levels_of(fitted, self.sessions)
-        z = _z_score_of(self._z_score, fitted.hedge, levels[-n:], valid[-n:])
+        z = self._z_before(fitted, levels, valid, 0)
         if z is None:
             return None, None
         # `levels` holds at least two rows: a data view holds at least `min_history` >= 3
         # sessions and `levels_of` returns min(n + 1, len(view)) rows.
-        previous = _z_score_of(self._z_score, fitted.hedge, levels[:-1][-n:], valid[:-1][-n:])
-        return z, previous
+        return z, self._z_before(fitted, levels, valid, 1)
 
     def _evaluate_exit(
         self, ctx: DecisionContext, entry: IntentBookEntry, z: _ZScore | None
