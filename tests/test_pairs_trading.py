@@ -1248,6 +1248,7 @@ Z_SCORE_KINDS: Final = "z_score: kind must be one of ['frozen', 'rolling', 'ewm'
 
 
 Z_THRESHOLD: Final = {"kind": "z_threshold", "entry_z": "2"}
+Z_REVERSAL: Final = {"kind": "z_reversal", "min_decline": "0"}
 COST_FILTER: Final = {
     "kind": "cost_filter",
     "min_gain_cost_ratio": "1.5",
@@ -1334,12 +1335,13 @@ COST_FILTER: Final = {
         ),
         (
             {"entry_conditions": [{"kind": "ratchet", "entry_z": "2"}]},
-            "entry_conditions[0]: kind must be one of ['cost_filter', 'z_threshold'], "
-            "got 'ratchet'",
+            "entry_conditions[0]: kind must be one of ['cost_filter', 'z_reversal', "
+            "'z_threshold'], got 'ratchet'",
         ),
         (
             {"entry_conditions": [{"entry_z": "2"}]},
-            "entry_conditions[0]: kind must be one of ['cost_filter', 'z_threshold'], got None",
+            "entry_conditions[0]: kind must be one of ['cost_filter', 'z_reversal', "
+            "'z_threshold'], got None",
         ),
         (
             {"entry_conditions": [{"kind": "z_threshold"}]},
@@ -1411,6 +1413,27 @@ COST_FILTER: Final = {
         (
             {"pair": ["AAA", "AAA"]},
             "pair must hold two distinct instrument IDs, got ('AAA', 'AAA')",
+        ),
+        # `z_reversal` (#304), appended so that no other index-based test ID shifts.
+        (
+            {"entry_conditions": [Z_THRESHOLD, Z_REVERSAL | {"min_decline": "-0.1"}]},
+            "entry_conditions[1]: min_decline must be >= 0, got '-0.1'",
+        ),
+        (
+            {"entry_conditions": [Z_THRESHOLD, Z_REVERSAL | {"min_decline": 0.5}]},
+            "entry_conditions[1]: min_decline must be a Decimal or a str, got 0.5",
+        ),
+        (
+            {"entry_conditions": [Z_THRESHOLD, {"kind": "z_reversal"}]},
+            "entry_conditions[1]: parameters must be exactly ['kind', 'min_decline'], got ['kind']",
+        ),
+        (
+            {"entry_conditions": [Z_THRESHOLD, Z_REVERSAL, Z_REVERSAL]},
+            "entry_conditions[2]: a second condition of kind 'z_reversal'",
+        ),
+        (
+            {"entry_conditions": [Z_REVERSAL]},
+            "entry_conditions needs one condition of kind 'z_threshold'",
         ),
     ],
 )
@@ -2141,3 +2164,224 @@ def test_the_round_trip_cost_of_the_realized_fills_equals_the_booked_cost(
     )
     assert row_at(result.trace["cost_filter"], day(10))["expected_cost"] == float(estimate.total)
     assert estimate.total == Decimal("14.786176")
+
+
+# --- The entry condition z_reversal (#304; D1 to D5 on #304) -------------------------------
+#
+# Expected values come from the independent scratch script of the plan of #304 (numpy and
+# decimal only). `decline = |z_prev| - |z|`, z_prev the previous calendar session's z-score
+# under the current fit. Path A, fit of 03-06 (frozen): |z| on 03-05 (fit of 03-05) 1.414,
+# 03-06 0, 03-09 1.838, 03-10 2.404, 03-11 1.414, 03-12 0.707; the refit of 03-13 applies to
+# 03-12 as well: its z there is 0.2414. With entry_z 1.4 and min_decline 0 the open is on
+# 03-11, the first decision where |z| falls while it is at least entry_z.
+REVERSAL: Final = {"kind": "z_reversal", "min_decline": "0"}
+REVERSAL_KINDS: Final = frozenset({"signal", "z_threshold", "z_reversal"})
+
+
+def reversal_params(entry_z: str, min_decline: str = "0", **changes: Any) -> dict[str, Any]:
+    return params(
+        entry_conditions=[
+            {"kind": "z_threshold", "entry_z": entry_z},
+            {"kind": "z_reversal", "min_decline": min_decline},
+        ],
+        **changes,
+    )
+
+
+def reversal_run(
+    data_root: Path,
+    path: tuple[Day, ...],
+    period_end: Session,
+    strategy_params: dict[str, Any],
+    period_start: Session | None = None,
+) -> Traced:
+    snapshot_id = snapshot(data_root, path)
+    return traced(
+        data_root,
+        config(snapshot_id, day(2), period_start or day(5), period_end, strategy_params),
+        REVERSAL_KINDS,
+    )
+
+
+def reversal_rows(result: Traced) -> list[dict[str, object]]:
+    return [dict(r) for r in result.trace["z_reversal"]]
+
+
+def assert_reversal_row(
+    row: dict[str, object],
+    previous: float | None,
+    decline: float | None,
+    passed: bool,
+    fit_id: str | None = None,
+) -> None:
+    if previous is None:
+        assert row["previous_z_score"] is None
+    else:
+        assert row["previous_z_score"] == pytest.approx(previous, rel=REL, abs=1e-9)
+    if decline is None:
+        assert row["decline"] is None
+    else:
+        assert row["decline"] == pytest.approx(decline, rel=REL, abs=1e-9)
+    assert row["passed"] is passed
+    if fit_id is not None:
+        assert row["fit_id"] == fit_id
+
+
+PATH_A_ROWS: Final = (
+    (day(5), "hedge-2026-03-05", 0.7071067811865422, -0.7071067811865502, False),
+    (day(6), "hedge-2026-03-06", -1.4142135623730978, 1.41421356237309, True),
+    (day(9), "hedge-2026-03-06", 0.0, -1.8384776310850168, False),
+    (day(10), "hedge-2026-03-06", -1.8384776310850246, -0.5656854249492203, False),
+    (day(11), "hedge-2026-03-06", -2.404163056034245, 0.9899494936611628, True),
+    (day(12), "hedge-2026-03-06", -1.414213562373082, 0.7071067811865607, True),
+    (day(13), "hedge-2026-03-13", 0.24135539601273945, -0.12067769800638314, False),
+    (day(16), "hedge-2026-03-13", 0.3620330940191226, -2.389418420526096, False),
+)
+
+
+def test_z_reversal_waits_for_abs_z_to_fall(data_root: Path) -> None:
+    # Positive control: `z_threshold` alone opens on 03-05, where |z| 1.414 rises from 0.707.
+    control = tables_of(
+        data_root,
+        config(snapshot(data_root, PATH_A), day(2), day(5), day(16), params(entry_z="1.4")),
+    )
+    assert records(control)[0] == ("pair-1", day(5), OPEN, PASSED)
+
+    result = reversal_run(data_root / "r", PATH_A, day(16), reversal_params("1.4"))
+    assert records(result.tables) == [
+        ("pair-1", day(11), OPEN, PASSED),
+        ("pair-1", day(16), CLOSE, PASSED),
+    ]
+    rows = reversal_rows(result)
+    assert [r["session"] for r in rows] == [session for session, *_ in PATH_A_ROWS]
+    for row, (_, fit_id, previous, decline, passed) in zip(rows, PATH_A_ROWS, strict=True):
+        assert_reversal_row(row, previous, decline, passed, fit_id)
+        assert row["min_decline"] == 0.0
+    # The intent ID of the record is the new intent's on the open, None before it.
+    assert [r["intent_id"] for r in rows] == [None] * 4 + ["pair-1"] * 4
+    # Each record's z-score is the `signal` record's of the same session.
+    signals = {r["session"]: r for r in result.trace["signal"]}
+    for row in rows:
+        assert row["z_score"] == signals[row["session"]]["z_score"]
+
+
+def test_z_reversal_blocks_an_entry_on_a_rising_abs_z(data_root: Path) -> None:
+    # Positive control: `z_threshold` alone opens on 03-10, where |z| 2.404 rises from 1.838.
+    control = tables_of(
+        data_root,
+        config(snapshot(data_root, PATH_A), day(2), day(5), day(16), params()),
+    )
+    assert records(control)[0] == ("pair-1", day(10), OPEN, PASSED)
+
+    result = reversal_run(data_root / "r", PATH_A, day(16), reversal_params("2"))
+    assert records(result.tables) == []
+    thresholds = row_at(result.trace["z_threshold"], day(10))
+    reversal = row_at(result.trace["z_reversal"], day(10))
+    assert thresholds["passed"] is True
+    assert reversal["passed"] is False
+    assert row_at(result.trace["signal"], day(10))["side"] is None
+
+
+def test_a_decline_exactly_at_min_decline_fails(data_root: Path) -> None:
+    first = reversal_run(data_root / "r0", PATH_A, day(16), reversal_params("1.4"))
+    decline = row_at(first.trace["z_reversal"], day(11))["decline"]
+    assert isinstance(decline, float)
+
+    at = reversal_run(
+        data_root / "r1", PATH_A, day(16), reversal_params("1.4", str(Decimal(decline)))
+    )
+    row = row_at(at.trace["z_reversal"], day(11))
+    assert row["passed"] is False
+    assert row["min_decline"] == decline
+    assert records(at.tables) == []
+
+    below = Decimal(decline * (1 - 1e-7))
+    under = reversal_run(data_root / "r2", PATH_A, day(16), reversal_params("1.4", str(below)))
+    assert row_at(under.trace["z_reversal"], day(11))["passed"] is True
+    assert row_at(under.trace["z_reversal"], day(11))["min_decline"] == float(below)
+    assert records(under.tables)[0] == ("pair-1", day(11), OPEN, PASSED)
+
+
+def test_the_comparison_with_min_decline_is_exact(data_root: Path) -> None:
+    # The shortest repr of the 03-11 decline is a decimal below the float's exact value:
+    # `min_decline < decline` passes exactly (#161), a float comparison would compare two
+    # equal floats and fail.
+    assert Decimal("0.9899494936611628") < 0.9899494936611628
+    result = reversal_run(data_root, PATH_A, day(16), reversal_params("1.4", "0.9899494936611628"))
+    assert row_at(result.trace["z_reversal"], day(11))["passed"] is True
+    assert records(result.tables) == [
+        ("pair-1", day(11), OPEN, PASSED),
+        ("pair-1", day(16), CLOSE, PASSED),
+    ]
+
+
+# Path B, hedge 5/4: the fit of 03-06 is the current one to 03-20; the previous calendar
+# session has no z-score where it is invalid (03-09, 03-11, 03-18).
+PATH_B_ROWS: Final = (
+    (day(6), -1.4142135623730847, 1.4142135623730847, True),
+    (day(10), None, None, False),
+    (day(12), None, None, False),
+    (day(13), -0.3535533905932633, 0.3535533905932633, True),
+    (day(16), 0.0, -2.474873734152906, False),
+    (day(17), -2.474873734152906, 1.0606601717798214, True),
+    (day(19), None, None, False),
+    (day(20), -0.28284271247461695, 0.28284271247461695, True),
+)
+
+
+def test_z_reversal_fails_without_a_z_score_of_the_previous_session(data_root: Path) -> None:
+    result = reversal_run(
+        data_root,
+        PATH_B,
+        day(20),
+        reversal_params("2", hedge=hedge(lookback=5, min_observations=4)),
+    )
+    rows = reversal_rows(result)
+    assert [r["session"] for r in rows] == [session for session, *_ in PATH_B_ROWS]
+    for row, (_, previous, decline, passed) in zip(rows, PATH_B_ROWS, strict=True):
+        assert_reversal_row(row, previous, decline, passed)
+    # A missing previous z-score is no missing z-score: the decision's is recorded.
+    assert all(isinstance(r["z_score"], float) for r in rows)
+    assert {r["fit_id"] for r in rows} == {"hedge-2026-03-06"}
+
+
+def test_z_reversal_under_a_rolling_z_score_uses_the_previous_sessions_window(
+    data_root: Path,
+) -> None:
+    result = reversal_run(
+        data_root,
+        PATH_ROLLING,
+        day(18),
+        reversal_params("1.5", z_score=rolling()),
+        period_start=day(9),
+    )
+    assert records(result.tables) == []
+    expected = (
+        (day(10), None, None, False),
+        (day(11), 0.8771383957824055, -0.6872360855366713, False),
+        (day(12), 1.5643744813190767, -0.6828017015408145, False),
+        (day(13), 0.188180907399858, -0.6708636596191897, False),
+        (day(16), -0.8590445670190477, -0.44507870537494354, False),
+        (day(17), -1.3041232723939913, 0.16394527990756846, True),
+        (day(18), 1.1401779924864228, 1.0556434744484875, True),
+    )
+    rows = reversal_rows(result)
+    assert [r["session"] for r in rows] == [session for session, *_ in expected]
+    for row, (_, previous, decline, passed) in zip(rows, expected, strict=True):
+        assert_reversal_row(row, previous, decline, passed)
+    assert row_at(result.trace["z_reversal"], day(13))["fit_id"] == "hedge-2026-03-13"
+    # Where the previous session's `signal` row is under the same fit, its z-score is the
+    # previous z-score of this session.
+    signals = {r["session"]: r for r in result.trace["signal"]}
+    sessions = [d.session for d in PATH_ROLLING]
+    compared = 0
+    for row in rows:
+        before = signals.get(sessions[sessions.index(row["session"]) - 1])  # type: ignore[arg-type]  # a Session of the path
+        if (
+            before is not None
+            and before["fit_session"] == signals[row["session"]]["fit_session"]
+            and before["z_score"] is not None
+        ):
+            assert row["previous_z_score"] == pytest.approx(before["z_score"], rel=REL)
+            compared += 1
+    assert compared >= 4

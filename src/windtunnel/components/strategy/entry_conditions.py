@@ -8,6 +8,14 @@ kinds so far:
 - `kind = "z_threshold"`: `entry_z`, a Decimal > 0 (a str in TOML). Passes iff
   `entry_z <= |z|` for the decision's z-score z; the spread is long iff z < 0. It is a
   test on a signal (glossary: Signal).
+- `kind = "z_reversal"`: `min_decline`, a Decimal >= 0 (a str in TOML), in z units. Passes
+  iff `min_decline < decline` with `decline = |z_prev| - |z|`, z the decision's z-score and
+  z_prev the previous calendar session's z-score under the same (current) `hedge` fit, from
+  that session's own window (ADR 0010; #304); `min_decline = 0` asks only that |z| fell.
+  Without a z-score of the previous session it fails, with null `previous_z_score` and
+  `decline`. Only |z| counts, not its sign: a jump across the mean, e.g. z -3.0 to +2.5
+  (decline 0.5), passes, and with `z_threshold` the entry opens on the side of the
+  decision's z (here short). It is a test on a signal (glossary: Signal).
 - `kind = "cost_filter"`: `min_gain_cost_ratio`, a Decimal > 0, and `expected_holding_days`,
   an int >= 1 in calendar days (D2 on #297; not capped by an exit). Asks the cost estimate
   once per decision for the round trip of the legs the pair signal would open, held
@@ -60,6 +68,17 @@ Z_THRESHOLD_SCHEMA: Final[TraceSchema] = {
 }
 _Z_THRESHOLD_KEYS: Final = frozenset({"kind", "entry_z"})
 
+Z_REVERSAL: Final = "z_reversal"
+Z_REVERSAL_SCHEMA: Final[TraceSchema] = {
+    "fit_id": TraceFieldType.STR,
+    "z_score": TraceFieldType.FLOAT,
+    "previous_z_score": TraceFieldType.FLOAT,
+    "decline": TraceFieldType.FLOAT,
+    "min_decline": TraceFieldType.FLOAT,
+    "passed": TraceFieldType.BOOL,
+}
+_Z_REVERSAL_KEYS: Final = frozenset({"kind", "min_decline"})
+
 
 COST_FILTER: Final = "cost_filter"
 COST_FILTER_SCHEMA: Final[TraceSchema] = {
@@ -76,11 +95,13 @@ _COST_FILTER_KEYS: Final = frozenset({"kind", "min_gain_cost_ratio", "expected_h
 @dataclass(frozen=True, slots=True)
 class EntryInput:
     """What an entry condition may read at a decision with an entry z-score: the z-score
-    of the decision session, the spread value and the mean it used, the ID of the current
+    of the decision session, that of the previous calendar session under the same fit (None
+    if it has none), the spread value and the mean it used, the ID of the current
     `hedge` fit and its hedge ratio, the legs the pair signal would open (on the side of
     the z-score) and the cost estimate."""
 
     z_score: float
+    previous_z_score: float | None
     spread: float
     mean: float
     fit_id: str
@@ -126,6 +147,40 @@ class ZThreshold:
                 "fit_id": entry.fit_id,
                 "z_score": entry.z_score,
                 "entry_z": float(self.entry_z),
+                "passed": passed,
+            },
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ZReversal:
+    """The entry condition `z_reversal` (glossary: Entry condition): |z| fell by more than
+    `min_decline` since the previous calendar session, both z-scores under the current fit."""
+
+    kind: ClassVar[str] = Z_REVERSAL
+    schema: ClassVar[TraceSchema] = Z_REVERSAL_SCHEMA
+
+    min_decline: Decimal
+
+    def normalized(self) -> Mapping[str, ParamValue]:
+        """The condition in its normalized form, `kind` included."""
+        return {"kind": self.kind, "min_decline": self.min_decline}
+
+    def evaluate(self, entry: EntryInput) -> Evaluated:
+        previous = entry.previous_z_score
+        decline = None if previous is None else abs(previous) - abs(entry.z_score)
+        # Decimal on the left: Python compares it with a float exactly (#161). Without a
+        # previous z-score the condition fails.
+        passed = decline is not None and self.min_decline < decline
+        return Evaluated(
+            self.kind,
+            passed,
+            {
+                "fit_id": entry.fit_id,
+                "z_score": entry.z_score,
+                "previous_z_score": previous,
+                "decline": decline,
+                "min_decline": float(self.min_decline),
                 "passed": passed,
             },
         )
@@ -189,7 +244,7 @@ class CostFilter:
         )
 
 
-type EntryCondition = ZThreshold | CostFilter
+type EntryCondition = ZThreshold | ZReversal | CostFilter
 
 
 def _z_threshold(spec: Mapping[str, ParamValue]) -> ZThreshold:
@@ -198,6 +253,14 @@ def _z_threshold(spec: Mapping[str, ParamValue]) -> ZThreshold:
     if not entry_z > 0:
         raise ValueError(f"entry_z must be > 0, got {spec['entry_z']!r}")
     return ZThreshold(entry_z)
+
+
+def _z_reversal(spec: Mapping[str, ParamValue]) -> ZReversal:
+    check_param_keys(spec, _Z_REVERSAL_KEYS)
+    min_decline = decimal_param(spec["min_decline"], "min_decline")
+    if not min_decline >= 0:
+        raise ValueError(f"min_decline must be >= 0, got {spec['min_decline']!r}")
+    return ZReversal(min_decline)
 
 
 def _cost_filter(spec: Mapping[str, ParamValue]) -> CostFilter:
@@ -214,6 +277,7 @@ def _cost_filter(spec: Mapping[str, ParamValue]) -> CostFilter:
 # The registry: condition kind -> parser of its table.
 _PARSERS: Final[Mapping[str, Callable[[Mapping[str, ParamValue]], EntryCondition]]] = {
     Z_THRESHOLD: _z_threshold,
+    Z_REVERSAL: _z_reversal,
     COST_FILTER: _cost_filter,
 }
 

@@ -9,8 +9,9 @@ feature functions in module `features` (ADR 0010; #296), composed here. The para
 The z-score of a decision session is (s - mean) / standard deviation under a fitted state
 (D5 on #212; #215). Its user supplies, under a given fitted state, both legs' levels over the
 last n + 1 calendar sessions up to and including the decision session and their validity: the
-z-score window and the session before it. The decision's z-score reads the last n of them; the
-spread takes the fitted state's β.
+z-score window and the session before it (the entry condition `z_reversal` reads the previous
+session's z-score, #304). The decision's z-score reads the last n of them; the spread takes
+the fitted state's β.
 - `"frozen"`: n is 1, mean and standard deviation are the level fit's.
 - `"rolling"`: n is `lookback`; mean and sample standard deviation (ddof 1) of the spread
   at the valid sessions of the window, recomputed at every decision.
@@ -545,13 +546,13 @@ class PairSignal[F: FittedState]:
             (entry,) = active
         unwinding = entry is not None and _unwinding(entry)
         fitted = self._fitted
-        entry_z = None if fitted is None else self._z(fitted, levels_of)
+        entry_z, previous_z = (None, None) if fitted is None else self._zs(fitted, levels_of)
         # Every entry condition, at every decision with an entry z-score; once, so the
         # records reuse the values (D2 on #225).
         conditions = (
             None
             if fitted is None or entry_z is None
-            else self._evaluate_conditions(ctx, fitted, entry_z)
+            else self._evaluate_conditions(ctx, fitted, entry_z, previous_z)
         )
         exit_z = None
         if entry is not None and not unwinding:
@@ -561,11 +562,14 @@ class PairSignal[F: FittedState]:
         self._record(ctx, entry, entry_z, conditions, exit_z, evaluation, intents)
         return intents
 
-    def _evaluate_conditions(self, ctx: DecisionContext, fitted: F, z: _ZScore) -> EntryEvaluation:
-        """Every entry condition on the entry z-score `z`, with the legs the entry rule
-        would open on the side of `z`."""
+    def _evaluate_conditions(
+        self, ctx: DecisionContext, fitted: F, z: _ZScore, previous_z: _ZScore | None
+    ) -> EntryEvaluation:
+        """Every entry condition on the entry z-score `z` and the previous session's
+        `previous_z`, with the legs the entry rule would open on the side of `z`."""
         entry = EntryInput(
             z_score=z.value,
+            previous_z_score=None if previous_z is None else previous_z.value,
             spread=z.spread,
             mean=z.mean,
             fit_id=str(fitted.hedge.fit_id),
@@ -606,6 +610,21 @@ class PairSignal[F: FittedState]:
         n = self._z_score.sessions
         levels, valid = levels_of(fitted, self.sessions)
         return _z_score_of(self._z_score, fitted.hedge, levels[-n:], valid[-n:])
+
+    def _zs(self, fitted: F, levels_of: LevelsOf[F]) -> tuple[_ZScore | None, _ZScore | None]:
+        """The decision session's z-score under `fitted` and the previous calendar
+        session's under the same fitted state, each from its own window of the last n
+        sessions, by the same function (ADR 0010); None where there is none. The previous
+        one is None without the decision's."""
+        n = self._z_score.sessions
+        levels, valid = levels_of(fitted, self.sessions)
+        z = _z_score_of(self._z_score, fitted.hedge, levels[-n:], valid[-n:])
+        if z is None:
+            return None, None
+        # `levels` holds at least two rows: a data view holds at least `min_history` >= 3
+        # sessions and `levels_of` returns min(n + 1, len(view)) rows.
+        previous = _z_score_of(self._z_score, fitted.hedge, levels[:-1][-n:], valid[:-1][-n:])
+        return z, previous
 
     def _evaluate_exit(
         self, ctx: DecisionContext, entry: IntentBookEntry, z: _ZScore | None
