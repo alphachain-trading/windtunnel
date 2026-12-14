@@ -251,10 +251,6 @@ class _FittedState:
     factors: tuple[Instrument, ...]
 
     @property
-    def factor_model(self) -> Fit[FactorModelFit]:
-        return self.factor_state.factor_model
-
-    @property
     def refit_session(self) -> Session:
         return self.hedge.refit_session
 
@@ -264,7 +260,7 @@ class _FittedState:
         `mean` and `standard_deviation` are those of the `open`'s decision (D16 on #212).
         `legs` holds the selected pair's constants and loadings. The anchor follows from
         the snapshot, `refit_session` and `factor_model.lookback`."""
-        parameters = self.factor_model.parameters
+        parameters = self.factor_state.factor_model.parameters
         constants = parameters.constants.tolist()
         loadings = parameters.loadings.tolist()
         legs = {
@@ -292,12 +288,20 @@ class _FittedState:
 class _Refit:
     """An adopted refit: the factor state, the selected pair's fitted state (None for the
     empty selection) and per candidate pair its test (None without a valid level fit; under
-    `"fixed"` there is none) and the index of the selected candidate pair."""
+    `"fixed"` there is none) and the index of the selected candidate pair: among the tests
+    under `"engle_granger"`, 0 under `"fixed"` (its one candidate pair, untested), None for the
+    empty selection."""
 
     factor_state: _FactorState
     fitted: _FittedState | None
     tests: tuple[CointegrationTest | None, ...]
     selected: int | None
+
+
+def _pair_selection_fit_id(refit_session: Session) -> str:
+    """The fit ID of the pair selection of a refit: `pair_selection-<refit session>`
+    (ADR 0010); the fit holds no parameters of its own, so only its ID is formed."""
+    return str(Fit(PAIR_SELECTION, refit_session, None).fit_id)
 
 
 class ResidualPairsTrading:
@@ -346,18 +350,19 @@ class ResidualPairsTrading:
     max(`factor_model.min_observations` + 1, `hedge.min_observations`), under `"rolling"`
     and `"ewm"` with `z_score.min_observations` in the maximum too: a return needs the close
     before it, a level only its own session's closes (D14 on #212; D3 on #215); the required
-    instruments are the pair and the factors; the price basis is `split_adjusted`. A refit
-    is valid with at least `factor_model.min_observations` returns in the factor window (D1
-    on #214), a full-rank leg regression (D2 on #195) and a valid level fit with at least
-    `hedge.min_observations` levels in the hedge window (D8 on #161) for at least one
-    candidate pair; otherwise the previous fitted state stays (ADR 0005, amended by #16; glossary:
-    Refit), whatever the `z_score` kind (D20 on #212). A valid refit under `"engle_granger"`
-    at which no tested pair passes selects no pair: it is adopted, its `factor_model` fit
-    replaces the previous one, the previous pair is dropped, and there is no `open` until a later
-    refit selects a pair (the glossary entry Fitted state says "one per fit name"; after an empty
-    selection it holds no `hedge` fit). An intent opened earlier keeps its own fitted state and
-    its pair: it exits under them, also when a refit selects another pair or none, and while it
-    is active no other pair opens (the signal records `blocked` `active_intent`).
+    instruments are the eligible instruments and the factors; the price basis is
+    `split_adjusted`. A refit is valid with at least `factor_model.min_observations` returns in the
+    factor window (D1 on #214), a full-rank leg regression (D2 on #195) and a valid level fit
+    with at least `hedge.min_observations` levels in the hedge window (D8 on #161) for at least
+    one candidate pair; otherwise the previous fitted state stays (ADR 0005, amended by #16;
+    glossary: Refit), whatever the `z_score` kind (D20 on #212). A valid refit under
+    `"engle_granger"` at which no tested pair passes selects no pair: it is adopted, its
+    `factor_model` fit replaces the previous one, the previous pair is dropped, and there is no
+    `open` until a later refit selects a pair (the glossary entry Fitted state says "one per fit
+    name"; after an empty selection it holds no `hedge` fit). An intent opened earlier keeps its
+    own fitted state and its pair: it exits under them, also when a refit selects another pair
+    or none, and while it is active no other pair opens (the signal records `blocked`
+    `active_intent`).
 
     The test's numbers (#318). The test is on residual levels over the hedge window, with the
     traded level fit. Its size under independent idiosyncratic random walks, measured with
@@ -374,7 +379,9 @@ class ResidualPairsTrading:
     (about 0.0011) is not measured. The p-value is asymptotic (Stata's `egranger` reports
     MacKinnon's 2010 finite-sample critical values instead). Legs that are almost affine
     (#288) give a spread of rounding noise, a hugely negative statistic and p near 0, and
-    would win every refit; no guard exists, since it was not seen on real data. A decision without a
+    would win every refit; no guard exists, since it was not seen on real data. At the measured
+    size (0.057 to 0.1185) the chance that at least one of 45 independent null pairs passes
+    lies between about 0.93 and 0.996. A decision without a
     z-score (a decision session that is not valid, or under `"rolling"` and `"ewm"` too few
     valid levels in the window or a constant spread there) gives no entry and no z-score
     exit; the unwind and the exit specs still act (#194).
@@ -488,7 +495,7 @@ class ResidualPairsTrading:
         the refit is not adopted), the legs, the test's values (None for a pair without a
         valid level fit and for every pair of a refit that is not adopted) and whether the
         pair was selected."""
-        fit_id = None if refit is None else str(Fit(PAIR_SELECTION, refit_session, None).fit_id)
+        fit_id = None if refit is None else _pair_selection_fit_id(refit_session)
         records: list[dict[str, TraceScalar | None]] = []
         for c, (first, second) in enumerate(self._candidates):
             test = None if refit is None else refit.tests[c]
@@ -563,22 +570,17 @@ class ResidualPairsTrading:
                     )
                     for columns in self._candidates
                 )
-                # No testable pair: not adopted, the previous fitted state stays (P7a).
+                # No testable pair: not adopted, the previous fitted state stays (D8 on #318).
                 if all(test is None for test in tests):
                     return None
-                selected = select(tests, max_p_value)
-                if selected is None:
-                    # The empty selection is adopted (P7b).
+                chosen = select(tests, max_p_value)
+                if chosen is None:
+                    # The empty selection is adopted (D8 on #318).
                     return _Refit(factor_state, None, tests, None)
-                columns = self._candidates[selected]
-                # The selected pair has a test, so its level fit is valid.
-                level_fit = fit_levels(
-                    window_cumulative[:, list(columns)],
-                    in_hedge_window,
-                    self._hedge_min_observations,
+                selected, test = chosen
+                fitted = self._fitted_state(
+                    factor_state, refit_session, self._candidates[selected], test.level_fit
                 )
-                assert level_fit is not None
-                fitted = self._fitted_state(factor_state, refit_session, columns, level_fit)
                 return _Refit(factor_state, fitted, tests, selected)
             case _:
                 assert_never(self._selection)
@@ -615,7 +617,7 @@ class ResidualPairsTrading:
             rows, valid = self._cumulative_residual_returns(
                 index, ctx, fitted.factor_state, sessions
             )
-            decision_rows[fitted.factor_model.fit_id] = rows[-1]
+            decision_rows[fitted.factor_state.factor_model.fit_id] = rows[-1]
             # The selected pair's two columns.
             return rows[:, list(fitted.columns)], valid
 

@@ -108,9 +108,9 @@ def _pair_selection(group: Mapping[str, ParamValue]) -> PairSelectionParams:
 
 def _instrument_ids(value: ParamValue, name: str) -> tuple[str, ...]:
     """The key `name`: an array of distinct instrument IDs, in the configured order."""
-    if not (isinstance(value, tuple) and all(isinstance(i, str) for i in value)):
+    if not isinstance(value, tuple) or not all(isinstance(i, str) for i in value):
         raise ValueError(f"{name} must be an array of instrument IDs, got {value!r}")
-    ids = tuple(str(i) for i in value)
+    ids = tuple(i for i in value if isinstance(i, str))
     if len(set(ids)) != len(ids):
         raise ValueError(f"{name} must hold distinct instrument IDs, got {value!r}")
     return ids
@@ -133,16 +133,21 @@ def check_hedge_window(selection: PairSelectionParams, min_observations: int) ->
                 )
 
 
-def select(tests: Sequence[CointegrationTest | None], max_p_value: Decimal) -> int | None:
-    """The index of the selected candidate pair, or None if none passes.
+def select(
+    tests: Sequence[CointegrationTest | None], max_p_value: Decimal
+) -> tuple[int, CointegrationTest] | None:
+    """The index and test of the selected candidate pair, or None if none passes.
 
     `tests` holds one test per candidate pair, in candidate-pair order, None for a pair
     without a valid level fit. A pair passes with p-value <= `max_p_value`; the selected one
     has the lowest p-value, ties broken by the lower statistic, then by candidate-pair
     order."""
     passing = [
-        (test.p_value, test.statistic, k)
+        (test.p_value, test.statistic, k, test)
         for k, test in enumerate(tests)
         if test is not None and test.p_value <= max_p_value
     ]
-    return min(passing)[2] if passing else None
+    if not passing:
+        return None
+    _, _, index, test = min(passing, key=lambda candidate: candidate[:3])
+    return index, test

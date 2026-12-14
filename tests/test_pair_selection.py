@@ -40,7 +40,7 @@ from tests.synthetic_pair import weekdays
 from tests.synthetic_snapshots import build_snapshot
 from tests.test_pairs_trading import open_record, open_weights
 from windtunnel.components.strategy import ResidualPairsTrading
-from windtunnel.components.strategy.features import CointegrationTest
+from windtunnel.components.strategy.features import CointegrationTest, LevelFit
 from windtunnel.components.strategy.pair_selection import select
 from windtunnel.kernel import (
     ComponentConfig,
@@ -363,7 +363,7 @@ def test_an_open_carries_the_legs_and_hedge_ratio_of_the_selected_pair(run_05: T
     assert pairs_seen == {1, 2}
 
 
-# --- T5: an empty selection (P7b) ---------------------------------------------------------
+# --- T5: an empty selection (D8 on #318) ---------------------------------------------------------
 #
 # With `max_p_value` 0.02 the refits of 2026-05-29 and 2026-06-12 test their pairs and none
 # passes (min p 0.1209 and 0.1365). Each is adopted with the empty selection: `fit` valid
@@ -569,18 +569,20 @@ def test_a_gap_in_an_unselected_eligible_instrument_invalidates_the_session_for_
 def test_a_pair_passes_with_a_p_value_equal_to_the_threshold(
     p_value: float, max_p_value: str, expected: int | None
 ) -> None:
-    tests = [CointegrationTest(1.0, 50, 1.0, p_value)]
-    assert select(tests, Decimal(max_p_value)) == expected
+    tests = [CointegrationTest(LevelFit(1.0, 0.0, 1.0), 50, 1.0, p_value)]
+    chosen = select(tests, Decimal(max_p_value))
+    assert (None if chosen is None else chosen[0]) == expected
 
 
 def test_ties_in_the_p_value_go_to_the_lower_statistic_then_the_earlier_pair() -> None:
     tests = [
-        CointegrationTest(1.0, 50, -3.0, 0.01),
-        CointegrationTest(1.0, 50, -4.0, 0.01),
-        CointegrationTest(1.0, 50, -4.0, 0.01),
+        CointegrationTest(LevelFit(1.0, 0.0, 1.0), 50, -3.0, 0.01),
+        CointegrationTest(LevelFit(1.0, 0.0, 1.0), 50, -4.0, 0.01),
+        CointegrationTest(LevelFit(1.0, 0.0, 1.0), 50, -4.0, 0.01),
         None,
     ]
-    assert select(tests, Decimal("0.05")) == 1
+    chosen = select(tests, Decimal("0.05"))
+    assert chosen is not None and chosen[0] == 1
 
 
 # --- T9: `levels` and `factor_fit` per eligible instrument in the configured order -------

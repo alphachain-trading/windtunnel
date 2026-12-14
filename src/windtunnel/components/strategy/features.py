@@ -459,14 +459,19 @@ def fit_levels(
 
 @dataclass(frozen=True, slots=True)
 class CointegrationTest:
-    """An Engle-Granger test of one candidate pair: the level fit's hedge ratio, the number
-    of valid levels it used, the augmented Dickey-Fuller statistic of the spread and its
-    MacKinnon p-value."""
+    """An Engle-Granger test of one candidate pair: its level fit, the number of valid
+    levels it used, the augmented Dickey-Fuller statistic of the spread and its MacKinnon
+    p-value."""
 
-    hedge_ratio: float
+    level_fit: LevelFit
     observations: int
     statistic: float
     p_value: float
+
+    @property
+    def hedge_ratio(self) -> float:
+        """The level fit's hedge ratio."""
+        return self.level_fit.hedge_ratio
 
 
 def engle_granger(
@@ -494,7 +499,7 @@ def engle_granger(
         adfuller(residual, maxlag=lags, autolag=None, regression="n", result_object=False)[0]
     )
     p_value = float(mackinnonp(statistic, regression="c", N=2))
-    return CointegrationTest(fit.hedge_ratio, len(rows), statistic, p_value)
+    return CointegrationTest(fit, len(rows), statistic, p_value)
 
 
 def spread(
