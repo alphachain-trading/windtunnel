@@ -33,7 +33,8 @@ stands in for the plan approval other instructions ask for; the draft PR of Flow
 is the PR that CONTRIBUTING.md#quality opens after the review: its final body is set in
 step 10; the merge stays with the owner.
 
-Suitable: a `p1`–`p3` issue without `wayfinder:*`, whose text and decision comments say
+Suitable: a `p1`–`p3` issue without `wayfinder:*` or `needs-triage` (issues filed by agents
+carry it until the owner has triaged them), whose text and decision comments say
 what to build; in `supervised`, an open question may instead be settled by asking the
 owner. Not suitable: open design questions in `autonomous`, golden-run or stored-format
 changes.
@@ -253,8 +254,9 @@ or NOT ADDRESSED, new breakage in the fix diff only. At most three rounds per lo
 A finding the author rejects needs a ruling by the controller, recorded as a decision;
 silent discards are forbidden. The controller never fixes anything itself.
 
-Findings outside the task: the controller files them as CLAUDE.md says; an unproven
-suspicion goes only into the report.
+Findings outside the task: the controller files them as CLAUDE.md says, each with a
+realistic scenario, not only a reachable edge case; an unproven suspicion or an edge case
+without such a scenario goes only into the report.
 
 ## Planner
 
@@ -323,7 +325,12 @@ unchanged. A run that stops early ends its ledger as
 
 ## Next step
 
-Recommend one issue to continue with, reasoned from native GitHub data (priorities,
-blockers, milestone, `deferred` triggers), with the models and whether it suits the
-autopilot and in which mode. A missing relation or priority is a triage finding to
-report, not a gap to fill by guessing. The owner decides.
+Recommend one ready issue (open, no open blocker, neither `needs-triage` nor `deferred`)
+from the current milestone, the open one on GitHub, by priority, then blocked-by order,
+reasoned from native GitHub data. If no milestone or more than one is open, say so and ask
+the owner. Outside the milestone only a fix for a silent wrong result or a near-miss on
+`main` qualifies. If the milestone has no ready issue, say so and ask the owner; do not
+fall back to the backlog. State in one line how the issue advances the milestone, the
+models, and whether it suits the autopilot and in which mode. A missing relation or
+priority, or a `deferred` issue whose trigger is met, is a triage finding to report, not a
+gap to fill by guessing. The owner decides.
