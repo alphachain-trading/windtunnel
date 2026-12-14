@@ -79,7 +79,7 @@ def open_weights(tmp_path_factory: pytest.TempPathFactory) -> list[Weights]:
                 component="windtunnel.components.strategy:ResidualPairsTrading",
                 refit_schedule=RefitSchedule.LAST_SESSION_OF_ISO_WEEK,
                 params={
-                    "pair": (A, B),
+                    "pair_selection": {"kind": "fixed", "pair": (A, B)},
                     "factor_model": {
                         "kind": "wls",
                         "factors": (MARKET, SECTOR),

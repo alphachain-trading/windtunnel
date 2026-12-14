@@ -108,7 +108,7 @@ def run_config(snapshot_id: str) -> RunConfig:
                 refit_schedule=RefitSchedule.LAST_SESSION_OF_ISO_WEEK,
                 params={
                     # The first instrument is the reference leg of the spread.
-                    "pair": ("V", "MA"),
+                    "pair_selection": {"kind": "fixed", "pair": ("V", "MA")},
                     "factor_model": {
                         "kind": "wls",
                         "factors": ("SPY", "XLF"),

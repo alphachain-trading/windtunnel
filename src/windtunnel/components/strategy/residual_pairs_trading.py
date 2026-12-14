@@ -83,6 +83,10 @@ from windtunnel.components.strategy.features import (
     valid_sessions,
     window_cumulative_residual_returns,
 )
+from windtunnel.components.strategy.pair_selection import (
+    PairSelectionParams,
+    pair_selection_param,
+)
 from windtunnel.components.strategy.pair_signal import (
     FIT,
     FIT_SCHEMA,
@@ -95,7 +99,6 @@ from windtunnel.components.strategy.pair_signal import (
     exit_z_param,
     fit_record,
     hedge_param,
-    pair_param,
     pair_trace_kinds,
     z_score_param,
 )
@@ -116,7 +119,7 @@ from windtunnel.strategy_interface import (
 )
 
 _KEYS: Final = frozenset(
-    {"pair", "factor_model", "hedge", "z_score", "entry_conditions", "exit_z", "exits"}
+    {"pair_selection", "factor_model", "hedge", "z_score", "entry_conditions", "exit_z", "exits"}
 )
 _LEVELS: Final = "levels"
 _FACTOR_FIT: Final = "factor_fit"
@@ -141,7 +144,7 @@ _TRACE_KINDS: Final[Mapping[str, TraceSchema]] = {
 class _Params:
     """The parsed parameters."""
 
-    pair: tuple[str, str]
+    pair_selection: PairSelectionParams
     factor_model: FactorModelParams
     hedge: HedgeParams
     z_score: ZScoreParams
@@ -152,8 +155,8 @@ class _Params:
 
 def _parse(params: Mapping[str, ParamValue]) -> _Params:
     check_param_keys(params, _KEYS)
-    pair = pair_param(params["pair"])
-    factor_model = factor_model_param(params["factor_model"], pair)
+    pair_selection = pair_selection_param(params["pair_selection"])
+    factor_model = factor_model_param(params["factor_model"], pair_selection.eligible)
     hedge = hedge_param(params["hedge"])
     # The hedge window lies inside the factor window, which spans factor_model.lookback + 1
     # sessions (D9 on #212).
@@ -166,7 +169,13 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
     conditions = entry_conditions(params["entry_conditions"])
     exit_z = exit_z_param(params["exit_z"], conditions)
     return _Params(
-        pair, factor_model, hedge, z_score, conditions, exit_z, exit_specs(params["exits"])
+        pair_selection,
+        factor_model,
+        hedge,
+        z_score,
+        conditions,
+        exit_z,
+        exit_specs(params["exits"]),
     )
 
 
@@ -271,7 +280,7 @@ class ResidualPairsTrading:
     def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
         p = _parse(params)
         return {
-            "pair": p.pair,
+            "pair_selection": p.pair_selection.normalized(),
             "factor_model": p.factor_model.normalized(),
             "hedge": p.hedge.normalized(),
             "z_score": p.z_score.normalized(),
@@ -282,7 +291,7 @@ class ResidualPairsTrading:
 
     def __init__(self, params: Mapping[str, ParamValue]) -> None:
         p = _parse(params)
-        self._pair = (Instrument(p.pair[0]), Instrument(p.pair[1]))
+        self._pair = (Instrument(p.pair_selection.pair[0]), Instrument(p.pair_selection.pair[1]))
         self._factors = tuple(Instrument(f) for f in p.factor_model.factors)
         self._instruments = (*self._pair, *self._factors)
         self._lookback = p.factor_model.lookback

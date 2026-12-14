@@ -295,7 +295,7 @@ def hedge(**changes: Any) -> dict[str, Any]:
 
 def params(two_factors: bool = False, **changes: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
-        "pair": ["BBB", "AAA"],
+        "pair_selection": {"kind": "fixed", "pair": ["BBB", "AAA"]},
         "factor_model": factor_model(two_factors),
         "hedge": hedge(),
         "z_score": {"kind": "frozen"},
@@ -1240,7 +1240,7 @@ def test_parameters_other_than_exactly_the_keys_fail_before_the_run_id(
     snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
     message = (
         "parameters must be exactly ['entry_conditions', 'exit_z', 'exits', 'factor_model', "
-        f"'hedge', 'pair', 'z_score'], got {sorted(strategy_params)}"
+        f"'hedge', 'pair_selection', 'z_score'], got {sorted(strategy_params)}"
     )
     with pytest.raises(
         RunConfigError,

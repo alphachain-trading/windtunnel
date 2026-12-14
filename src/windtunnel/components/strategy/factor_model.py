@@ -73,7 +73,7 @@ class OlsFactorModel:
 type FactorModelParams = WlsFactorModel | OlsFactorModel
 
 
-def factor_model_param(value: ParamValue, pair: tuple[str, str]) -> FactorModelParams:
+def factor_model_param(value: ParamValue, pair: tuple[str, ...]) -> FactorModelParams:
     """The parameter group `factor_model` (module `param_groups`): `kind` `"wls"` (decay
     weights) or `"ols"` (unit weights, no `half_life`); `factors` a non-empty array of
     distinct instrument IDs, none of them a leg of `pair` (D4, D6 on #19); `lookback` an
@@ -88,7 +88,7 @@ def factor_model_param(value: ParamValue, pair: tuple[str, str]) -> FactorModelP
     )
 
 
-def _factor_model(group: Mapping[str, ParamValue], pair: tuple[str, str]) -> FactorModelParams:
+def _factor_model(group: Mapping[str, ParamValue], pair: tuple[str, ...]) -> FactorModelParams:
     factors = _factors(group["factors"], pair)
     lookback = int_param(group["lookback"], "lookback")
     min_observations = int_param(group["min_observations"], "min_observations")
@@ -117,7 +117,7 @@ def _check_return_type(return_type: ParamValue) -> None:
         raise ValueError(f"return_type must be one of {list(_RETURN_TYPES)}, got {return_type!r}")
 
 
-def _factors(value: ParamValue, pair: tuple[str, str]) -> tuple[str, ...]:
+def _factors(value: ParamValue, pair: tuple[str, ...]) -> tuple[str, ...]:
     """The key `factors`: a non-empty array of distinct instrument IDs, none of them a leg
     (D4, D6 on #19). Refuses anything else with a `ValueError`."""
     if not (isinstance(value, tuple) and value and all(isinstance(i, str) for i in value)):
