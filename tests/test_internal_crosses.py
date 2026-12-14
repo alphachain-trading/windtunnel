@@ -16,7 +16,9 @@ import pytest
 
 from tests.components.misrouting_backend import (
     DoubledCrossSettlementBackend,
+    DoubledDecisionBackend,
     DroppedCrossSettlementBackend,
+    EarlyCrossSettlementBackend,
 )
 from tests.cost_configs import commission, slippage
 from tests.test_intent_book_feedback import (
@@ -619,5 +621,40 @@ def test_a_misrouted_cross_settlement_fails_the_run(
         ((S1, (open_("x", ("AAA", -1.0)), open_("y", ("AAA", 1.0)))),),
         (),
         message,
+        backend="misrouting",
+    )
+
+
+def test_a_cross_recorded_after_its_decision_settled_fails_the_run(
+    data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #118: a decision's crosses are recorded before they settle. A backend that settles
+    # them ahead of the decision breaks that order; the run fails at the recording, not
+    # later at a second settlement.
+    monkeypatch.setitem(BACKENDS, "misrouting", EarlyCrossSettlementBackend)
+    run_fails(
+        data_root,
+        constant("AAA", 10.0),
+        ((S1, (open_("x", ("AAA", -1.0)), open_("y", ("AAA", 1.0)))),),
+        (),
+        "recorded after the crosses of",
+        backend="misrouting",
+    )
+
+
+def test_a_second_record_of_an_intent_in_one_session_fails_the_run(
+    data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #118: an intent's records come in strictly increasing sessions. A backend that
+    # decides S2 twice records the update of x twice in S2. The same weight and strength
+    # give the same target, so no allocation is left unsettled in the second call's
+    # intent book.
+    monkeypatch.setitem(BACKENDS, "misrouting", DoubledDecisionBackend)
+    run_fails(
+        data_root,
+        constant("AAA", 10.0),
+        ((S1, (open_("x", ("AAA", 1.0)),)), (S2, (update("x", ("AAA", 1.0)),))),
+        (),
+        r"record of .* after one on",
         backend="misrouting",
     )
