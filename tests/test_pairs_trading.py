@@ -2218,24 +2218,27 @@ def assert_reversal_row(
     fit_id: str | None = None,
 ) -> None:
     """One `z_reversal` row (min_decline 0). `passed` None marks a decision whose z-score is
-    zero up to rounding: the sign of that noise decides the side of the decline, so only its
-    magnitude (or an exact 0) is expected and `passed` must follow the recorded decline."""
-    if passed is None:
-        assert decline is not None
-        assert abs(row["z_score"]) < 1e-9  # type: ignore[arg-type]  # a float
-        # An exact zero z-score gives decline 0; a rounding residue gives +-|z_prev|.
-        assert abs(row["decline"]) in (0.0, pytest.approx(abs(decline), rel=REL))  # type: ignore[arg-type]  # a float
-        assert row["passed"] is (row["decline"] > 0)  # type: ignore[operator]  # a float
-        return
+    zero up to rounding: the sign of that residue decides the side of the decline, so the
+    decline is checked against the recorded floats and `passed` against the recorded decline,
+    not against a value that depends on the platform."""
     if previous is None:
         assert row["previous_z_score"] is None
     else:
         assert row["previous_z_score"] == pytest.approx(previous, rel=REL, abs=1e-9)
-    if decline is None:
-        assert row["decline"] is None
+    if passed is None:
+        z, recorded_previous, recorded = row["z_score"], row["previous_z_score"], row["decline"]
+        assert isinstance(z, float)
+        assert isinstance(recorded_previous, float)
+        assert isinstance(recorded, float)
+        assert abs(z) < 1e-9
+        assert recorded == ((z > 0) - (z < 0)) * (recorded_previous - z)
+        assert row["passed"] is (recorded > 0)
     else:
-        assert row["decline"] == pytest.approx(decline, rel=REL, abs=1e-9)
-    assert row["passed"] is passed
+        if decline is None:
+            assert row["decline"] is None
+        else:
+            assert row["decline"] == pytest.approx(decline, rel=REL, abs=1e-9)
+        assert row["passed"] is passed
     if fit_id is not None:
         assert row["fit_id"] == fit_id
 

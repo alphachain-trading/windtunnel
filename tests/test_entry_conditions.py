@@ -3,6 +3,7 @@ condition's `evaluate`. The values are exactly representable, so the declines ar
 
 from __future__ import annotations
 
+import math
 from decimal import Decimal
 from typing import Any, Final
 
@@ -74,3 +75,10 @@ def test_the_parser_gives_the_decimal_min_decline() -> None:
     (_, reversal) = entry_conditions((Z_THRESHOLD, {"kind": "z_reversal", "min_decline": "0.25"}))
     params: Any = reversal.normalized()
     assert params == {"kind": "z_reversal", "min_decline": Decimal("0.25")}
+
+
+@pytest.mark.parametrize("previous", [-1.5, 1.5])
+def test_z_reversal_records_an_exact_zero_decline_as_positive_zero(previous: float) -> None:
+    passed, decline = evaluate_reversal("0", 0.0, previous)
+    assert (passed, decline) == (False, 0.0)
+    assert math.copysign(1.0, decline) == 1.0

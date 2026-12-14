@@ -14,9 +14,11 @@ kinds so far:
   `hedge` fit, from that session's own window (ADR 0010; #304): the decline points toward
   the mean on the side being opened. `min_decline = 0` asks only that the z-score moved
   toward the mean. A crossing of the mean fails (z -3.0 to +2.5 gives -5.5; +3.0 to -2.5
-  gives -5.5), and at z = 0 the decline is 0, so the condition fails. Without a z-score of
-  the previous session it fails, with null `previous_z_score` and `decline`. It is a test on
-  a signal (glossary: Signal).
+  gives -5.5), and at z = 0 the decline is 0 (recorded as +0.0), so the condition fails. At
+  a z-score at the mean up to rounding, the recorded decline and `passed` follow the sign of
+  the residue; no entry can open there, since `z_threshold` is required with `entry_z` > 0.
+  Without a z-score of the previous session it fails, with null `previous_z_score` and
+  `decline`. It is a test on a signal (glossary: Signal).
 - `kind = "cost_filter"`: `min_gain_cost_ratio`, a Decimal > 0, and `expected_holding_days`,
   an int >= 1 in calendar days (D2 on #297; not capped by an exit). Asks the cost estimate
   once per decision for the round trip of the legs the pair signal would open, held
@@ -171,8 +173,9 @@ class ZReversal:
     def evaluate(self, entry: EntryInput) -> Evaluated:
         previous = entry.previous_z_score
         z = entry.z_score
-        # sign(z) * (z_prev - z): positive toward the mean on z's side, negative across it.
-        decline = None if previous is None else ((z > 0) - (z < 0)) * (previous - z)
+        # sign(z) * (z_prev - z): positive toward the mean on z's side, negative across it;
+        # `+ 0.0` records an exact zero as +0.0, not -0.0.
+        decline = None if previous is None else ((z > 0) - (z < 0)) * (previous - z) + 0.0
         # Decimal on the left: Python compares it with a float exactly (#161). Without a
         # previous z-score the condition fails.
         passed = decline is not None and self.min_decline < decline
