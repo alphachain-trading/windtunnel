@@ -258,10 +258,11 @@ def _build_from_responses(
 
 PREPARATIONS: dict[str, Callable[[Path, Path, pytest.MonkeyPatch], pa.Table]] = {
     "yfinance_snapshot": _prepare_yfinance_snapshot,
+    "financials_snapshot": _prepare_yfinance_snapshot,
 }
 
 # Demos that build a snapshot and execute no run.
-SNAPSHOT_ONLY = frozenset({"yfinance_snapshot"})
+SNAPSHOT_ONLY = frozenset({"yfinance_snapshot", "financials_snapshot"})
 
 
 @dataclass(frozen=True, slots=True)
