@@ -13,6 +13,13 @@ z-score are those of the spread at the valid sessions of a window: `"rolling"` m
 sample standard deviation (ddof 1); `"ewm"` the weighted mean and the weighted variance with
 the reliability-weight correction V1² / (V1² - V2) and weights 0.5^(age / `half_life`), age
 in calendar sessions to the window's last session (D12, D13 on #212).
+
+The Engle-Granger test (#318; Engle and Granger 1987) tests the spread of the level fit for
+a unit root: the augmented Dickey-Fuller statistic of the demeaned spread, without constant
+and with a fixed number of lags, and its p-value from MacKinnon's (1994) response surface
+for two variables and a constant. Both come from statsmodels' building blocks (`adfuller`,
+`mackinnonp`), the algorithm of its `coint`; the level fit is windtunnel's own, so the
+tested spread is the traded one.
 """
 
 from __future__ import annotations
@@ -23,6 +30,8 @@ from typing import NewType
 
 import numpy as np
 from numpy.typing import NDArray
+from statsmodels.tsa.adfvalues import mackinnonp  # type: ignore[import-untyped]  # statsmodels ships no type information
+from statsmodels.tsa.stattools import adfuller  # type: ignore[import-untyped]  # statsmodels ships no type information
 
 from windtunnel.kernel import Instrument, Session
 from windtunnel.strategy_interface import BarField, DataView
@@ -445,6 +454,46 @@ def fit_levels(
     if standard_deviation == 0:
         return None
     return LevelFit(hedge_ratio, float(spread.mean()), standard_deviation)
+
+
+@dataclass(frozen=True, slots=True)
+class CointegrationTest:
+    """An Engle-Granger test of one candidate pair: the level fit's hedge ratio, the number
+    of valid levels it used, the augmented Dickey-Fuller statistic of the spread and its
+    MacKinnon p-value."""
+
+    hedge_ratio: float
+    observations: int
+    statistic: float
+    p_value: float
+
+
+def engle_granger(
+    levels: NDArray[np.float64], valid: NDArray[np.bool_], lags: int, min_observations: int
+) -> CointegrationTest | None:
+    """The Engle-Granger test of the first leg's level against the second's over a window, or
+    None if its level fit (`fit_levels`) is invalid (#318).
+
+    `levels` holds one row per session and one column per leg (first, second), `valid` the
+    sessions to use. Step 1 is the level fit: OLS with intercept of the first leg on the
+    second. Step 2 is the augmented Dickey-Fuller regression without constant on the spread
+    minus the level fit's mean at the valid sessions, with `lags` lagged differences (not
+    chosen by an information criterion), consecutive valid sessions treated as consecutive.
+    The p-value is MacKinnon's (1994) asymptotic one for two variables with a constant.
+
+    The caller keeps `min_observations` at least 2 · `lags` + 3: below that, the regression
+    has no degrees of freedom and statsmodels raises.
+    """
+    fit = fit_levels(levels, valid, min_observations)
+    if fit is None:
+        return None
+    rows = levels[valid]
+    residual = rows[:, 0] - fit.hedge_ratio * rows[:, 1] - fit.mean
+    statistic = float(
+        adfuller(residual, maxlag=lags, autolag=None, regression="n", result_object=False)[0]
+    )
+    p_value = float(mackinnonp(statistic, regression="c", N=2))
+    return CointegrationTest(fit.hedge_ratio, len(rows), statistic, p_value)
 
 
 def spread(
