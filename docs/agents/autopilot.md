@@ -256,7 +256,11 @@ silent discards are forbidden. The controller never fixes anything itself.
 
 Findings outside the task: the controller files them as CLAUDE.md says, each with a
 realistic scenario, not only a reachable edge case; an unproven suspicion or an edge case
-without such a scenario goes only into the report.
+without such a scenario goes only into the report. Another instance of the issue's
+mechanism that a reviewer finds stays in the run if its fix is small (the same kind of
+change in another place, without a further design choice): it enters the fix loop; the
+widening is a trigger-4 case (Modes), recorded as a decision (ledger `Decision:`, decision
+comment as in step 5).
 
 ## Planner
 
@@ -267,13 +271,19 @@ controller's issue comments assign D-numbers); tests with the fault variant each
 mutation probes; parallel texts (`git grep`); implicit checks; existing test expectations
 that change; expected values from an independent scratch script (script in the plan). Run
 scratch code only outside the repo or in a separate `git worktree`. Do not create the
-branch.
+branch. For a bug, search open and closed issues for its mechanism (CLAUDE.md); if an earlier
+issue had the same one, the plan fixes the whole class, or, if that is beyond the issue, the
+status is `UNSUITABLE` with the request to rewrite the issue as a class-level issue first
+(one mechanism, three issues:
+[#259](https://github.com/alphachain-trading/windtunnel/issues/259),
+[#267](https://github.com/alphachain-trading/windtunnel/issues/267),
+[#313](https://github.com/alphachain-trading/windtunnel/issues/313)).
 
 ## Reviewer
 
 Pass A, step 1: from `issue.md`, the ADRs and the code, write `prep-A.md`: risks, values
 to recompute, plausible fault variants, before seeing the plan. Step 2: review
-`plan.md` against `prep-A.md` and checklist section A. Pass B: review the branch
+`plan.md` against `prep-A.md`, checklist section A and the class rule of Planner. Pass B: review the branch
 against checklist sections B, C and windtunnel; run the test-ID diff and the greps of
 section C yourself.
 
