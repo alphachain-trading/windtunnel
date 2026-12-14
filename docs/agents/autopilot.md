@@ -324,8 +324,8 @@ never merge.
   state; if not, what has to be undone by hand. If the PR is closed unmerged: comment
   "superseded, PR closed unmerged" on the issue.
 - **Phase durations**: the output of `python scripts/phase_durations.py
-  .autopilot/<n>/ledger.md`, run in the main checkout, pasted
-unchanged. A run that stops early ends its ledger as
+  <absolute path of .autopilot/<n>/ledger.md>`, run in the run's worktree, pasted
+  unchanged. A run that stops early ends its ledger as
   Workspace and ledger says and puts the table in its report too.
 - **Effects outside the PR**: every GitHub write, with links.
 - **Reviewer**: findings of passes A and B and what happened to each.
