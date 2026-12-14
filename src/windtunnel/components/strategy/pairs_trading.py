@@ -190,7 +190,6 @@ class PairsTrading:
         self._pair = (Instrument(p.pair[0]), Instrument(p.pair[1]))
         self._lookback, self._min_observations = p.hedge.lookback, p.hedge.min_observations
         self._min_history = max(p.hedge.min_observations, p.z_score.min_levels)
-        self._z_score_sessions = p.z_score.sessions
         self._trace_kinds = pair_trace_kinds(_TRACE_KINDS, p.entry_conditions)
         self._signal = PairSignal[_FittedState](
             self._pair, p.z_score, p.entry_conditions, p.exit_z, p.exits
@@ -228,9 +227,10 @@ class PairsTrading:
         first."""
         # The log total-return indices do not depend on the fitted state, so one
         # computation serves the levels and both z-scores (D3 on #226). The pair signal asks
-        # for the z-score window, `z_score.sessions` sessions, the window computed here.
+        # for the z-score window and the session before it, `signal.sessions` sessions, the
+        # window computed here.
         logs, valid = log_total_return_index(
-            total_return_index(ctx.data_view, self._pair)[-self._z_score_sessions :]
+            total_return_index(ctx.data_view, self._pair)[-self._signal.sessions :]
         )
         for leg, level in zip(self._pair, logs[-1], strict=True):
             # NaN where `log_total_return_index` masks the session as invalid for the pair.

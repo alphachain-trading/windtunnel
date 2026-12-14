@@ -8,8 +8,10 @@ feature functions in module `features` (ADR 0010; #296), composed here. The para
 
 The z-score of a decision session is (s - mean) / standard deviation under a fitted state
 (D5 on #212; #215). Its user supplies, under a given fitted state, both legs' levels over the
-last n calendar sessions up to and including the decision session and their validity; the
-spread takes the fitted state's β.
+last n + 1 calendar sessions up to and including the decision session and their validity: the
+z-score window and the session before it (the entry condition `z_reversal` reads the previous
+session's z-score, #304). The decision's z-score reads the last n of them; the spread takes
+the fitted state's β.
 - `"frozen"`: n is 1, mean and standard deviation are the level fit's.
 - `"rolling"`: n is `lookback`; mean and sample standard deviation (ddof 1) of the spread
   at the valid sessions of the window, recomputed at every decision.
@@ -408,8 +410,8 @@ class FittedState(Protocol):
     def strategy_reference(self, mean: float, standard_deviation: float) -> str: ...
 
 
-# Both legs' levels over the last n calendar sessions up to and including the decision
-# session under a fitted state, one row per session, and the validity mask.
+# Both legs' levels over the last n + 1 calendar sessions (`PairSignal.sessions`) up to and
+# including the decision session under a fitted state, one row per session, and the validity mask.
 type LevelsOf[F] = Callable[[F, int], tuple[NDArray[np.float64], NDArray[np.bool_]]]
 
 
@@ -519,15 +521,21 @@ class PairSignal[F: FittedState]:
         """The current fitted state, None before the first valid refit."""
         return self._fitted
 
+    @property
+    def sessions(self) -> int:
+        """The calendar sessions of levels a decision needs: the z-score window and the
+        session before it."""
+        return self._z_score.sessions + 1
+
     def refit(self, fitted: F | None) -> None:
         """Replace the fitted state by a valid refit's; None, an invalid refit, keeps it."""
         if fitted is not None:
             self._fitted = fitted
 
     def decide(self, ctx: DecisionContext, levels_of: LevelsOf[F]) -> Sequence[Intent]:
-        """The intents of a decision. `levels_of` gives both legs' levels over the last n
-        calendar sessions up to and including the decision session under a fitted state,
-        and their validity; it is called at most twice: under the current fitted state, if
+        """The intents of a decision. `levels_of` gives both legs' levels over the last n + 1
+        calendar sessions (`sessions`) up to and including the decision session under a fitted
+        state, and their validity; it is called at most twice: under the current fitted state, if
         there is one, and under the active intent's, unless that intent is being unwound.
         The decision's two z-scores come first; the rules then decide from them, and the
         `signal` record is written after the intents are fixed (D1 on #226)."""
@@ -538,13 +546,13 @@ class PairSignal[F: FittedState]:
             (entry,) = active
         unwinding = entry is not None and _unwinding(entry)
         fitted = self._fitted
-        entry_z = None if fitted is None else self._z(fitted, levels_of)
+        entry_z, previous_z = (None, None) if fitted is None else self._zs(fitted, levels_of)
         # Every entry condition, at every decision with an entry z-score; once, so the
         # records reuse the values (D2 on #225).
         conditions = (
             None
             if fitted is None or entry_z is None
-            else self._evaluate_conditions(ctx, fitted, entry_z)
+            else self._evaluate_conditions(ctx, fitted, entry_z, previous_z)
         )
         exit_z = None
         if entry is not None and not unwinding:
@@ -554,11 +562,14 @@ class PairSignal[F: FittedState]:
         self._record(ctx, entry, entry_z, conditions, exit_z, evaluation, intents)
         return intents
 
-    def _evaluate_conditions(self, ctx: DecisionContext, fitted: F, z: _ZScore) -> EntryEvaluation:
-        """Every entry condition on the entry z-score `z`, with the legs the entry rule
-        would open on the side of `z`."""
+    def _evaluate_conditions(
+        self, ctx: DecisionContext, fitted: F, z: _ZScore, previous_z: _ZScore | None
+    ) -> EntryEvaluation:
+        """Every entry condition on the entry z-score `z` and the previous session's
+        `previous_z`, with the legs the entry rule would open on the side of `z`."""
         entry = EntryInput(
             z_score=z.value,
+            previous_z_score=None if previous_z is None else previous_z.value,
             spread=z.spread,
             mean=z.mean,
             fit_id=str(fitted.hedge.fit_id),
@@ -593,10 +604,37 @@ class PairSignal[F: FittedState]:
             return self._evaluate_exit(ctx, entry, exit_z)
         return self._evaluate_entry(entry_z, conditions)
 
+    def _z_before(
+        self,
+        fitted: F,
+        levels: NDArray[np.float64],
+        valid: NDArray[np.bool_],
+        sessions_before: int,
+    ) -> _ZScore | None:
+        """The z-score of the session `sessions_before` sessions before the last row of
+        `levels` under `fitted`, from its own window: the last n rows up to it. The one place
+        that slices the window, for the decision's z-score (0) and the previous session's (1)."""
+        n = self._z_score.sessions
+        last = len(levels) - sessions_before
+        return _z_score_of(self._z_score, fitted.hedge, levels[:last][-n:], valid[:last][-n:])
+
     def _z(self, fitted: F, levels_of: LevelsOf[F]) -> _ZScore | None:
         """The decision session's z-score under `fitted`, or None."""
-        levels, valid = levels_of(fitted, self._z_score.sessions)
-        return _z_score_of(self._z_score, fitted.hedge, levels, valid)
+        levels, valid = levels_of(fitted, self.sessions)
+        return self._z_before(fitted, levels, valid, 0)
+
+    def _zs(self, fitted: F, levels_of: LevelsOf[F]) -> tuple[_ZScore | None, _ZScore | None]:
+        """The decision session's z-score under `fitted` and the previous calendar
+        session's under the same fitted state, each from its own window of the last n
+        sessions, by the same function (ADR 0010); None where there is none. The previous
+        one is None without the decision's."""
+        levels, valid = levels_of(fitted, self.sessions)
+        z = self._z_before(fitted, levels, valid, 0)
+        if z is None:
+            return None, None
+        # `levels` holds at least two rows: a data view holds at least `min_history` >= 3
+        # sessions and `levels_of` returns min(n + 1, len(view)) rows.
+        return z, self._z_before(fitted, levels, valid, 1)
 
     def _evaluate_exit(
         self, ctx: DecisionContext, entry: IntentBookEntry, z: _ZScore | None

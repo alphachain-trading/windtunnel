@@ -957,6 +957,52 @@ def test_a_rolling_z_score_reaches_before_the_factor_window_with_the_frozen_mode
     assert_fit(parsed, day(13), CASES["a"][2][0], 0.0010316479475765432, 0.0027354083107203756)
 
 
+# `z_reversal` (#304) under the same design: the previous calendar session's z-score is
+# computed from its own window, so it equals the `signal` z-score of that session wherever
+# both are under one `factor_model` fit. On 03-16 z crosses the mean (03-13 +0.516, 03-16 -2.320;
+# decline -2.84), so the open of the test above does not happen; from 03-17 |z| < 2 until the end.
+def test_z_reversal_composes_for_residual_pairs_trading(data_root: Path) -> None:
+    design = Design(CASE_A, STEPS_5, missing=NO_MKT_BAR_BEFORE, before=PRE_HISTORY)
+    snapshot_id = snapshot(data_root, design)
+    strategy_params = params(
+        z_score=ROLLING_10,
+        entry_conditions=[
+            {"kind": "z_threshold", "entry_z": "2"},
+            {"kind": "z_reversal", "min_decline": "0"},
+        ],
+    )
+    run_config = config(snapshot_id, day(25), strategy_params, history_start=PRE_HISTORY.first)
+    result = traced(data_root, run_config, frozenset({"signal", "z_reversal"}))
+    assert records(result.tables) == []
+    rows = result.trace["z_reversal"]
+    signals = {r["session"]: r for r in result.trace["signal"]}
+    sessions = [r["session"] for r in result.trace["signal"]]
+    compared = 0
+    for row in rows:
+        session = row["session"]
+        previous = signals.get(sessions[sessions.index(session) - 1])
+        if (
+            previous is None
+            or previous["fit_session"] != signals[session]["fit_session"]
+            or previous["z_score"] is None
+        ):
+            continue
+        assert row["previous_z_score"] == pytest.approx(previous["z_score"], rel=REL)
+        z, z_previous = row["z_score"], row["previous_z_score"]
+        assert isinstance(z, float)
+        assert isinstance(z_previous, float)
+        side = (z > 0) - (z < 0)
+        assert row["decline"] == pytest.approx(side * (z_previous - z), rel=REL, abs=1e-12)
+        compared += 1
+    assert compared >= 5
+    # 03-16: z crossed the mean from 03-13, so the condition fails where `z_threshold` passes.
+    on_16 = row_at(rows, day(16))
+    assert on_16["passed"] is False
+    assert isinstance(on_16["decline"], float)
+    assert on_16["decline"] < 0
+    assert row_at(result.trace["signal"], day(16))["side"] is None
+
+
 # Test 6: the pattern of test 4 under "rolling" with test 5's pre-history and a time stop of
 # 2 sessions. MKT has no bar on 03-16, 03-18 and 03-19: no entry on 03-16, open on 03-17
 # (z -2.356), no z-score exit on 03-18, time stop on 03-19. Positive controls: with MKT's
