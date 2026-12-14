@@ -1,6 +1,8 @@
 """The pair signal of the strategy library (#194), plain library code a strategy calls
 (ADR 0005); not a component path. Shared by the pair strategies, each of which supplies
-its own levels, one series per leg.
+its own levels, one series per leg, and whose fitted state holds the pair it trades: the
+legs of an `open` are the fitted state's pair, and an intent keeps the pair of its entry
+with the rest of its fitted state (glossary: Pair selection).
 
 The level fit, the spread, the moments of every kind of `z_score` and the z-score are
 feature functions in module `features` (ADR 0010; #296), composed here. The parameter groups

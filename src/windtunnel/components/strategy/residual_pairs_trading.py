@@ -1,46 +1,72 @@
 """ResidualPairsTrading, the StatArb pair strategy of milestone M2 (#195; epic #191).
 
-Pairs trading on the cumulative residual returns of the two legs against required
-factors (D4, D5, D14 on #19). A refit takes the last `factor_model.lookback` + 1 calendar
-sessions of the data view; a session is valid if both legs and every factor have a close
-> 0 (D11 on #19). Its returns are the log returns of the total-return index (D3 on #19; D1 on #195)
-between consecutive valid sessions, a multi-session return over invalid ones. Per leg one
+Pairs trading on the cumulative residual returns of the eligible instruments against
+required factors (D4, D5, D14 on #19). Its pair selection (module `pair_selection`; glossary:
+Pair selection) chooses at each refit the pair it trades from the candidate pairs of its
+eligible instruments: the configured pair under `"fixed"`, the pair with the lowest p-value
+of an Engle-Granger test among those that pass under `"engle_granger"` (#318). A refit
+takes the last `factor_model.lookback` + 1 calendar sessions of the data view; a session is
+valid if every eligible instrument and every factor has a close > 0 (D11 on #19; one mask
+for all, so a gap in one eligible instrument removes the session for every candidate pair).
+Its returns are the log returns of the total-return index (D3 on #19; D1 on #195) between
+consecutive valid sessions, a multi-session return over invalid ones.
+Per eligible instrument one
 weighted least-squares regression on a constant and the factors' returns with decay
 weights (`"wls"`) or unit weights (`"ols"`; the parameter group in module `factor_model`, the
 fit in module `features`); the cumulative residual
 returns start at 0 at the factor window's first valid session. Under `"ols"` the residuals
 of the window sum to 0, so the cumulative residual returns end at 0 at the anchor and, under
 a `"frozen"` z-score, the z-score at the anchor is -mean/sd of the level fit. The level fit
-runs on the cumulative residual returns in the hedge window: the last `hedge.lookback`
-calendar sessions, ending at the refit session.
+of a candidate pair runs on the cumulative residual returns in the hedge window: the last
+`hedge.lookback` calendar sessions, ending at the refit session. Under `"engle_granger"` the
+Engle-Granger test (module `features`) tests that same spread: the first leg of a candidate
+pair is the instrument listed earlier in `eligible`, the test is run once, in that
+orientation, with `lags` lagged differences and MacKinnon's (1994) asymptotic p-value.
 Those cumulative residual returns keep the factor window's origin (D6, D14 on #212; D2 on
 #214). The level fit, the spread, the moments and the z-score are feature functions (module
 `features`; ADR 0010), composed by the pair signal for every `z_score` kind; the decisions
 with the unwind policy and the exits come from the pair signal (module `pair_signal`; #194,
 #215), on the cumulative residual returns.
 
-The fitted state keeps one fit per fit name, `factor_model` (the constants and loadings) and
-`hedge` (the level fit), each with its fit ID (module `features`; ADR 0010), and the anchor:
-the factor window's last valid session and both legs' cumulative residual returns there. At a
+The fitted state keeps one fit per fit name, `factor_model` (the constants and loadings of
+every eligible instrument) and `hedge` (the level fit of the selected pair), each with its fit
+ID (module `features`; ADR 0010), the selected pair, and the anchor: the factor window's last
+valid session and the eligible instruments' cumulative residual returns there. Under
+`"engle_granger"` the pair selection is a fit of its own, `pair_selection`, with the fit ID
+`pair_selection-<refit session>` carried by the `cointegration` records. A pair selection with
+no pair (below) has no `hedge` fit; the strategy keeps the adopted `factor_model` fit and its
+anchor beside the pair signal's fitted state, so the `levels` records have values while no
+pair is selected. At a
 decision, the cumulative residual returns of a fitted state are anchored at its anchor over
 any span, with its constants and loadings, also before the factor window (D9, D14 on #212; D4
 on #215): at a valid session s at or after the anchor, the anchor cumulative residual return
 plus the residual returns that end after the anchor up to s; before the anchor, the anchor
 cumulative residual return minus the residual returns that end after s up to the anchor. The
 returns run between consecutive valid sessions, so an `open` freezes the
-whole model for its intent (D5 on #19; D8 on #18).
+whole model and its pair for its intent (D5 on #19; D8 on #18).
 
 Trace kinds (#272; D1, D3 on #236; #226), all written whatever the selection:
-- `levels`: per decision and leg (first leg first) `log_total_return_index`, the log of the
-  total-return index, and `cumulative_residual_return`, the leg's cumulative residual return
+- `levels`: per decision and eligible instrument (in the configured order)
+  `log_total_return_index`, the log of the total-return index, and
+  `cumulative_residual_return`, the instrument's cumulative residual return
   under the current fitted state (the entry z-score's); both None on a session that is not
   valid, the cumulative residual return None also before the first valid refit.
 - `fit`: the pair signal's (module `pair_signal`): one record per refit call, `valid` False
-  and three None values for an invalid refit.
-- `factor_fit`: one record per refit call, leg (first leg first) and factor (in factor
-  order): `constant` (the leg's, repeated per factor) and `loading`; None values for an
-  invalid refit.
-- `signal`: the pair signal's (module `pair_signal`; #226).
+  and three None values for an invalid refit; `valid` True with three None values for an
+  adopted empty selection.
+- `factor_fit`: one record per refit call, eligible instrument (in the configured order) and
+  factor (in factor order): `constant` (the instrument's, repeated per factor) and `loading`;
+  None values for an invalid refit.
+- `cointegration`, declared only under `"engle_granger"`: one record per refit call and
+  candidate pair, in candidate-pair order (lexicographic in `eligible` order): `fit_id` (the
+  `pair_selection` fit ID, also on an empty selection; None on a refit that is not adopted),
+  `first_leg`, `second_leg`, `hedge_ratio`, `observations` (the valid levels in the hedge
+  window), `statistic`, `p_value` and `selected`. The values are None for a pair without a
+  valid level fit and for every pair of a refit that is not adopted. The pair a `signal`
+  record traded is the `cointegration` record with `selected` True at `signal.fit_session`;
+  this join works only when `cointegration` is in the trace selection.
+- `signal`: the pair signal's (module `pair_signal`; #226); `fit_session` is None while no pair
+  is selected.
 - the kind of each configured entry condition (module `entry_conditions`; #297).
 """
 
@@ -280,10 +306,19 @@ class ResidualPairsTrading:
 
     Parameters, all required (ADR 0004, no defaults):
 
-    - `pair`: an array of two distinct instrument IDs; the first is the reference leg
-      with weight 1. IDs are opaque (ADR 0002).
+    - `pair_selection`: a table with `kind` (module `pair_selection`):
+      - `"fixed"`, with `pair`: an array of two distinct instrument IDs, the first the
+        reference leg with weight 1. Every refit selects this pair. IDs are opaque (ADR 0002).
+      - `"engle_granger"`, with `eligible`, an array of at least two distinct instrument IDs,
+        none of them a factor, in the order that fixes each candidate pair's first leg (kept
+        in the normalized parameters; sorting would change the results); `lags`, an int
+        >= 0; `max_p_value`, a `Decimal` (a str in TOML) with 0 < `max_p_value` <= 1.
+        `hedge.min_observations` must be >= 2 · `lags` + 3. The selected pair is the one with
+        the lowest p-value among those with p <= `max_p_value` (ties: the lower statistic,
+        then the earlier candidate pair); at most one pair per refit.
     - `factor_model`: a table with `kind` `"wls"` (decay weights) or `"ols"` (unit weights), and:
-      - `factors`: a non-empty array of distinct instrument IDs, none of them a leg. They
+      - `factors`: a non-empty array of distinct instrument IDs, none of them an eligible
+        instrument. They
         are required instruments and never traded (D6 on #19).
       - `return_type`: `"log"`, the only value so far (D1 on #195).
       - `lookback`: int, the regression window in returns: the last `lookback` + 1
@@ -314,8 +349,32 @@ class ResidualPairsTrading:
     instruments are the pair and the factors; the price basis is `split_adjusted`. A refit
     is valid with at least `factor_model.min_observations` returns in the factor window (D1
     on #214), a full-rank leg regression (D2 on #195) and a valid level fit with at least
-    `hedge.min_observations` levels in the hedge window (D8 on #161); otherwise the previous
-    fitted state stays, whatever the `z_score` kind (D20 on #212). A decision without a
+    `hedge.min_observations` levels in the hedge window (D8 on #161) for at least one
+    candidate pair; otherwise the previous fitted state stays (ADR 0005, amended by #16; glossary:
+    Refit), whatever the `z_score` kind (D20 on #212). A valid refit under `"engle_granger"`
+    at which no tested pair passes selects no pair: it is adopted, its `factor_model` fit
+    replaces the previous one, the previous pair is dropped, and there is no `open` until a later
+    refit selects a pair (the glossary entry Fitted state says "one per fit name"; after an empty
+    selection it holds no `hedge` fit). An intent opened earlier keeps its own fitted state and
+    its pair: it exits under them, also when a refit selects another pair or none, and while it
+    is active no other pair opens (the signal records `blocked` `active_intent`).
+
+    The test's numbers (#318). The test is on residual levels over the hedge window, with the
+    traded level fit. Its size under independent idiosyncratic random walks, measured with
+    2000 repetitions at nominal 0.05: 0.059-0.075 (OLS factor fit, 63 or 253 levels) and up
+    to 0.12 (WLS with half-life 126, 253 levels), from the factor regression's constant
+    (the cumulative residual returns are a bridge) and the asymptotic p-value. Power on the
+    synthetic factor pair (spread half-life 2 sessions, lags 1, p <= 0.05): 0.53 at 63, 0.98
+    at 126 and 1.00 at 253 levels; at half-life 10: 0.10, 0.17 and 0.52. With 45 independent
+    null pairs at 0.05, P(at least one passes) is 1 - 0.95^45, about 0.90; the expected number
+    of false passes is 45 · 0.05 = 2.25 whatever the dependence. `max_p_value` is a threshold
+    only: no multiple-testing correction is built in (under top-one selection Bonferroni and
+    Holm both select iff the lowest p-value is at most alpha / m, which `max_p_value`
+    expresses; it does not follow m = C(k, 2) when `eligible` changes). The size at 0.05 / 45
+    (about 0.0011) is not measured. The p-value is asymptotic (Stata's `egranger` reports
+    MacKinnon's 2010 finite-sample critical values instead). Legs that are almost affine
+    (#288) give a spread of rounding noise, a hugely negative statistic and p near 0, and
+    would win every refit; no guard exists, since it was not seen on real data. A decision without a
     z-score (a decision session that is not valid, or under `"rolling"` and `"ewm"` too few
     valid levels in the window or a constant spread there) gives no entry and no z-score
     exit; the unwind and the exit specs still act (#194).
