@@ -33,7 +33,8 @@ stands in for the plan approval other instructions ask for; the draft PR of Flow
 is the PR that CONTRIBUTING.md#quality opens after the review: its final body is set in
 step 10; the merge stays with the owner.
 
-Suitable: a `p1`–`p3` issue without `wayfinder:*`, whose text and decision comments say
+Suitable: a `p1`–`p3` issue without `wayfinder:*` or `needs-triage` (issues filed by agents
+carry it until the owner has triaged them), whose text and decision comments say
 what to build; in `supervised`, an open question may instead be settled by asking the
 owner. Not suitable: open design questions in `autonomous`, golden-run or stored-format
 changes.
@@ -45,13 +46,13 @@ controller dispatches; no subagent dispatches subagents.
 
 | Role | Runs as | Model | Writes |
 |---|---|---|---|
-| Controller | this session | owner's choice | ledger, decision comments, plan commit, draft PR, question comments, PR body with the report |
+| Controller | this session | owner's choice | ledger, the run's worktree (create, remove), decision comments, plan commit, draft PR, question comments, PR body with the report |
 | Planner | subagent | per issue | plan |
 | Reviewer | subagent, fresh per pass | Opus | preparation, review, question check |
 | Implementer | subagent | per issue | commits, `pr.md`, report |
 
-Every dispatch names the model explicitly, the role's section below, the input files and
-the output file. A subagent writes its full output to that file and returns only its
+Every dispatch names the model explicitly, the role's section below, the input files, the output file and, once it exists, the run's
+worktree by absolute path. A subagent writes its full output to that file and returns only its
 status, commits (if any) and one line of summary. Where a part of a role's output does
 not apply (tests, mutation probes, the test-ID diff on a docs-only change), the role
 writes `none` with the reason.
@@ -111,6 +112,20 @@ question to the owner, owner's answer and decision
 by the command that appends the line, never typed. The first such line opens the run: it is
 written before anything else, with phase `rest`.
 
+From step 2 the run works in its own git worktree, `.autopilot/<n>/worktree`, on the run's
+branch, with its own environment (`uv sync --python 3.14` there; the main checkout's
+editable install would test the main checkout's sources). Every command on the branch
+runs there with that environment (`cd <worktree> && source .venv/bin/activate && …`).
+The other files of `.autopilot/<n>/` stay in the main checkout; roles get them by absolute
+path. The controller removes the worktree (`git worktree remove`) when the run ends, at
+step 10 or with an early stop's `end` line, since git refuses to delete a branch a worktree
+uses; never with `--force`: if git refuses (uncommitted or untracked work), the worktree
+stays and the report says why. A resumed run adds it again from the branch
+(`git worktree add .autopilot/<n>/worktree <branch>`, without `-b`, then
+`uv sync --python 3.14`). Until the worktree exists (the planner,
+pass A step 1), roles read `main` itself (`git show main:<path>` or a scratch worktree of
+`main`), not the main checkout's working tree.
+
 The phase names what runs from this line until the next one: `plan`, `review-plan`,
 `fix-plan`, `re-review-plan` (steps 2–4), `implement`, `review-code`, `fix-code`,
 `re-review-code` (steps 6, 7), `review-b`, `fix-b`, `re-review-b` (steps 8–10), `owner`,
@@ -130,7 +145,9 @@ first step without a ledger line.
    and `--comments`); dispatch the planner.
 2. **Planner** → `plan.md`, status `PLANNED` or `UNSUITABLE` (with the reason; the
    controller stops). On `PLANNED` the controller creates the branch
-   `<type>/<n>-<slug>` from `main`, adds an empty commit `chore: plan for #<n>` with
+   `<type>/<n>-<slug>` from `main` in the run's worktree (`git worktree add -b <branch>
+   .autopilot/<n>/worktree main` from the main checkout, then `uv sync --python 3.14`
+   there), adds an empty commit `chore: plan for #<n>` with
    the body line `refs #<n>` (`git commit --allow-empty`), pushes it and opens a draft
    PR with `plan.md` as its body
    (`gh pr create --draft --title "<type>: <summary>" --body-file`; the summary in the style of the commit subjects).
@@ -150,7 +167,7 @@ first step without a ledger line.
    with its plan number or the finding it rules on, and marked `(autopilot, <mode>)`;
    read it back (CLAUDE.md).
    Later decisions of this kind, owner answers and controller rulings alike, are posted at once as further decision comments, numbered on and marked the same way; read each back.
-6. **Implementer**, on the controller's branch → commits, `pr.md` (template sections),
+6. **Implementer**, in the run's worktree on the controller's branch → commits, `pr.md` (template sections),
    `report.md`, status.
 7. **Controller:** run `/mattpocock-skills:code-review` on the branch as in
    CONTRIBUTING.md (only if the diff touches the paths listed there), with `issue.md` and
@@ -165,7 +182,8 @@ first step without a ledger line.
     fix loop). Then write the `end` ledger line, set the draft PR's body to the report on
     top (Report), with a link to that plan comment, and `pr.md` below
     (`gh pr edit --body-file`); run checklist B.8 on that body; adjust the title if needed
-    (`gh pr edit --title`); mark the PR ready (`gh pr ready`). End with Next step.
+    (`gh pr edit --title`); mark the PR ready (`gh pr ready`); remove the run's worktree (Workspace and ledger). End
+    with Next step.
 
 If the run stops after step 2, the draft PR stays open as the record; the owner closes it or resumes the run.
 
@@ -193,6 +211,7 @@ sequenceDiagram
     C->>R: 3 pass A step 1: issue.md
     R->>C: 3 prep-A.md
     P->>C: 2 plan.md
+    Note over C: 2 worktree with the branch and its environment
     C->>G: 2 branch, plan commit, draft PR with plan.md
     C->>R: 3 pass A step 2: plan.md
     R->>C: 3 review-A.md
@@ -206,7 +225,7 @@ sequenceDiagram
     C->>G: Q question comment on the draft PR
     O->>C: Q answer
     C->>G: 5 decision comment on the issue, later ones as further comments
-    C->>I: 6 plan.md and branch
+    C->>I: 6 plan.md and worktree
     I->>G: 6 commits pushed
     I->>C: 6 pr.md, report.md, status
     C->>R: 7 code-review skill: issue.md, pr.md, model Opus
@@ -220,6 +239,7 @@ sequenceDiagram
     C->>R: 9 scoped re-review: fix-diff package
     G->>C: 10 CI on the head
     C->>G: 10 plan comment, PR body (report, pr.md), title, ready
+    Note over C: 10 worktree removed
     C->>O: 10 report and next step
 ```
 
@@ -237,8 +257,13 @@ or NOT ADDRESSED, new breakage in the fix diff only. At most three rounds per lo
 A finding the author rejects needs a ruling by the controller, recorded as a decision;
 silent discards are forbidden. The controller never fixes anything itself.
 
-Findings outside the task: the controller files them as CLAUDE.md says; an unproven
-suspicion goes only into the report.
+Findings outside the task: the controller files them as CLAUDE.md says, each with a
+realistic scenario, not only a reachable edge case; an unproven suspicion or an edge case
+without such a scenario goes only into the report. Another instance of the issue's
+mechanism that a reviewer finds stays in the run if its fix is small (the same kind of
+change in another place, without a further design choice): it enters the fix loop; the
+widening is a trigger-4 case (Modes), recorded as a decision (ledger `Decision:`, decision
+comment as in step 5).
 
 ## Planner
 
@@ -249,13 +274,19 @@ controller's issue comments assign D-numbers); tests with the fault variant each
 mutation probes; parallel texts (`git grep`); implicit checks; existing test expectations
 that change; expected values from an independent scratch script (script in the plan). Run
 scratch code only outside the repo or in a separate `git worktree`. Do not create the
-branch.
+branch. For a bug, search open and closed issues for its mechanism (CLAUDE.md); if an earlier
+issue had the same one, the plan fixes the whole class, or, if that is beyond the issue, the
+status is `UNSUITABLE` with the request to rewrite the issue as a class-level issue first
+(one mechanism, three issues:
+[#259](https://github.com/alphachain-trading/windtunnel/issues/259),
+[#267](https://github.com/alphachain-trading/windtunnel/issues/267),
+[#313](https://github.com/alphachain-trading/windtunnel/issues/313)).
 
 ## Reviewer
 
 Pass A, step 1: from `issue.md`, the ADRs and the code, write `prep-A.md`: risks, values
 to recompute, plausible fault variants, before seeing the plan. Step 2: review
-`plan.md` against `prep-A.md` and checklist section A. Pass B: review the branch
+`plan.md` against `prep-A.md`, checklist section A and the class rule of Planner. Pass B: review the branch
 against checklist sections B, C and windtunnel; run the test-ID diff and the greps of
 section C yourself.
 
@@ -265,13 +296,15 @@ evidence and a verdict.
 
 Always: do not trust a plan or report; verify each claim against code, ADRs, issue and
 the output of commands you run; recompute hand-derived values with your own script.
-Read-only on the checkout; scratch code outside the repo or in a separate
+Read-only on the main checkout and the run's worktree;
+pass B reads the branch in the worktree; scratch code outside the repo or in a separate
 `git worktree`. Findings as Critical / Important / Minor, each with file:line and
 evidence; then a verdict.
 
 ## Implementer
 
-Implement the approved plan on the branch the controller created; commits as in
+Implement the approved plan in the run's worktree, on the branch the controller
+created; commits as in
 CONTRIBUTING.md; gate exactly as in CONTRIBUTING.md#quality; mutation probes from the
 plan. Do not run `/mattpocock-skills:code-review`: it dispatches subagents, so the
 controller runs it.
@@ -291,7 +324,8 @@ never merge.
   state; if not, what has to be undone by hand. If the PR is closed unmerged: comment
   "superseded, PR closed unmerged" on the issue.
 - **Phase durations**: the output of `python scripts/phase_durations.py
-  .autopilot/<n>/ledger.md`, pasted unchanged. A run that stops early ends its ledger as
+  <absolute path of .autopilot/<n>/ledger.md>`, run in the run's worktree, pasted
+  unchanged. A run that stops early ends its ledger as
   Workspace and ledger says and puts the table in its report too.
 - **Effects outside the PR**: every GitHub write, with links.
 - **Reviewer**: findings of passes A and B and what happened to each.
@@ -304,7 +338,12 @@ never merge.
 
 ## Next step
 
-Recommend one issue to continue with, reasoned from native GitHub data (priorities,
-blockers, milestone, `deferred` triggers), with the models and whether it suits the
-autopilot and in which mode. A missing relation or priority is a triage finding to
-report, not a gap to fill by guessing. The owner decides.
+Recommend one ready issue (open, no open blocker, neither `needs-triage` nor `deferred`)
+from the current milestone, the open one on GitHub, by priority, then blocked-by order,
+reasoned from native GitHub data. If no milestone or more than one is open, say so and ask
+the owner. Outside the milestone only a fix for a silent wrong result or a near-miss on
+`main` qualifies. If the milestone has no ready issue, say so and ask the owner; do not
+fall back to the backlog. State in one line how the issue advances the milestone, the
+models, and whether it suits the autopilot and in which mode. A missing relation or
+priority, or a `deferred` issue whose trigger is met, is a triage finding to report, not a
+gap to fill by guessing. The owner decides.

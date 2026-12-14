@@ -26,6 +26,7 @@ One milestone per step; only the current one has issues (D9 on #19).
 2. **One sector, 10–50 instruments (probably two milestones).** Pairs selected within one sector,
    several spread positions at once with sizing and Risk manager limits. Demo: a run over one
    sector with its report.
+   First of the two expected milestones: [M5: One sector, several pairs](https://github.com/alphachain-trading/windtunnel/milestone/5).
 3. **Several sectors in parallel.** Groups with their own sector factor in one run. Demo: a run
    over several sectors with its report.
 4. **Clean rebuild of the legacy StatArb.** The building blocks of statarb_sim worth keeping
