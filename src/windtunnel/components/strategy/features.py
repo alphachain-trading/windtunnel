@@ -378,15 +378,15 @@ def cumulative_residual_returns(
     anchor_values: tuple[float, ...],
     sessions: int,
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    """The cumulative residual returns of both legs (the first two columns of `index`; the
-    other columns are the factors) under the `factor_model` fit over the last `sessions`
-    calendar sessions of the data view (rows), NaN where a session is invalid, and the
-    validity mask: a session is valid if every column has a close > 0.
+    """The cumulative residual returns of the legs (the first `len(anchor_values)` columns of
+    `index`; the other columns are the factors) under the `factor_model` fit over the last
+    `sessions` calendar sessions of the data view (rows), NaN where a session is invalid, and
+    the validity mask: a session is valid if every column has a close > 0.
 
     `index` is the total-return index of all sessions `view_sessions` of the data view. The
     cumulative residual returns are anchored at `anchor_session` with the legs' values
-    `anchor_values` there (D14 on #212; D4 on #215): at a valid session s at or after the
-    anchor, the anchor value plus the residual returns, under the fit's constants and
+    `anchor_values` there, one per leg (D14 on #212; D4 on #215): at a valid session s at or
+    after the anchor, the anchor value plus the residual returns, under the fit's constants and
     loadings, that end after the anchor up to s; before the anchor, the anchor value minus
     the residual returns that end after s up to the anchor.
     """
@@ -397,14 +397,15 @@ def cumulative_residual_returns(
     valid = valid_sessions(window)
     returns, ends = log_returns(window, valid)
     parameters = factor_model.parameters
+    legs = len(anchor_values)
     residuals = residual_returns(
-        returns[:, :2], returns[:, 2:], parameters.constants, parameters.loadings
+        returns[:, :legs], returns[:, legs:], parameters.constants, parameters.loadings
     )
     anchor_cumulative_residual_returns = np.array(anchor_values)
     # Rows of `window`; the returns are ordered by the row they end at.
     anchor_row = anchor - start
     after_anchor = int(np.searchsorted(ends, anchor_row, side="right"))
-    cumulative_residual_returns = np.full((len(window), 2), np.nan)
+    cumulative_residual_returns = np.full((len(window), legs), np.nan)
     for row in np.flatnonzero(valid[first - start :]) + (first - start):
         through_row = int(np.searchsorted(ends, row, side="right"))
         if row >= anchor_row:
