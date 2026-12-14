@@ -410,7 +410,16 @@ statarb_sim and are not binding.
 **Pair**:
 A spread with exactly two legs: the first with weight 1, the second with −β, where β is
 the hedge ratio.
-_Avoid_: couple, pair candidate
+_Avoid_: couple
+
+**Pair selection**:
+The part of a refit at which a strategy chooses, from its eligible instruments (the
+instruments it may form pairs from; every two of them form a candidate pair), the
+pairs, possibly none, on which it may open intents, e.g. those passing a cointegration test.
+Part of the fitted state: it holds until a later refit adopts a new one, and an intent
+keeps the pair of its entry. Industry terms: pairs selection (Krauss 2017), formation
+(Gatev, Goetzmann and Rouwenhorst 2006).
+_Avoid_: activation, screening
 
 **Spread**:
 A weighted sum Σ wᵢ·xᵢ of one value xᵢ per instrument, with weights from the strategy's
@@ -770,7 +779,9 @@ explicit date list. Distinct from *fit date*. Defined in: `src/simulator/types.p
 `CandidateRef`; `src/candidates/pair_candidate_panel_creator.py`
 `resolve_asof_datetimes`.
 
-**Candidate** — One pair scored at one as-of date with one hedge ratio method: frozen
+**Candidate** — Superseded in windtunnel by *candidate pair* (see **Pair selection**);
+the legacy meaning below is not a windtunnel term. One pair scored at one as-of date
+with one hedge ratio method: frozen
 weights plus mean-reversion diagnostics, identified by `candidate_id` (a 16-hex hash
 of group, candidate type, hedge ratio method, as-of datetime and spread id). The
 candidate panel holds every scored candidate including invalid ones (`is_valid`,
