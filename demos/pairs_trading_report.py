@@ -97,7 +97,7 @@ def run_config(snapshot_id: str) -> RunConfig:
                     "pair": ("V", "MA"),
                     "hedge": {"kind": "ols", "lookback": 60, "min_observations": 60},
                     "z_score": {"kind": "frozen"},
-                    "entry_z": Decimal("2.0"),
+                    "entry_conditions": ({"kind": "z_threshold", "entry_z": Decimal("2.0")},),
                     "exit_z": Decimal("0.5"),
                     # No exit besides the z-score exit; TOML writes `exits = []`.
                     "exits": (),

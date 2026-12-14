@@ -237,13 +237,22 @@ calls it and receives only orders.
 _Avoid_: signal pipeline, order pipeline
 
 **Strategy**:
-The pluggable component that turns the data view, its intent book and its feedback at
-decision time into intents. Signals and the meaning of composite holdings stay inside
-it.
+The pluggable component that turns the data view, its intent book, its feedback and
+the cost estimate at decision time into intents. Signals and the meaning of composite
+holdings stay inside it.
 _Avoid_: trader, alpha model
 
+**Cost estimate**:
+The pre-trade estimate a strategy gets at decision time for the legs of an `open` it
+might emit: the round-trip cost (commission, slippage and borrow over a given number
+of calendar days) and gross notional that the run's Portfolio construction and cost
+components give at the decision's closes, sized against an empty portfolio with no
+positions and the run's initial capital as cash. It books nothing. Industry term:
+pre-trade cost estimate, the output of pre-trade transaction-cost analysis (TCA).
+_Avoid_: expected fees, cost forecast
+
 **Signal**:
-An indicator event inside a strategy, such as a z-score crossing a threshold. The
+An event on a feature inside a strategy, such as a z-score crossing a threshold. The
 framework never interprets signals.
 _Avoid_: insight, alpha
 
@@ -425,6 +434,40 @@ spread's recent values, e.g. rolling or exponentially weighted. A z-score crossi
 entry or exit threshold is a signal.
 _Avoid_: normalized spread, score
 
+**Feature**:
+A derived series that a pure, deterministic function computes from a data view and, for
+a fit-based feature, a fitted state, e.g. returns, residual returns, a spread or a
+z-score. Strategies call feature functions; a feature is never an event and never
+decides. A fit-free feature's value at session t uses only data at or before t. A
+fit-based feature is keyed by a fit ID; its value at t uses data up to the later of t
+and the fit's refit session. Industry terms: feature (machine learning), indicator
+(NautilusTrader, LEAN).
+_Avoid_: input, factor (see Factor), indicator (for the series), alpha
+
+**Fit**:
+One estimation at a refit that the strategy adopts, e.g. a factor model's constants and
+loadings, or the hedge ratio, mean and standard deviation of a level fit. Its fit name is
+its parameter group (`factor_model`, `hedge`); its fit ID identifies it. Its parameters
+are constant for its whole life, and each is also a fit-based feature, constant in t
+under that fit ID.
+_Avoid_: model, calibration, fit (for a rejected estimation)
+
+**Fitted state**:
+The fits a strategy currently uses, one per fit name, e.g. a factor model's constants and
+loadings and a hedge ratio, each identified by its fit ID. A new fit invalidates the fits
+fitted on it; they are refit at the same refit or the new fit is not adopted. An intent
+keeps the fitted state of its entry.
+_Avoid_: model, calibration
+
+**Fit ID**:
+The identifier of one adopted fit: its fit name and refit session,
+`<fit name>-<refit session>`, e.g. `factor_model-2026-03-31`; unique within a strategy,
+since a refit runs at most once per session. While a strategy has one refit schedule, a
+fit shares its refit session with the fits it was fitted on. A refit that keeps the
+previous fit issues none. Every fit-based feature is keyed by the fit ID of the last fit
+it depends on.
+_Avoid_: fit date, fit number
+
 **Total return**:
 The return of an instrument including its cash dividends: from close p to close t,
 (close_t + D) / close_p − 1, where D is the cash per share of the dividends with ex-session
@@ -465,6 +508,16 @@ _Avoid_: time exit, max holding days
 A period after an exit during which a strategy does not enter again, e.g. until its next
 valid refit.
 _Avoid_: lockout, re-entry delay
+
+**Entry condition**:
+A rule a strategy checks before it emits an `open`. Identified by a kind, with required
+parameters, it consumes features and records its value each time it is checked. A
+strategy opens only if all its entry conditions pass; they combine with AND, without
+OR or nesting. One condition may test a signal, e.g. the z-score crossing its entry
+threshold; another is no signal, e.g. a minimum ratio of expected gain to cost
+estimate.
+_Avoid_: entry filter, entry rule (for one condition), entry signal (for an entry
+condition)
 
 ## Runs
 

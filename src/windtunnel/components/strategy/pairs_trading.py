@@ -5,16 +5,18 @@ OLS with intercept of the first leg's log total-return index on the second's, in
 space, and the mean and sample standard deviation of the spread s = log index₁ - β · log
 index₂ over the valid sessions of the last `hedge.lookback` calendar sessions (D1 on #18;
 D2, D8 on #161). The index includes the cash dividends and is computed from history start
-(D3 on #19; `total_return`).
-The level fit, the z-score of every `z_score` kind, the decisions with the unwind policy
-and the exits come from the pair signal (module `pair_signal`; #194, #215), on the log
-total-return indices.
+(D3 on #19; module `features`).
+The level fit, the spread, the moments and the z-score are feature functions (module
+`features`; ADR 0010), composed by the pair signal for every `z_score` kind; the decisions
+with the unwind policy and the exits come from the pair signal (module `pair_signal`; #194,
+#215), on the log total-return indices.
 
-Trace kinds (#226; D3 on #220): `fit`, one record per refit call, valid or not, with the
+Trace kinds (#226; D3 on #220; #297): `fit`, one record per refit call, valid or not, with the
 hedge ratio, mean and standard deviation of the level fit (None if it is invalid; valid
 means adopted); `levels`, two records per decision, first leg then second, with the log
 total-return index of the decision session as seen at that decision, None where the
-session is invalid for the pair; and the pair signal's `signal`.
+session is invalid for the pair; and the pair signal's `signal`, plus the kind of each
+configured entry condition (module `entry_conditions`).
 """
 
 from __future__ import annotations
@@ -26,26 +28,35 @@ from decimal import Decimal
 from typing import Final
 
 import numpy as np
-from numpy.typing import NDArray
 
+from windtunnel.components.strategy.entry_conditions import (
+    EntryCondition,
+    entry_conditions,
+)
 from windtunnel.components.strategy.exits import TimeStop, exit_specs
+from windtunnel.components.strategy.features import (
+    Fit,
+    LevelFit,
+    fit_levels,
+    log_total_return_index,
+    total_return_index,
+)
 from windtunnel.components.strategy.pair_signal import (
     FIT,
     FIT_SCHEMA,
+    HEDGE,
     SIGNAL,
     SIGNAL_SCHEMA,
     HedgeParams,
-    LevelFit,
     PairSignal,
     ZScoreParams,
-    fit_levels,
+    exit_z_param,
     fit_record,
     hedge_param,
     pair_param,
-    threshold_params,
+    pair_trace_kinds,
     z_score_param,
 )
-from windtunnel.components.strategy.total_return import total_return_index
 from windtunnel.kernel import (
     Instrument,
     ParamValue,
@@ -55,14 +66,13 @@ from windtunnel.kernel import (
     check_param_keys,
 )
 from windtunnel.strategy_interface import (
-    DataView,
     DecisionContext,
     Intent,
     PriceBasis,
     RefitContext,
 )
 
-_KEYS: Final = frozenset({"pair", "hedge", "z_score", "entry_z", "exit_z", "exits"})
+_KEYS: Final = frozenset({"pair", "hedge", "z_score", "entry_conditions", "exit_z", "exits"})
 _LEVELS: Final = "levels"
 _TRACE_KINDS: Final[Mapping[str, TraceSchema]] = {
     FIT: FIT_SCHEMA,
@@ -78,7 +88,7 @@ class _Params:
     pair: tuple[str, str]
     hedge: HedgeParams
     z_score: ZScoreParams
-    entry_z: Decimal
+    entry_conditions: tuple[EntryCondition, ...]
     exit_z: Decimal
     exits: tuple[TimeStop, ...]
 
@@ -88,17 +98,21 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
     pair = pair_param(params["pair"])
     hedge = hedge_param(params["hedge"])
     z_score = z_score_param(params["z_score"])
-    entry_z, exit_z = threshold_params(params["entry_z"], params["exit_z"])
-    return _Params(pair, hedge, z_score, entry_z, exit_z, exit_specs(params["exits"]))
+    conditions = entry_conditions(params["entry_conditions"])
+    exit_z = exit_z_param(params["exit_z"], conditions)
+    return _Params(pair, hedge, z_score, conditions, exit_z, exit_specs(params["exits"]))
 
 
 @dataclass(frozen=True, slots=True)
 class _FittedState:
-    """A valid refit: its session and the level fit of the log total-return indices
-    (D6 on #161)."""
+    """A valid refit: the `hedge` fit, the level fit of the log total-return indices
+    (D6 on #161), under its fit ID."""
 
-    refit_session: Session
-    level_fit: LevelFit
+    hedge: Fit[LevelFit]
+
+    @property
+    def refit_session(self) -> Session:
+        return self.hedge.refit_session
 
     def strategy_reference(self, mean: float, standard_deviation: float) -> str:
         """The canonical form recorded with an `open` (D6 on #161): a JSON object with
@@ -106,7 +120,7 @@ class _FittedState:
         `standard_deviation` are those of the `open`'s decision (D16 on #212)."""
         return json.dumps(
             {
-                "hedge_ratio": self.level_fit.hedge_ratio,
+                "hedge_ratio": self.hedge.parameters.hedge_ratio,
                 "mean": mean,
                 "refit_session": self.refit_session.isoformat(),
                 "standard_deviation": standard_deviation,
@@ -115,24 +129,6 @@ class _FittedState:
             separators=(",", ":"),
             allow_nan=False,
         )
-
-
-def _log_index(
-    view: DataView, pair: tuple[Instrument, Instrument], lookback: int
-) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    """The log total-return indices of the last `lookback` sessions (rows) of the pair
-    (columns), NaN where a session is invalid, and the validity mask.
-
-    A session is valid if both legs have a close > 0 (D2 on #161). The index is NaN where
-    a leg has none, which compares as False, and with dividends >= 0 positive where it has
-    one. The log is taken only where valid, so a missing close raises no RuntimeWarning.
-    Run refuses closes <= 0 before the first step (ADR 0002); the mask stays, because it
-    also masks missing closes."""
-    index = total_return_index(view, pair)[-lookback:]
-    valid = (index > 0).all(axis=1)
-    logs = np.full(index.shape, np.nan)
-    np.log(index, out=logs, where=valid[:, None])
-    return logs, valid
 
 
 class PairsTrading:
@@ -159,7 +155,10 @@ class PairsTrading:
       Under `"rolling"` the decision session's |z| is at most (n - 1)/√n for n valid
       sessions in the window, and less under `"ewm"`; an `entry_z` above it never opens
       (D21 on #212).
-    - `entry_z` > 0 and `exit_z` with 0 ≤ `exit_z` < `entry_z`, `Decimal` (a str in TOML).
+    - `entry_conditions`: a non-empty array of entry conditions as in the module
+      `entry_conditions`, with exactly one of kind `"z_threshold"` and its `entry_z` > 0,
+      `Decimal` (a str in TOML); an intent opens iff every condition passes.
+    - `exit_z` with 0 ≤ `exit_z` < the `z_threshold`'s `entry_z`, `Decimal` (a str in TOML).
     - `exits`: an array of exit specs as in the module `exits`; `[]` is an explicit value.
 
     The refit schedule is the strategy entry's. `min_history` is `hedge.min_observations`,
@@ -181,7 +180,7 @@ class PairsTrading:
             "pair": p.pair,
             "hedge": p.hedge.normalized(),
             "z_score": p.z_score.normalized(),
-            "entry_z": p.entry_z,
+            "entry_conditions": tuple(c.normalized() for c in p.entry_conditions),
             "exit_z": p.exit_z,
             "exits": params["exits"],
         }
@@ -192,7 +191,10 @@ class PairsTrading:
         self._lookback, self._min_observations = p.hedge.lookback, p.hedge.min_observations
         self._min_history = max(p.hedge.min_observations, p.z_score.min_levels)
         self._z_score_sessions = p.z_score.sessions
-        self._signal = PairSignal[_FittedState](self._pair, p.z_score, p.entry_z, p.exit_z, p.exits)
+        self._trace_kinds = pair_trace_kinds(_TRACE_KINDS, p.entry_conditions)
+        self._signal = PairSignal[_FittedState](
+            self._pair, p.z_score, p.entry_conditions, p.exit_z, p.exits
+        )
 
     @property
     def price_basis(self) -> PriceBasis:
@@ -208,15 +210,18 @@ class PairsTrading:
 
     @property
     def trace_kinds(self) -> Mapping[str, TraceSchema]:
-        return _TRACE_KINDS
+        return self._trace_kinds
 
     def refit(self, ctx: RefitContext) -> None:
         """Replace the fitted state by a valid fit of the window; otherwise keep it. Writes
         the `fit` record of the call."""
-        logs, valid = _log_index(ctx.data_view, self._pair, self._lookback)
+        logs, valid = log_total_return_index(
+            total_return_index(ctx.data_view, self._pair)[-self._lookback :]
+        )
         level_fit = fit_levels(logs, valid, self._min_observations)
-        ctx.trace_sink.record(FIT, fit_record(level_fit))
-        self._signal.refit(None if level_fit is None else _FittedState(ctx.session, level_fit))
+        hedge = None if level_fit is None else Fit(HEDGE, ctx.session, level_fit)
+        ctx.trace_sink.record(FIT, fit_record(hedge))
+        self._signal.refit(None if hedge is None else _FittedState(hedge))
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
         """The pair signal's decision; writes the `levels` records of the decision session
@@ -224,9 +229,11 @@ class PairsTrading:
         # The log total-return indices do not depend on the fitted state, so one
         # computation serves the levels and both z-scores (D3 on #226). The pair signal asks
         # for the z-score window, `z_score.sessions` sessions, the window computed here.
-        logs, valid = _log_index(ctx.data_view, self._pair, self._z_score_sessions)
+        logs, valid = log_total_return_index(
+            total_return_index(ctx.data_view, self._pair)[-self._z_score_sessions :]
+        )
         for leg, level in zip(self._pair, logs[-1], strict=True):
-            # NaN where `_log_index` masks the session as invalid for the pair.
+            # NaN where `log_total_return_index` masks the session as invalid for the pair.
             ctx.trace_sink.record(
                 _LEVELS,
                 {"instrument": str(leg), "level": None if np.isnan(level) else float(level)},

@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from decimal import Decimal
 from typing import Protocol
 
-from windtunnel.kernel import CostKind, Fill, ParamValue
+from windtunnel.kernel import CostKind, ParamValue
 
 
 class Commission(Protocol):
@@ -26,11 +26,13 @@ class Commission(Protocol):
         """
         ...
 
-    def commission_lines(self, fill: Fill) -> Mapping[CostKind, Decimal]:
-        """Each commission line of `fill` as a cost at scale 2, rounded and >= 0.
+    def commission_lines(self, quantity: int, fill_price: Decimal) -> Mapping[CostKind, Decimal]:
+        """Each commission line of a fill of signed `quantity` at `fill_price`, as a cost
+        at scale 2, rounded and >= 0.
 
-        Called by Portfolio accounting when it books the fill. The fill price is the
-        price after slippage. `CostKind.BORROW` is not a commission line; a line of
-        amount 0 is not booked.
+        Pure: it needs no kernel `Fill`, so Portfolio accounting calls it with a booked
+        fill's values and the pre-trade cost estimate with hypothetical ones. The fill
+        price is the price after slippage. `quantity` is never zero (`ValueError`).
+        `CostKind.BORROW` is not a commission line; a line of amount 0 is not booked.
         """
         ...

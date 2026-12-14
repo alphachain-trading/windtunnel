@@ -34,7 +34,7 @@ the spread with a half-life of 63 sessions within a window of 126, the time scal
 hedge window and the holding period. The legacy demo configurations use an EWM z-score as
 well, over the whole available series (D2 on #198). With at least 100 valid levels in the
 window, the largest |z| the decision session can reach is about 6.7 or more, far above
-`entry_z` 2 (D21 on #212). The time stop of 21 sessions with
+`entry_z` 2 of its `z_threshold` entry condition (D21 on #212). The time stop of 21 sessions with
 cooldown `until_refit` closes an intent that has not reverted within a trading month and
 waits for the next refit before a new entry.
 
@@ -124,7 +124,7 @@ def run_config(snapshot_id: str) -> RunConfig:
                         "min_observations": 100,
                         "half_life": 63,
                     },
-                    "entry_z": Decimal("2"),
+                    "entry_conditions": ({"kind": "z_threshold", "entry_z": Decimal("2")},),
                     "exit_z": Decimal("0"),
                     "exits": ({"kind": "time_stop", "sessions": 21, "cooldown": "until_refit"},),
                 },

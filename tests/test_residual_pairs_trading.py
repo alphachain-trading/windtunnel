@@ -9,7 +9,7 @@ the period start, Friday 03-13, and on the last session of each ISO week.
 
 Parameters: `factor_model` with `lookback` 6, `min_observations` 4, `half_life` 1 and
 `return_type` "log"; `hedge` the factor window (lookback 7, min_observations 5);
-`z_score` "frozen"; `entry_z` 2, `exit_z` 0.5. The refit window of 03-13 is
+`z_score` "frozen"; `entry_z` 2 (of its `z_threshold`), `exit_z` 0.5. The refit window of 03-13 is
 03-05..03-13; one instrument has no bar on 03-10, so its returns end on 03-06, 03-09,
 03-11 (over the gap), 03-12 and 03-13, with ages 5, 4, 2, 1, 0 calendar sessions and
 weights 1/32, 1/16, 1/4, 1/2, 1.
@@ -44,7 +44,7 @@ import json
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -74,6 +74,10 @@ from tests.test_pairs_trading import (
 )
 from tests.test_run_preconditions import assert_fails_without_run_result
 from tests.test_walking_skeleton import run_leaves_nothing
+from windtunnel.components.borrow.flat_borrow import FlatBorrow
+from windtunnel.components.commission.ibkr_fixed import IbkrFixed
+from windtunnel.components.slippage.fixed_bps import FixedBpsSlippage
+from windtunnel.cost_model import RoundTripLeg, round_trip_cost
 from windtunnel.kernel import (
     ComponentConfig,
     FillConvention,
@@ -86,11 +90,12 @@ from windtunnel.kernel import (
     RunConfigError,
     Session,
     StrategyEntry,
+    price_from_float,
 )
 from windtunnel.persistence import read_run_result
 from windtunnel.run import RunError, run
 from windtunnel.run.normalization import normalize_run_config
-from windtunnel.snapshot import Bar, Dividend
+from windtunnel.snapshot import Bar, Dividend, read_snapshot
 
 pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
 
@@ -293,7 +298,7 @@ def params(two_factors: bool = False, **changes: Any) -> dict[str, Any]:
         "factor_model": factor_model(two_factors),
         "hedge": hedge(),
         "z_score": {"kind": "frozen"},
-        "entry_z": "2",
+        "entry_conditions": [{"kind": "z_threshold", "entry_z": "2"}],
         "exit_z": "0.5",
         "exits": [],
     }
@@ -1176,8 +1181,8 @@ def test_parameters_other_than_exactly_the_keys_fail_before_the_run_id(
 ) -> None:
     snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
     message = (
-        "parameters must be exactly ['entry_z', 'exit_z', 'exits', 'factor_model', 'hedge', "
-        f"'pair', 'z_score'], got {sorted(strategy_params)}"
+        "parameters must be exactly ['entry_conditions', 'exit_z', 'exits', 'factor_model', "
+        f"'hedge', 'pair', 'z_score'], got {sorted(strategy_params)}"
     )
     with pytest.raises(
         RunConfigError,
@@ -1574,3 +1579,110 @@ def test_the_traced_model_of_an_open_is_its_reference_and_gives_its_z_score(
     )
     z = (spread - parsed["mean"]) / parsed["standard_deviation"]
     assert open_row["z_score"] == pytest.approx(z, rel=REL)
+
+
+# --- #296: the refit session of a fit is the session of the refit, not the anchor's -------
+#
+# Case c with test 1's steps of #214 (STEPS_2), hedge lookback 4 and min_observations 3, and
+# AAA without a bar on 03-20, a refit session (end of the ISO week). The refit of 03-20 is
+# adopted: its anchor, the last valid session of the factor window, is 03-19. pair-1 opens on
+# 03-19 under the fit of 03-13 and the decision of 03-20 closes it; pair-2 opens on 03-23
+# under the fit of 03-20, whose refit session is 03-20, not the anchor 03-19. A fit built
+# with the anchor session records 03-19 in `fit_session` and in the strategy reference.
+
+
+def test_the_refit_session_of_an_adopted_refit_is_its_session_when_a_leg_has_no_bar_there(
+    data_root: Path,
+) -> None:
+    missing = {day(20): frozenset({AAA})}
+    snapshot_id = snapshot(data_root, Design(CASE_C, STEPS_2, missing=missing))
+    strategy_params = params(hedge=hedge(lookback=4, min_observations=3))
+    traced_run = traced(
+        data_root, config(snapshot_id, day(23), strategy_params), frozenset({"signal"})
+    )
+    assert records(traced_run.tables) == [
+        ("pair-1", day(19), OPEN, PASSED),
+        ("pair-1", day(20), CLOSE, PASSED),
+        ("pair-2", day(23), OPEN, PASSED),
+    ]
+    assert row_at(traced_run.trace["signal"], day(23))["fit_session"] == day(20)
+    assert reference(traced_run.tables, "pair-2")["refit_session"] == day(20).isoformat()
+
+
+# --- #297: the cost filter of ResidualPairsTrading ---------------------------------------
+#
+# Case a (test 1) with a cost config and a `cost_filter` that passes (ratio 0.000001): a
+# cross-check of the composition for the second strategy, not a hand derivation. At the
+# open's decision the record is that of the current `hedge` fit; the gain is
+# gross * |s - mean| / (1 + |beta|) = gross * |z| * sd / (1 + |beta|), with gross the sum of
+# |order quantity| * close at the decision, from the run's own orders and snapshot; the cost
+# is `round_trip_cost` at those quantities and closes, held 10 days.
+
+
+def test_the_cost_filter_composes_for_residual_pairs_trading(data_root: Path) -> None:
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
+    conditions = [
+        {"kind": "z_threshold", "entry_z": "2"},
+        {"kind": "cost_filter", "min_gain_cost_ratio": "0.000001", "expected_holding_days": 10},
+    ]
+    commission = ComponentConfig(
+        "windtunnel.components.commission:IbkrFixed",
+        {
+            "per_share": "0.005",
+            "min_per_order": "1.00",
+            "max_pct_of_trade_value": "0.01",
+            "sec_fee_rate_on_sale_value": "0.0000278",
+            "taf_rate_per_share_sold": "0.000166",
+            "taf_max_per_trade": "8.30",
+            "cat_rate_per_share": "0.000035",
+        },
+    )
+    slippage = ComponentConfig("windtunnel.components.slippage:FixedBpsSlippage", {"bps": "2"})
+    borrow = ComponentConfig(
+        "windtunnel.components.borrow:FlatBorrow",
+        {"borrow_rate_annual": "0.032", "day_count": "ACT/360"},
+    )
+    run_config = replace(
+        config(snapshot_id, day(19), params(entry_conditions=conditions)),
+        commission=commission,
+        slippage=slippage,
+        borrow=borrow,
+    )
+    result = traced(data_root, run_config, frozenset({"signal", "cost_filter"}))
+
+    (open_row,) = [r for r in result.trace["signal"] if r["action"] == "open"]
+    session = open_row["session"]
+    assert isinstance(session, date)
+    cost = row_at(result.trace["cost_filter"], Session(session))
+    parsed = reference(result.tables, "pair-1")
+    assert cost["fit_id"] == f"hedge-{parsed['refit_session']}"
+    assert cost["passed"] is True
+
+    orders = [o for o in result.tables.orders if o.decision_session == session]
+    assert len(orders) == 2
+    snap = read_snapshot(data_root / "snapshots", snapshot_id)
+    closes = {
+        (r["instrument"], r["session"]): price_from_float(r["close"])
+        for r in snap.bars.to_pylist()
+        if r["session"] == session
+    }
+    prices = {o.instrument: closes[(str(o.instrument), session)] for o in orders}
+    quantities = {o.instrument: o.quantity for o in orders}
+    gross = sum(abs(q) * prices[i] for i, q in quantities.items())
+    assert isinstance(open_row["z_score"], float)
+    assert isinstance(open_row["standard_deviation"], float)
+    gain = (
+        float(gross)
+        * abs(open_row["z_score"])
+        * open_row["standard_deviation"]
+        / (1 + abs(parsed["hedge_ratio"]))
+    )
+    assert cost["expected_gain"] == pytest.approx(gain, rel=REL)
+    expected = round_trip_cost(
+        IbkrFixed(commission.params),
+        FixedBpsSlippage(slippage.params),
+        FlatBorrow(borrow.params),
+        [RoundTripLeg(q, prices[i], prices[i]) for i, q in quantities.items()],
+        10,
+    )
+    assert cost["expected_cost"] == float(expected.total)

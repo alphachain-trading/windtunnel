@@ -73,6 +73,10 @@ Amended: 2026-12-02 ([#220](https://github.com/alphachain-trading/windtunnel/iss
 Persistence writes and reads trace records; the refit context has a trace sink, so the
 open point on observing a refit is closed.
 
+Amended: 2026-12-13 ([#297](https://github.com/alphachain-trading/windtunnel/issues/297)):
+the Cost model gives the round-trip cost; Run gives the decision pipeline a round-trip
+cost function and the initial capital for the cost estimate of ADR 0005.
+
 ## Context
 
 [#4](https://github.com/alphachain-trading/windtunnel/issues/4) decided windtunnel's
@@ -116,13 +120,13 @@ domain term.
 | Kernel | `windtunnel.kernel` | Bottom. Plain value types shared by several layers (e.g. Instrument, Session, Fill convention, Order, Fill, the portfolio view, the run config, the run result), with no logic beyond validation. One narrow exception: pure, I/O-free functions that define a kernel value type's canonical form, construction or validation, e.g. the run config's canonical form (ADR 0004), the conversion of a float to a price ([ADR 0006](0006-run-result-contract.md)) and the validation of component parameters ([#104](https://github.com/alphachain-trading/windtunnel/issues/104)), which components need and may import only from the kernel. Named after the shared kernel of domain-driven design. | Value types. |
 | Data (snapshots) | `windtunnel.snapshot` | Read only by the Run layer and by the Engine and its backends; strategies never read it. The snapshot request, the writer and the synthetic source live here; the importers of real sources live in `windtunnel.importers`. | Snapshot by snapshot ID (ADR 0002). |
 | Importers | `windtunnel.importers`, e.g. `windtunnel.importers.yfinance` | One module per real source: fetches the source's responses through the download cache, maps them to the snapshot format and hands them to the snapshot writer. Called by scripts, demos and tests; no framework package imports it. | Snapshot request in; snapshot ID out (ADR 0002). |
-| Strategy interface | `windtunnel.strategy_interface` | Own small module: the Strategy protocol, intents, the data view protocol, the intent book and feedback. | ADR 0005. |
-| Decision pipeline | `windtunnel.decision_pipeline` | Between the strategies and the Engine: the Portfolio construction and Risk manager interfaces and netting. The Run layer assembles strategy, Portfolio construction, Risk manager and netting, with Order management bound in. | Data view and portfolio view in; orders with order IDs out. The Engine never sees intents (ADR 0003). |
+| Strategy interface | `windtunnel.strategy_interface` | Own small module: the Strategy protocol, intents, the data view protocol, the intent book, feedback and the cost estimate. | ADR 0005. |
+| Decision pipeline | `windtunnel.decision_pipeline` | Between the strategies and the Engine: the Portfolio construction and Risk manager interfaces and netting. The Run layer assembles strategy, Portfolio construction, Risk manager and netting, with Order management, and the cost estimate's round-trip cost function and the run's initial capital, bound in. | Data view and portfolio view in; orders with order IDs out. The Engine never sees intents (ADR 0003). |
 | Order management | `windtunnel.order_management` | Outside the Engine: blotter, audit trail, the mapping from orders to allocations and intents, settlement of internal crosses, and the intent book and feedback built from allocation outcomes. | Records, targets, fates, allocations and the decision's marks from the pipeline; orders, fills, expiries and each fill's commission lines by order or fill ID, and per due decision the reference price at its fill slot, from the Engine; the intent book and the feedback back to the pipeline (ADR 0003, ADR 0005). |
 | Engine | `windtunnel.engine` | The Engine interface, plus the shared functions every backend adapter calls, whoever drives the session loop: data view construction, the reference price and evaluating the refit schedule. Optionally a reference session loop, which the native backend uses and other backends need not use. | See the obligations below. |
 | Backends | `windtunnel.backends.<name>`; Stage 1: `windtunnel.backends.native` | One subpackage per backend, each behind its backend adapter. No backend types cross the Engine interface. | ADR 0009. |
 | Portfolio accounting | `windtunnel.portfolio_accounting` | Outside the Engine; single source of truth for positions per instrument, cash, costs and PnL. The portfolio view goes to Portfolio construction and the Risk manager; the strategy does not receive it. | Fills and marks in; portfolio view, each fill's commission lines and accounting results out. |
-| Cost model | `windtunnel.cost_model` | Pure module, not a layer: the interfaces for commission, borrow and slippage. | Fills, positions and reference prices in; cost lines and slipped prices out (ADR 0004). |
+| Cost model | `windtunnel.cost_model` | Pure module, not a layer: the interfaces for commission, borrow and slippage, and the round-trip cost they give together. | Fill quantities and prices, positions and reference prices in; cost lines, slipped prices and round-trip costs out (ADR 0004). |
 | Intent PnL | `windtunnel.intent_pnl` | Pure module, not a layer: the average-cost arithmetic of the intent book and the replay order of an intent's allocations ([ADR 0005](0005-strategy-interface.md), Intent book). Order management uses it for the intent book, Analysis for `per_intent_pnl` (ADR 0006, Per-intent PnL). | Allocation rows in; per leg filled quantity, average entry price, realized PnL and commission out, and unrealized PnL at a mark. |
 | Run | `windtunnel.run` | The Run layer: takes a run config and returns a run result. It wires everything, writes the run metadata and is the process boundary for parallel runs. | Run config in; run result out (ADR 0004, ADR 0006). |
 | Persistence | `windtunnel.persistence` | Own module: writes and reads run results, artifacts and trace records, with their layout and atomic writes. | Run result, artifacts and trace records (ADR 0006). |
@@ -188,7 +192,9 @@ Rules behind the table:
 ### Wiring
 
 The Run layer validates the run config, verifies the snapshot, builds the components
-from their import paths and assembles the decision pipeline. It passes Portfolio
+from their import paths and assembles the decision pipeline, which gets a round-trip
+cost function that Run builds from the run's commission, slippage and borrow, and the
+run's initial capital, for the cost estimate of ADR 0005. It passes Portfolio
 accounting and Order management to the Engine through their own interfaces, runs the
 backend named by the run config's `backend` field, hands the run result to Persistence
 and then calls Analysis on the stored run result, which writes its artifacts through

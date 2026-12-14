@@ -90,7 +90,7 @@ def open_weights(tmp_path_factory: pytest.TempPathFactory) -> list[Weights]:
                     },
                     "hedge": {"kind": "ols", "lookback": 251, "min_observations": 251},
                     "z_score": {"kind": "frozen"},
-                    "entry_z": "1.0",
+                    "entry_conditions": ({"kind": "z_threshold", "entry_z": "1.0"},),
                     "exit_z": "0.0",
                     "exits": ({"kind": "time_stop", "sessions": 10, "cooldown": "none"},),
                 },

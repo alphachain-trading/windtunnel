@@ -69,7 +69,10 @@ LATER_DIVIDENDS: Final = {(AAA, day(17)): 0.3, (MKT, day(18)): 2.0}
 # Only in the perturbed copy (D1 on #197).
 ADDED_DIVIDEND: Final = Dividend(SEC, day(19), 0.2)
 # The z_score group and thresholds per kind (D7 on #215).
-WINDOWED: Final = {"entry_z": "1.5", "exit_z": "0.5"}
+WINDOWED: Final[dict[str, Any]] = {
+    "entry_conditions": ({"kind": "z_threshold", "entry_z": "1.5"},),
+    "exit_z": "0.5",
+}
 Z_SCORE_BY_KIND: Final[dict[str, dict[str, Any]]] = {
     "frozen": {"z_score": {"kind": "frozen"}},
     "rolling": {

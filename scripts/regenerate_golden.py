@@ -86,6 +86,13 @@ def check_expectation(
     """Enforce the reason's expectation (ADR 0007, Update policy)."""
     if reason == 1 and old_versions == new_versions:
         raise RefusedError(f"reason 1 needs a schema version bump, all equal: {new_versions}")
+    # Reasons 3 and 5 change only the artifacts, or the stored config and identity; a
+    # silently moved reference platform would move the bit-exact mode with it (refs #305).
+    if reason in (3, 5) and comparison.provenance:
+        raise RefusedError(
+            f"reason {reason} needs an unchanged environment; an environment change is "
+            "reason 4, regenerated on its own:\n" + "\n".join(comparison.provenance)
+        )
     if reason in (3, 5):
         fingerprints = [gr.read_json(d / "manifest.json")["fingerprint"] for d in (old, new)]
         if fingerprints[0] != fingerprints[1]:

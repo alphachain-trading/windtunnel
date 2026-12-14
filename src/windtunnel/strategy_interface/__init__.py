@@ -4,6 +4,7 @@ See docs/adr/0008-architecture.md
 """
 
 from windtunnel.kernel import Lifecycle
+from windtunnel.strategy_interface.cost_estimate import CostEstimate, RoundTripEstimate
 from windtunnel.strategy_interface.data_view import BarField, DataView, DividendEvent, SplitEvent
 from windtunnel.strategy_interface.decision_context import DecisionContext
 from windtunnel.strategy_interface.fate import Fate, Passed, RejectedUnsizable, Scaled, Vetoed
@@ -40,6 +41,7 @@ __all__ = [
     "AllocationFeedback",
     "BarField",
     "CloseIntent",
+    "CostEstimate",
     "DataView",
     "DecisionContext",
     "DividendEvent",
@@ -62,6 +64,7 @@ __all__ = [
     "RecordFeedback",
     "RefitContext",
     "RejectedUnsizable",
+    "RoundTripEstimate",
     "Scaled",
     "SplitEvent",
     "Strategy",

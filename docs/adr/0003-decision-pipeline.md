@@ -33,6 +33,10 @@ and commission lines are apportioned by the largest-remainder method.
 Amended: 2026-12-02 ([#220](https://github.com/alphachain-trading/windtunnel/issues/220)):
 a `close` carries an exit reason; the audit trail is kept whatever the trace selection.
 
+Amended: 2026-12-13 ([#297](https://github.com/alphachain-trading/windtunnel/issues/297)):
+Portfolio accounting is the only place that books commission; the cost estimate of
+ADR 0005 computes it on hypothetical fills.
+
 ## Context
 
 [#7](https://github.com/alphachain-trading/windtunnel/issues/7) asks where sizing,
@@ -204,12 +208,14 @@ states, allocations, crosses and the decision's marks; the Engine feeds it order
 and expiries by order ID; per fill, the commission lines Portfolio accounting computed,
 which Order management splits onto the fill's market allocations; and, per decision whose
 fill slot is due, the reference price at that slot, at which Order management settles the
-decision's crosses. Portfolio accounting stays the only place that computes commission.
-The mapping order → allocation → intent lives there. It also derives each intent's filled
-quantity per leg and its status from the allocation outcomes; the pipeline and the intent
-book query it, so there is no second count. The audit chain is strategy record → target →
-proposed order → fate → end state → allocation (crossed or market) → order → fill or
-expiry. Run puts the blotter and the audit trail into the run result.
+decision's crosses. Portfolio accounting stays the only place that books commission; the
+cost estimate of ADR 0005 calls the same commission component on hypothetical fills and
+books nothing. The mapping order → allocation → intent lives there. It also derives each
+intent's filled quantity per leg and its status from the allocation outcomes; the
+pipeline and the intent book query it, so there is no second count. The audit chain is
+strategy record → target → proposed order → fate → end state → allocation (crossed or
+market) → order → fill or expiry. Run puts the blotter and the audit trail into the run
+result.
 
 **Feedback to the strategy.** At its next decision time, through the same channel as
 fills and expiries (ADR 0001), the strategy receives per `open`, `update` or `close` of

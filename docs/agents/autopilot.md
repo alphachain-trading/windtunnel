@@ -55,6 +55,9 @@ the output file. A subagent writes its full output to that file and returns only
 status, commits (if any) and one line of summary. Where a part of a role's output does
 not apply (tests, mutation probes, the test-ID diff on a docs-only change), the role
 writes `none` with the reason.
+A role's work ends with its hand-back. If the hand-back notice says the subagent still
+runs background work, the controller stops it (`TaskStop`) before the next step and
+records it in the ledger, with what was running.
 
 ## Modes
 
@@ -157,11 +160,12 @@ first step without a ledger line.
 8. **Reviewer pass B** (fresh) with `issue.md`, `plan.md`, `report.md`, `pr.md` and the
    review package of the whole branch → `review-B.md`.
 9. **Code fix loop**: findings go to the same implementer.
-10. **Controller:** wait for CI on the head and read it back; a red CI is a finding for the
-    implementer (Code fix loop). Then write the `end` ledger line, set the draft PR's body to
-    the report on top (Report), `pr.md` below and the plan last in a collapsed `<details>`
-    block (`gh pr edit --body-file`); run checklist B.8 on that body; adjust the title if
-    needed (`gh pr edit --title`); mark the PR ready (`gh pr ready`). End with Next step.
+10. **Controller:** post the final `plan.md` as a comment on the PR and read it back; wait
+    for CI on the head and read it back; a red CI is a finding for the implementer (Code
+    fix loop). Then write the `end` ledger line, set the draft PR's body to the report on
+    top (Report), with a link to that plan comment, and `pr.md` below
+    (`gh pr edit --body-file`); run checklist B.8 on that body; adjust the title if needed
+    (`gh pr edit --title`); mark the PR ready (`gh pr ready`). End with Next step.
 
 If the run stops after step 2, the draft PR stays open as the record; the owner closes it or resumes the run.
 
@@ -215,7 +219,7 @@ sequenceDiagram
     I->>G: 9 fix commits pushed
     C->>R: 9 scoped re-review: fix-diff package
     G->>C: 10 CI on the head
-    C->>G: 10 PR body (report, pr.md, plan), title, ready
+    C->>G: 10 plan comment, PR body (report, pr.md), title, ready
     C->>O: 10 report and next step
 ```
 
@@ -291,13 +295,12 @@ never merge.
   Workspace and ledger says and puts the table in its report too.
 - **Effects outside the PR**: every GitHub write, with links.
 - **Reviewer**: findings of passes A and B and what happened to each.
-- **Retro due**: yes or no, with the reason. Due if a dispatch, resume or controller
-  command failed (even if its effect took place), the gate was run by hand, the
-  controller fixed something itself, or a fix loop reached its cap with findings open. A
-  check that sends work back to its author (pre-commit hook, gate, fix rounds within the
-  cap) is the process working. The owner starts `/mattpocock-skills:retro`;
-  more than one fix round after the owner's review, or a defect found on `main` later,
-  is judged by the owner.
+- **Retro due**: yes or no, with the reason. Due on a trigger of CONTRIBUTING.md#quality,
+  and also if a dispatch or resume failed (even if its effect took place), the controller
+  fixed something itself, or a fix loop reached its cap with findings open. A check that
+  sends work back to its author (pre-commit hook, gate, fix rounds within the cap) is the
+  process working. The owner starts `/mattpocock-skills:retro`; more than one fix round
+  after the owner's review, or a defect found on `main` later, is judged by the owner.
 
 ## Next step
 

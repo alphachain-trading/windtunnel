@@ -7,7 +7,6 @@ Pure formulas are tested here; booking and the run-level behaviour are in
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -16,7 +15,7 @@ import pytest
 from windtunnel.components.borrow.flat_borrow import FlatBorrow
 from windtunnel.components.commission.ibkr_fixed import IbkrFixed
 from windtunnel.components.slippage.fixed_bps import FixedBpsSlippage
-from windtunnel.kernel import CostKind, Fill, Instrument, PriceField, Session
+from windtunnel.kernel import CostKind
 
 B, SEC, TAF, CAT = CostKind.BROKERAGE, CostKind.SEC_FEE, CostKind.FINRA_TAF, CostKind.CAT_FEE
 
@@ -31,21 +30,8 @@ IBKR_PARAMS = {
 }
 
 
-def fill(quantity: int, price: str) -> Fill:
-    return Fill(
-        fill_id=1,
-        order_id=1,
-        instrument=Instrument("AAA"),
-        session=Session(date(2026, 3, 3)),
-        price_field=PriceField.OPEN,
-        quantity=quantity,
-        reference_price=Decimal(price),
-        fill_price=Decimal(price),
-    )
-
-
 def lines(params: dict[str, str], quantity: int, price: str) -> dict[CostKind, Decimal]:
-    return dict(IbkrFixed(params).commission_lines(fill(quantity, price)))
+    return dict(IbkrFixed(params).commission_lines(quantity, Decimal(price)))
 
 
 @dataclass(frozen=True)
@@ -81,6 +67,10 @@ class TestIbkrFixed:
             TAF: zero,
             CAT: zero,
         }
+
+    def test_a_zero_quantity_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="never zero"):
+            IbkrFixed(IBKR_PARAMS).commission_lines(0, Decimal("25.00"))
 
     def test_the_cap_wins_over_the_minimum(self) -> None:
         # 100 * 0.005 = 0.50 -> minimum 1.00; cap 0.01 * 50.00 = 0.50 -> 0.50

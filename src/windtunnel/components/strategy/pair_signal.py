@@ -2,22 +2,19 @@
 (ADR 0005); not a component path. Shared by the pair strategies, each of which supplies
 its own levels, one series per leg.
 
-The level fit estimates the hedge ratio β by OLS with intercept of the first leg's level
-on the second's, and the mean and sample standard deviation of the spread
-s = level₁ - β · level₂ over the valid sessions of a window (D1 on #18; D2, D8 on #161).
-The parameter groups `hedge` and `z_score` of both pair strategies are parsed here
-(module `param_groups`; #213).
+The level fit, the spread, the moments of every kind of `z_score` and the z-score are
+feature functions in module `features` (ADR 0010; #296), composed here. The parameter groups
+`hedge` and `z_score` of both pair strategies are parsed here (module `param_groups`; #213).
 
-The z-score of a decision session is (s - mean) / standard deviation under a fitted state,
-computed here for every kind of `z_score` (D5 on #212; #215). Its user supplies, under a
-given fitted state, both legs' levels over the last n calendar sessions up to and
-including the decision session and their validity; the spread takes the fitted state's β.
+The z-score of a decision session is (s - mean) / standard deviation under a fitted state
+(D5 on #212; #215). Its user supplies, under a given fitted state, both legs' levels over the
+last n calendar sessions up to and including the decision session and their validity; the
+spread takes the fitted state's β.
 - `"frozen"`: n is 1, mean and standard deviation are the level fit's.
 - `"rolling"`: n is `lookback`; mean and sample standard deviation (ddof 1) of the spread
   at the valid sessions of the window, recomputed at every decision.
-- `"ewm"`: as `"rolling"`, with weights 0.5^(age / `half_life`), age in calendar sessions
-  to the decision session; the weighted mean and the weighted variance with the
-  reliability-weight correction V1² / (V1² - V2) (D12, D13 on #212).
+- `"ewm"`: as `"rolling"`, with exponentially decaying weights, age in calendar sessions to
+  the decision session (D12, D13 on #212).
 A decision has no z-score if its session is invalid, or, under `"rolling"` and `"ewm"`,
 if the window holds fewer than `min_observations` valid levels or all spread values in it
 are equal, detected on the inputs (D15 on #212). Under `"rolling"` the decision session's
@@ -27,8 +24,10 @@ are equal, detected on the inputs (D15 on #212). Under `"rolling"` the decision 
 active intent at an exit, the current one at an entry. The fitted state's type is the
 user's (`FittedState`); its strategy reference records the mean and standard deviation of
 the `open`'s decision (D16 on #212).
-A decision trades on the spread's z-score (D11 on #18): long spread (+1, -β) at
-z ≤ -entry_z, short spread (-1, +β) at z ≥ entry_z, at most one active intent;
+A decision trades on the spread's z-score (D11 on #18) and the entry conditions (module
+`entry_conditions`; #297): the entry rule fires iff every entry condition passes, on the
+side the `z_threshold` gives: long spread (+1, -β) at z ≤ -entry_z, short spread (-1, +β)
+at z ≥ entry_z, at most one active intent;
 an active intent keeps the fitted state of its entry and closes at z ≥ -exit_z (long) or
 z ≤ exit_z (short) (D8 on #18); under `"rolling"` and `"ewm"` its z-score's mean and
 standard deviation are recomputed at every decision on the levels of that fitted state
@@ -63,12 +62,17 @@ new intent on an `open`, otherwise None. Its fields: `fit_session`, the refit se
 the current fitted state (None before the first valid refit); `z_score`, `mean` and
 `standard_deviation`, the z-score of the decision session under the current fitted state
 (the entry rule's) and the mean and standard deviation it used; `side`, `long` or `short`
-if the entry rule fires on that z-score; `blocked`, set exactly when `side` is set and
-the decision opened nothing: `unwind`, `active_intent` or `cooldown`, in that precedence;
-`exit_z_score`, the z-score under the active intent's fitted state, None without an active
-intent, while it is unwound, or without a z-score; `action`, `open`, `close` or `none`.
+if the entry rule fires, i.e. every entry condition passes; `blocked`, set exactly when
+`side` is set and the decision opened nothing: `unwind`, `active_intent` or `cooldown`, in
+that precedence; `exit_z_score`, the z-score under the active intent's fitted state, None
+without an active intent, while it is unwound, or without a z-score; `action`, `open`,
+`close` or `none`.
 The entry z-score is computed also while an intent is active, during the cooldown and
 during an unwind, and never changes a decision there.
+
+Trace kinds of the entry conditions (#297): at every decision with an entry z-score, one
+record per configured entry condition, written before the `signal` record, with the same
+intent ID argument; each condition's kind and fields are in module `entry_conditions`.
 """
 
 from __future__ import annotations
@@ -81,7 +85,23 @@ from typing import Any, Final, Protocol, assert_never
 import numpy as np
 from numpy.typing import NDArray
 
+from windtunnel.components.strategy.entry_conditions import (
+    EntryCondition,
+    EntryEvaluation,
+    EntryInput,
+    evaluate,
+    trace_kinds,
+    z_threshold,
+)
 from windtunnel.components.strategy.exits import Cooldown, TimeStop, first_exit
+from windtunnel.components.strategy.features import (
+    Fit,
+    LevelFit,
+    ewm_moments,
+    rolling_moments,
+    spread,
+    z_score,
+)
 from windtunnel.components.strategy.param_groups import group_param
 from windtunnel.kernel import (
     Instrument,
@@ -107,6 +127,8 @@ from windtunnel.strategy_interface import (
 _Z_SCORE_EXIT: Final = "z_score_exit"
 _UNWIND: Final = "unwind"
 _OLS: Final = "ols"
+# The fit name of the level fit: the name of its parameter group (glossary: Fit).
+HEDGE: Final = "hedge"
 _HEDGE_KEYS: Final = frozenset({"kind", "lookback", "min_observations"})
 _FROZEN: Final = "frozen"
 _ROLLING: Final = "rolling"
@@ -154,16 +176,15 @@ def pair_param(value: ParamValue) -> tuple[str, str]:
     return first, second
 
 
-def threshold_params(entry_z: ParamValue, exit_z: ParamValue) -> tuple[Decimal, Decimal]:
-    """The parameters `entry_z` > 0 and `exit_z` with 0 <= `exit_z` < `entry_z`, as
-    `Decimal` (a str in TOML). Refuses anything else with a `ValueError`."""
-    entry = decimal_param(entry_z, "entry_z")
-    if not entry > 0:
-        raise ValueError(f"entry_z must be > 0, got {entry_z!r}")
+def exit_z_param(exit_z: ParamValue, conditions: Sequence[EntryCondition]) -> Decimal:
+    """The parameter `exit_z` with 0 <= `exit_z` < `entry_z`, the `z_threshold`'s of the
+    entry `conditions`, as `Decimal` (a str in TOML). Refuses anything else with a
+    `ValueError`."""
+    entry_z = z_threshold(conditions).entry_z
     exit_ = decimal_param(exit_z, "exit_z")
-    if not 0 <= exit_ < entry:
-        raise ValueError(f"exit_z must satisfy 0 <= exit_z < entry_z ({entry}), got {exit_z!r}")
-    return entry, exit_
+    if not 0 <= exit_ < entry_z:
+        raise ValueError(f"exit_z must satisfy 0 <= exit_z < entry_z ({entry_z}), got {exit_z!r}")
+    return exit_
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,7 +209,7 @@ def hedge_param(value: ParamValue) -> HedgeParams:
     """The parameter group `hedge` (module `param_groups`): `kind` `"ols"`, `lookback` an
     int ≥ 3 and `min_observations` an int with 3 ≤ `min_observations` ≤ `lookback`.
     Refuses anything else with a `ValueError`."""
-    return group_param(value, "hedge", {_OLS: _HEDGE_KEYS}, _hedge)
+    return group_param(value, HEDGE, {_OLS: _HEDGE_KEYS}, _hedge)
 
 
 def _window(group: Mapping[str, ParamValue]) -> tuple[int, int]:
@@ -311,47 +332,17 @@ def _z_score(group: Mapping[str, ParamValue]) -> ZScoreParams:
     return EwmZScore(lookback, min_observations, half_life)
 
 
-@dataclass(frozen=True, slots=True)
-class LevelFit:
-    """A valid level fit: the hedge ratio and the spread's mean and sample standard
-    deviation (D6 on #161)."""
-
-    hedge_ratio: float
-    mean: float
-    standard_deviation: float
+def pair_trace_kinds(
+    own: Mapping[str, TraceSchema], conditions: Sequence[EntryCondition]
+) -> Mapping[str, TraceSchema]:
+    """The trace kinds of a pair strategy: its own plus those of its entry conditions."""
+    return {**own, **trace_kinds(conditions)}
 
 
-def fit_levels(
-    levels: NDArray[np.float64], valid: NDArray[np.bool_], min_observations: int
-) -> LevelFit | None:
-    """The level fit of a window, or None if the fit is invalid (D2, D8 on #161).
-
-    `levels` holds one row per session and one column per leg (first, second), `valid`
-    the sessions to use. Pure: OLS, mean and standard deviation use only the valid
-    sessions (pairwise deletion). Invalid with fewer than `min_observations` of them, if
-    a leg's valid levels are all equal (detected on the inputs, since the mean of equal
-    floats need not equal them) or if the spread's standard deviation is 0.
-    """
-    rows = levels[valid]
-    if len(rows) < min_observations:
-        return None
-    first, second = rows[:, 0], rows[:, 1]
-    if np.ptp(first) == 0:
-        return None
-    if np.ptp(second) == 0:
-        return None
-    dx = second - second.mean()
-    hedge_ratio = float(dx @ (first - first.mean()) / (dx @ dx))
-    spread = first - hedge_ratio * second
-    standard_deviation = float(spread.std(ddof=1))
-    if standard_deviation == 0:
-        return None
-    return LevelFit(hedge_ratio, float(spread.mean()), standard_deviation)
-
-
-def fit_record(level_fit: LevelFit | None) -> dict[str, TraceScalar | None]:
+def fit_record(hedge: Fit[LevelFit] | None) -> dict[str, TraceScalar | None]:
     """The values of the `fit` record of a refit call: None values if the refit is invalid (not
     adopted), whatever the cause."""
+    level_fit = None if hedge is None else hedge.parameters
     return {
         "valid": level_fit is not None,
         "hedge_ratio": None if level_fit is None else level_fit.hedge_ratio,
@@ -367,64 +358,52 @@ class _ZScore:
     value: float
     mean: float
     standard_deviation: float
-
-
-def _moments(
-    params: ZScoreParams, fit: LevelFit, spread: NDArray[np.float64], ages: NDArray[np.float64]
-) -> tuple[float, float] | None:
-    """Mean and standard deviation of the spread values at the valid sessions of the
-    window, or None if they give no z-score (D15 on #212)."""
-    if isinstance(params, FrozenZScore):
-        return fit.mean, fit.standard_deviation
-    if len(spread) < params.min_observations:
-        return None
-    # Detected on the inputs: the mean of equal floats need not equal them (D8 on #161).
-    # Otherwise the standard deviation is positive (D5 on #215).
-    if np.ptp(spread) == 0:
-        return None
-    if isinstance(params, RollingZScore):
-        return float(spread.mean()), float(spread.std(ddof=1))
-    weights = 0.5 ** (ages / params.half_life)
-    v1, v2 = weights.sum(), (weights * weights).sum()
-    mean = float(weights @ spread / v1)
-    deviations = spread - mean
-    # The reliability-weight correction V1² / (V1² - V2) of the variance weights @ d² / V1.
-    variance = float(weights @ (deviations * deviations) * v1 / (v1 * v1 - v2))
-    return mean, float(np.sqrt(variance))
+    spread: float
 
 
 def _z_score_of(
     params: ZScoreParams,
-    fit: LevelFit,
+    hedge: Fit[LevelFit],
     levels: NDArray[np.float64],
     valid: NDArray[np.bool_],
 ) -> _ZScore | None:
-    """The z-score of the window's last session under `fit`, or None (D15 on #212).
+    """The z-score of the window's last session under the `hedge` fit, or None (D15 on #212),
+    composed from the feature functions: the spread, the moments of the `z_score` kind and
+    the z-score.
 
     `levels` holds one row per calendar session of the window, the last the decision
     session, and one column per leg (first, second); `valid` the sessions with levels."""
     if not valid[-1]:
         return None
-    rows = levels[valid]
-    spread = rows[:, 0] - fit.hedge_ratio * rows[:, 1]
-    ages = (len(valid) - 1 - np.flatnonzero(valid)).astype(np.float64)
-    moments = _moments(params, fit, spread, ages)
+    values, _ = spread(levels, valid, hedge)
+    moments: tuple[float, float] | None
+    match params:
+        case FrozenZScore():
+            moments = (hedge.parameters.mean, hedge.parameters.standard_deviation)
+        case RollingZScore(min_observations=min_observations):
+            moments = rolling_moments(values, valid, min_observations)
+        case EwmZScore(min_observations=min_observations, half_life=half_life):
+            moments = ewm_moments(values, valid, half_life, min_observations)
+        case _:
+            assert_never(params)
     if moments is None:
         return None
     mean, standard_deviation = moments
-    return _ZScore(float((spread[-1] - mean) / standard_deviation), mean, standard_deviation)
+    current = values[valid][-1]
+    return _ZScore(z_score(current, mean, standard_deviation), mean, standard_deviation, current)
 
 
 class FittedState(Protocol):
     """What the pair signal needs from its user's fitted state: the refit session, the
-    level fit and the strategy reference recorded with an `open`, given the mean and
-    standard deviation of the `open`'s decision (D16 on #212)."""
+    `hedge` fit (the level fit under its fit ID) and the strategy reference recorded with
+    an `open`, given the mean and standard deviation of the `open`'s decision (D16 on
+    #212). The refit session is the `hedge` fit's."""
 
     @property
     def refit_session(self) -> Session: ...
 
     @property
-    def level_fit(self) -> LevelFit: ...
+    def hedge(self) -> Fit[LevelFit]: ...
 
     def strategy_reference(self, mean: float, standard_deviation: float) -> str: ...
 
@@ -491,17 +470,6 @@ type _Evaluation[F: FittedState] = (
 )
 
 
-def _entry_side(z: float, entry_z: Decimal) -> bool | None:
-    """The entry rule: long spread (True) at z <= -entry_z, short spread (False) at
-    z >= entry_z, otherwise no entry (None)."""
-    # Decimal on the left: Python compares it with a float exactly (#161).
-    if -entry_z >= z:
-        return True
-    if entry_z <= z:
-        return False
-    return None
-
-
 def _z_score_exit(z: float, long: bool, exit_z: Decimal) -> bool:
     """The z-score exit rule: a long spread closes at z >= -exit_z, a short spread at
     z <= exit_z."""
@@ -531,13 +499,13 @@ class PairSignal[F: FittedState]:
         self,
         pair: tuple[Instrument, Instrument],
         z_score: ZScoreParams,
-        entry_z: Decimal,
+        entry_conditions: Sequence[EntryCondition],
         exit_z: Decimal,
         exits: Sequence[TimeStop],
     ) -> None:
         self._pair = pair
         self._z_score = z_score
-        self._entry_z = entry_z
+        self._entry_conditions = tuple(entry_conditions)
         self._exit_z = exit_z
         self._exits = tuple(exits)
         self._fitted: F | None = None
@@ -571,13 +539,40 @@ class PairSignal[F: FittedState]:
         unwinding = entry is not None and _unwinding(entry)
         fitted = self._fitted
         entry_z = None if fitted is None else self._z(fitted, levels_of)
+        # Every entry condition, at every decision with an entry z-score; once, so the
+        # records reuse the values (D2 on #225).
+        conditions = (
+            None
+            if fitted is None or entry_z is None
+            else self._evaluate_conditions(ctx, fitted, entry_z)
+        )
         exit_z = None
         if entry is not None and not unwinding:
             exit_z = self._z(self._opened[entry.intent_id].fitted, levels_of)
-        evaluation = self._evaluate(ctx, entry, unwinding, entry_z, exit_z)
+        evaluation = self._evaluate(ctx, entry, unwinding, entry_z, conditions, exit_z)
         intents = self._emit(ctx.session, evaluation)
-        self._record(ctx, entry, entry_z, exit_z, evaluation, intents)
+        self._record(ctx, entry, entry_z, conditions, exit_z, evaluation, intents)
         return intents
+
+    def _evaluate_conditions(self, ctx: DecisionContext, fitted: F, z: _ZScore) -> EntryEvaluation:
+        """Every entry condition on the entry z-score `z`, with the legs the entry rule
+        would open on the side of `z`."""
+        entry = EntryInput(
+            z_score=z.value,
+            spread=z.spread,
+            mean=z.mean,
+            fit_id=str(fitted.hedge.fit_id),
+            hedge_ratio=fitted.hedge.parameters.hedge_ratio,
+            legs=self._legs(z_threshold(self._entry_conditions).long(z.value), fitted),
+            cost_estimate=ctx.cost_estimate,
+        )
+        return evaluate(self._entry_conditions, entry)
+
+    def _legs(self, long: bool, fitted: F) -> tuple[Leg, Leg]:
+        """The legs of an `open` on the given side: (+1, -β) long, (-1, +β) short."""
+        sign = 1.0 if long else -1.0
+        first, second = self._pair
+        return (Leg(first, sign), Leg(second, -sign * fitted.hedge.parameters.hedge_ratio))
 
     def _evaluate(
         self,
@@ -585,21 +580,23 @@ class PairSignal[F: FittedState]:
         entry: IntentBookEntry | None,
         unwinding: bool,
         entry_z: _ZScore | None,
+        conditions: EntryEvaluation | None,
         exit_z: _ZScore | None,
     ) -> _Evaluation[F]:
         """Which rule acts at the decision, from the active intent, whether it is being
-        unwound, the entry z-score under the current fitted state and the exit z-score
-        under the active intent's; changes no state (D2 on #225)."""
+        unwound, the entry z-score under the current fitted state, the entry conditions
+        evaluated on it and the exit z-score under the active intent's; changes no state
+        (D2 on #225)."""
         if entry is not None:
             if unwinding:
                 return _Unwind(entry.intent_id)
             return self._evaluate_exit(ctx, entry, exit_z)
-        return self._evaluate_entry(entry_z)
+        return self._evaluate_entry(entry_z, conditions)
 
     def _z(self, fitted: F, levels_of: LevelsOf[F]) -> _ZScore | None:
         """The decision session's z-score under `fitted`, or None."""
         levels, valid = levels_of(fitted, self._z_score.sessions)
-        return _z_score_of(self._z_score, fitted.level_fit, levels, valid)
+        return _z_score_of(self._z_score, fitted.hedge, levels, valid)
 
     def _evaluate_exit(
         self, ctx: DecisionContext, entry: IntentBookEntry, z: _ZScore | None
@@ -614,18 +611,20 @@ class PairSignal[F: FittedState]:
             return _NoAction()
         return _ExitSpec(entry.intent_id, fired)
 
-    def _evaluate_entry(self, z: _ZScore | None) -> _Evaluation[F]:
-        """The cooldown, then the entry rule on `z`, the z-score under the current fitted
-        state."""
+    def _evaluate_entry(
+        self, z: _ZScore | None, conditions: EntryEvaluation | None
+    ) -> _Evaluation[F]:
+        """The cooldown, then the entry rule: every entry condition passes on `z`, the
+        z-score under the current fitted state, with the side the `z_threshold` gives."""
         fitted = self._fitted
         if fitted is None:
             return _NoAction()
         stopped_on = self._cooldown_session
         if stopped_on is not None and fitted.refit_session <= stopped_on:
             return _CooldownBlock()
-        if z is None:
+        if z is None or conditions is None:
             return _NoAction()
-        long = _entry_side(z.value, self._entry_z)
+        long = conditions.side
         if long is None:
             return _NoAction()
         return _Entry(long, fitted, z)
@@ -646,9 +645,7 @@ class PairSignal[F: FittedState]:
             case _Entry(long, fitted, z):
                 intent_id = f"pair-{len(self._opened) + 1}"
                 self._opened[intent_id] = _OpenedSpread(long, fitted)
-                sign = 1.0 if long else -1.0
-                first, second = self._pair
-                legs = (Leg(first, sign), Leg(second, -sign * fitted.level_fit.hedge_ratio))
+                legs = self._legs(long, fitted)
                 reference = fitted.strategy_reference(z.mean, z.standard_deviation)
                 return (OpenIntent(intent_id, legs, 1.0, reference),)
             case _CooldownBlock() | _NoAction():
@@ -661,16 +658,21 @@ class PairSignal[F: FittedState]:
         ctx: DecisionContext,
         entry: IntentBookEntry | None,
         entry_z: _ZScore | None,
+        conditions: EntryEvaluation | None,
         exit_z: _ZScore | None,
         evaluation: _Evaluation[F],
         intents: Sequence[Intent],
     ) -> None:
-        """The `signal` record of the decision, from its z-scores, the rule that acted and
-        the intents it emitted."""
-        long = None if entry_z is None else _entry_side(entry_z.value, self._entry_z)
+        """The records of the decision: one per entry condition, then the `signal` record,
+        from the z-scores, the evaluated conditions, the rule that acted and the intents
+        it emitted."""
+        long = None if conditions is None else conditions.side
         side = None if long is None else "long" if long else "short"
         opened = [i.intent_id for i in intents if isinstance(i, OpenIntent)]
         fitted = self._fitted
+        intent_id = opened[0] if opened else None if entry is None else entry.intent_id
+        for result in () if conditions is None else conditions.results:
+            ctx.trace_sink.record(result.kind, result.record, intent_id)
         ctx.trace_sink.record(
             SIGNAL,
             {
@@ -683,7 +685,7 @@ class PairSignal[F: FittedState]:
                 "exit_z_score": None if exit_z is None else exit_z.value,
                 "action": "open" if opened else "close" if intents else "none",
             },
-            opened[0] if opened else None if entry is None else entry.intent_id,
+            intent_id,
         )
 
 

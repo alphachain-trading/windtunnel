@@ -10,7 +10,6 @@ from typing import Final
 from windtunnel.kernel import (
     CASH_QUANTUM,
     CostKind,
-    Fill,
     ParamValue,
     check_param_keys,
     decimal_param,
@@ -77,12 +76,14 @@ class IbkrFixed:
         self._taf_max = values["taf_max_per_trade"]
         self._cat_rate = values["cat_rate_per_share"]
 
-    def commission_lines(self, fill: Fill) -> Mapping[CostKind, Decimal]:
-        shares = Decimal(abs(fill.quantity))
-        sell = fill.quantity < 0
+    def commission_lines(self, quantity: int, fill_price: Decimal) -> Mapping[CostKind, Decimal]:
+        if quantity == 0:
+            raise ValueError("a fill quantity is never zero")
+        shares = Decimal(abs(quantity))
+        sell = quantity < 0
         zero = Decimal(0)
         with _exact():
-            value = shares * fill.fill_price
+            value = shares * fill_price
             brokerage = min(
                 max(self._per_share * shares, self._min_per_order),
                 self._max_pct_of_trade_value * value,

@@ -49,6 +49,9 @@ context has a trace sink; `trace_enabled` is dropped; a `close` carries an exit 
 Amended: 2026-12-03 ([#41](https://github.com/alphachain-trading/windtunnel/issues/41#issuecomment-7372850747)):
 kind and field names of trace records match the pattern of strategy IDs.
 
+Amended: 2026-12-13 ([#297](https://github.com/alphachain-trading/windtunnel/issues/297)):
+the decision context holds a cost estimate, sized against an empty portfolio.
+
 ## Context
 
 [#9](https://github.com/alphachain-trading/windtunnel/issues/9) asks what a strategy
@@ -117,9 +120,16 @@ The sketch shows the contract, not final names or types.
   decision: a refit may keep the previous fitted state, e.g. when an adopt condition in
   its parameters is not met.
 - `decide(ctx)` runs on every session of the period. Its context holds the data view,
-  the universe, the session, the intent book, the feedback since the last decision and
-  the trace sink. It returns a list of intents, each a record of one of three types,
-  one per lifecycle (see Intents); an empty list is valid.
+  the universe, the session, the intent book, the feedback since the last decision, the
+  trace sink and the cost estimate. It returns a list of intents, each a record of one
+  of three types, one per lifecycle (see Intents); an empty list is valid. Given the
+  legs of an `open` the strategy might emit and a holding period in calendar days, the
+  cost estimate returns the round-trip cost and gross notional that the run's Portfolio
+  construction and the run's commission, slippage and borrow give at the decision's
+  closes, or the reason the legs are unsizable. It sizes against an empty portfolio,
+  with no positions and the run's initial capital as cash, so besides its arguments it
+  depends only on the data view and the run config. It returns no quantities and does
+  not expose the portfolio view.
 - There is no start, end or event hook. There is no forced liquidation at the period end
   (ADR 0004), so no end hook is needed.
 
