@@ -76,7 +76,8 @@ type FactorModelParams = WlsFactorModel | OlsFactorModel
 def factor_model_param(value: ParamValue, pair: tuple[str, ...]) -> FactorModelParams:
     """The parameter group `factor_model` (module `param_groups`): `kind` `"wls"` (decay
     weights) or `"ols"` (unit weights, no `half_life`); `factors` a non-empty array of
-    distinct instrument IDs, none of them a leg of `pair` (D4, D6 on #19); `lookback` an
+    distinct instrument IDs, none of them a leg of `pair`, the eligible instruments of a pair
+    selection (D4, D6 on #19); `lookback` an
     int; `min_observations` an int with number of factors + 3 ≤ `min_observations` ≤
     `lookback`; under `"wls"` `half_life` an int ≥ 1 (D3 on #195); `return_type` `"log"`
     (D1 on #195). Refuses anything else with a `ValueError`."""

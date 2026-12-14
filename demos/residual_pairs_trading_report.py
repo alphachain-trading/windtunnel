@@ -39,8 +39,8 @@ cooldown `until_refit` closes an intent that has not reverted within a trading m
 waits for the next refit before a new entry.
 
 To adapt it, copy the file and change the snapshot request or the run config. The pair
-appears twice, as `instruments` and as the strategy's parameter `pair`, and so do the
-factors, as `instruments` and in `factor_model`. The cost values are those of
+appears twice, as `instruments` and as the `pair` of the strategy's `pair_selection`, and so do
+the factors, as `instruments` and in `factor_model`. The cost values are those of
 `demos/first_run.py`.
 
 The demo uses the normal data root (ADR 0002, Data root). Its snapshot and its download
