@@ -28,11 +28,12 @@ Together 56.2 % of XLF's net assets. The next holding, Charles Schwab, has 2.13 
 Listing and calendar: the ten stocks are listed on NYSE, SPY and XLF on NYSE Arca. All are
 requested on the XNYS calendar, whose sessions NYSE Arca shares (D7 on #198).
 
-Period: 2014-10-01 to 2025-12-31, 2830 sessions. The run period of the M5 demos is the ten
-calendar years 2016-01-04 to 2025-12-31 (2514 sessions); 316 sessions precede it as
-history. A run whose minimum history exceeds the history fails before its first step
-(ADR 0005); it then starts its period later in this snapshot or uses a snapshot with an
-earlier start.
+Period: 2014-10-01 to 2025-12-31, 2830 sessions. The snapshot covers the period
+2016-01-04 to 2025-12-31 (ten calendar years, 2514 sessions, the dates of the M2 demos, D3
+on #198) and a history from 2014-10-01: 316 sessions precede that period. This does not
+say that a given strategy configuration fits. A run whose minimum history exceeds the
+history fails before its first step (ADR 0005); it then starts its period later in this
+snapshot or uses a snapshot with an earlier start.
 
 Two selection biases, accepted for M5 (#317) and an open point of ADR 0002 ("permanent
 instrument IDs and survivorship bias"). Results on this snapshot are biased, typically
