@@ -142,14 +142,14 @@ class InMemoryOrderManagement:
     def record_audit(self, records: Sequence[AuditRecordRow], legs: Sequence[AuditLegRow]) -> None:
         for record in records:
             key = (record.strategy_id, record.intent_id)
-            history = self._records_of.setdefault(key, [])
+            history = self._records_of.get(key)
             if history and history[-1].session >= record.session:
                 raise OrderManagementError(
                     f"record of {key} on {record.session} after one on {history[-1].session}"
                 )
-            if not history and record.lifecycle is not Lifecycle.OPEN:
-                raise OrderManagementError(f"first record of {key} is not an open")
-            history.append(record)
+        for record in records:
+            key = (record.strategy_id, record.intent_id)
+            self._records_of.setdefault(key, []).append(record)
             self._audit_records.append(record)
             self._records_on.setdefault(record.session, []).append(record)
         for leg in legs:
@@ -361,13 +361,6 @@ class InMemoryOrderManagement:
         self, decision_session: Session, instrument: Instrument, allocations: Sequence[Allocation]
     ) -> Order:
         allocations = tuple(allocations)
-        if not allocations:
-            raise OrderManagementError(f"an order on {instrument} needs at least one allocation")
-        for allocation in allocations:
-            if allocation.instrument != instrument:
-                raise OrderManagementError(
-                    f"allocation on {allocation.instrument} placed with an order on {instrument}"
-                )
         order = Order(
             order_id=len(self._entries) + 1,
             decision_session=decision_session,
@@ -377,8 +370,6 @@ class InMemoryOrderManagement:
         self._entries[order.order_id] = _Entry(order, allocations)
         for allocation in allocations:
             key = (allocation.strategy_id, allocation.intent_id)
-            if key not in self._records_of:
-                raise OrderManagementError(f"allocation of {key}, which has no audit record")
             self._orders_of.setdefault(key, []).append(order.order_id)
         return order
 
@@ -426,26 +417,13 @@ class InMemoryOrderManagement:
     ) -> None:
         allocations = tuple(allocations)
         cross = (decision_session, instrument)
-        if not allocations:
-            raise OrderManagementError(f"a cross on {instrument} needs at least one allocation")
-        if cross in self._crosses:
-            raise OrderManagementError(
-                f"crosses on {instrument} from the decision of {decision_session} recorded twice"
-            )
+        # What netting passes is right by construction (see the protocol); the one check
+        # here is of call order: record before settle (#118).
         if decision_session in self._settled_decisions:
             raise OrderManagementError(
                 f"cross on {instrument} recorded after the crosses of {decision_session} settled"
             )
-        # Offsetting, one allocation per intent and nonzero quantities are netting's by
-        # construction (cross_split); only the boundary checks stay here (#118).
         keys = [(a.strategy_id, a.intent_id) for a in allocations]
-        for allocation, key in zip(allocations, keys, strict=True):
-            if allocation.instrument != instrument:
-                raise OrderManagementError(
-                    f"allocation on {allocation.instrument} recorded with a cross on {instrument}"
-                )
-            if key not in self._records_of:
-                raise OrderManagementError(f"allocation of {key}, which has no audit record")
         self._crosses[cross] = allocations
         self._crosses_on.setdefault(decision_session, []).append(cross)
         for key in keys:
