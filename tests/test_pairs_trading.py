@@ -27,7 +27,7 @@ import math
 import re
 from dataclasses import dataclass, replace
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any, Final
 
@@ -2303,12 +2303,22 @@ def test_a_decline_exactly_at_min_decline_fails(data_root: Path) -> None:
 
 
 def test_the_comparison_with_min_decline_is_exact(data_root: Path) -> None:
-    # The shortest repr of the 03-11 decline is a decimal below the float's exact value:
-    # `min_decline < decline` passes exactly (#161), a float comparison would compare two
-    # equal floats and fail.
-    assert Decimal("0.9899494936611628") < 0.9899494936611628
-    result = reversal_run(data_root, PATH_A, day(16), reversal_params("1.4", "0.9899494936611628"))
-    assert row_at(result.trace["z_reversal"], day(11))["passed"] is True
+    # The threshold is derived from the decline the run itself records (its last bits depend on
+    # the platform's libm, so no literal is used): a decimal a quarter of an ulp below the
+    # float's exact value, which rounds to that very float. `min_decline < decline` passes
+    # exactly (#161); a float comparison would compare two equal floats and fail.
+    first = reversal_run(data_root / "r0", PATH_A, day(16), reversal_params("1.4"))
+    decline = row_at(first.trace["z_reversal"], day(11))["decline"]
+    assert isinstance(decline, float)
+    with localcontext() as context:
+        context.prec = 100
+        below = Decimal(decline) - Decimal(math.ulp(decline)) / 4
+    assert below < decline
+    assert float(below) == decline
+    result = reversal_run(data_root / "r1", PATH_A, day(16), reversal_params("1.4", str(below)))
+    row = row_at(result.trace["z_reversal"], day(11))
+    assert row["decline"] == decline
+    assert row["passed"] is True
     assert records(result.tables) == [
         ("pair-1", day(11), OPEN, PASSED),
         ("pair-1", day(16), CLOSE, PASSED),
