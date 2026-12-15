@@ -6,6 +6,7 @@ repository with both files added.
 
 from __future__ import annotations
 
+import locale
 import os
 import shutil
 import subprocess
@@ -621,3 +622,195 @@ def test_a_caught_mutation_lists_its_failing_test_when_the_probed_project_asks_f
     (root / "pytest.ini").write_text("[pytest]\naddopts = --color=yes\n")
     git(root, "add", "pytest.ini")
     assert_calc_caught_without_colour(root, capsys)
+
+
+# The ASCII source holds the escapes, so the probed test fails with a non-ASCII message.
+TEST_NON_ASCII = """\
+from calc import add
+
+
+def test_u():
+    assert add(2, 3) == 5, 'neg \\xe9\\u20ac'
+"""
+NON_ASCII_FAILURE = "FAILED test_u.py::test_u - AssertionError: neg \u00e9\u20ac"
+
+
+@pytest.mark.parametrize("encoding", [None, "cp1252", "utf-16", "ascii", "latin-1"])
+def test_a_non_ascii_failure_message_is_listed_whole_whatever_output_encoding_the_caller_sets(
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    encoding: str | None,
+) -> None:
+    monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+    if encoding is not None:
+        monkeypatch.setenv("PYTHONIOENCODING", encoding)
+    (root / "test_u.py").write_text(TEST_NON_ASCII)
+    git(root, "add", "test_u.py")
+    assert probe(root, "a + b", "a - b", "test_u.py") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1:3] == ["pytest test_u.py: caught", NON_ASCII_FAILURE]
+    assert out[3].startswith("1 failed in ")
+    assert len(out) == 4
+
+
+def test_a_non_ascii_failure_message_is_listed_whole_whatever_the_locale_encoding_is(
+    root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """subprocess decodes `text=True` output with the locale encoding (outside UTF-8 mode).
+
+    In UTF-8 mode (the default from Python 3.15, PEP 686) a lost explicit decode is harmless.
+    """
+    monkeypatch.setattr(locale, "getencoding", lambda: "latin-1")
+    (root / "test_u.py").write_text(TEST_NON_ASCII)
+    git(root, "add", "test_u.py")
+    assert probe(root, "a + b", "a - b", "test_u.py") == 0
+    assert capsys.readouterr().out.splitlines()[2] == NON_ASCII_FAILURE
+
+
+@pytest.mark.parametrize(
+    ("encoding", "escaped"), [("ascii", "\\xe9\\u20ac"), ("latin-1", "\u00e9\\u20ac")]
+)
+def test_the_printed_report_escapes_what_the_callers_output_encoding_cannot_hold(
+    root: Path, monkeypatch: pytest.MonkeyPatch, encoding: str, escaped: str
+) -> None:
+    """The script runs as a process: its own stdout encoding is the scenario."""
+    (root / "calc.py").write_text("def add(a, b):\n    return a + b  # \u00e9\u20ac\n", "utf-8")
+    (root / "test_u.py").write_text(TEST_NON_ASCII)
+    git(root, "add", "calc.py", "test_u.py")
+    monkeypatch.setenv("PYTHONIOENCODING", encoding)
+    done = subprocess.run(
+        [
+            sys.executable,
+            mp.__file__,
+            "calc.py",
+            "a + b  # \u00e9\u20ac",
+            "a - b  # \u00e9\u20ac",
+            "test_u.py",
+            "--root",
+            str(root),
+        ],
+        capture_output=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.decode(encoding).splitlines()
+    assert lines[0] == f"mutation probe: calc.py: 'a + b  # {escaped}' -> 'a - b  # {escaped}'"
+    assert lines[2] == f"FAILED test_u.py::test_u - AssertionError: neg {escaped}"
+
+
+def test_a_warning_in_a_probed_test_does_not_decide_the_verdict_whatever_filters_the_caller_sets(
+    root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONWARNINGS", "error")
+    (root / "test_w.py").write_text(
+        "import warnings\n\n\ndef test_w():\n    warnings.warn('w', UserWarning)\n"
+    )
+    git(root, "add", "test_w.py")
+    assert probe(root, "a + b", "b + a", "test_w.py") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "pytest test_w.py: survived (all passed)"
+    assert out[2].startswith("1 passed, 1 warning in ")
+    assert len(out) == 3
+
+
+@pytest.mark.parametrize("level", ["1", "2"])
+def test_a_fault_only_a_bare_assert_catches_is_caught_whatever_optimisation_the_caller_sets(
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    level: str,
+) -> None:
+    """`python -O` strips the bare assert of `calc.py`, which no test asserts on."""
+    monkeypatch.setenv("PYTHONOPTIMIZE", level)
+    (root / "calc.py").write_text(
+        "def add(a, b):\n    total = a + b\n    assert total - b == a, 'inconsistent'\n"
+        "    return total\n"
+    )
+    (root / "test_a.py").write_text("from calc import add\n\n\ndef test_a():\n    add(2, 3)\n")
+    git(root, "add", "test_a.py")
+    assert probe(root, "total = a + b", "total = a * b", "test_a.py") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1:3] == [
+        "pytest test_a.py: caught",
+        "FAILED test_a.py::test_a - AssertionError: inconsistent",
+    ]
+    assert out[3].startswith("1 failed in ")
+    assert len(out) == 4
+
+
+@pytest.mark.parametrize(
+    ("name", "test_source"),
+    [
+        (
+            "PYTHONDEVMODE",  # shows the ResourceWarning of the leaked file
+            "import gc\n\n\ndef test_x(tmp_path):\n    path = tmp_path / 'f'\n"
+            "    path.write_text('x', encoding='utf-8')\n    open(path, encoding='utf-8')\n"
+            "    gc.collect()\n",
+        ),
+        (
+            "PYTHONWARNDEFAULTENCODING",  # shows an EncodingWarning for each open without encoding
+            "def test_x(tmp_path):\n    (tmp_path / 'f').write_text('x')\n"
+            "    open(tmp_path / 'f').close()\n",
+        ),
+    ],
+)
+def test_the_count_line_holds_no_warning_the_caller_enables(
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    test_source: str,
+) -> None:
+    monkeypatch.setenv(name, "1")
+    (root / "test_x.py").write_text(test_source)
+    git(root, "add", "test_x.py")
+    assert probe(root, "a + b", "b + a", "test_x.py") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "pytest test_x.py: survived (all passed)"
+    assert out[2].startswith("1 passed in ")
+    assert len(out) == 3
+
+
+INTERPRETER_VARIABLES = {
+    "PYTHONWARNINGS": "error",
+    "PYTHONOPTIMIZE": "2",
+    "PYTHONDEVMODE": "1",
+    "PYTHONWARNDEFAULTENCODING": "1",
+}
+
+
+def test_the_probed_tests_see_none_of_the_callers_warning_or_assert_variables(
+    root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in INTERPRETER_VARIABLES.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    (root / "test_env.py").write_text(
+        "import os\nimport sys\n\n\ndef test_env():\n"
+        f"    seen = {set(INTERPRETER_VARIABLES)!r} & set(os.environ)\n"
+        "    assert not seen, seen\n"
+        "    assert os.environ['PYTHONIOENCODING'] == 'utf-8'\n"
+        "    flags = (sys.flags.optimize, sys.flags.dev_mode, sys.flags.warn_default_encoding,\n"
+        "             sys.warnoptions)\n"
+        "    assert flags == (0, False, 0, []), flags\n"
+    )
+    git(root, "add", "test_env.py")
+    assert probe(root, "a + b", "b + a", "test_env.py") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "pytest test_env.py: survived (all passed)"
+    assert out[2].startswith("1 passed in ")
+    assert len(out) == 3
+    assert {n: os.environ[n] for n in INTERPRETER_VARIABLES} == INTERPRETER_VARIABLES
+
+
+def test_no_bytecode_is_written_into_a_cache_prefix_the_caller_names(
+    root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With PYTHONPYCACHEPREFIX the child would write the copy's bytecode under the prefix."""
+    (root / "pycache").mkdir()
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(root / "pycache"))
+    before = checkout_state(root)
+    assert probe(root, "a + b", "a - b") == 0
+    assert capsys.readouterr().out.splitlines()[1] == "pytest test_calc.py: caught"
+    assert checkout_state(root) == before
