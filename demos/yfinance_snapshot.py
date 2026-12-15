@@ -16,10 +16,10 @@ To adapt it, copy the file and change the snapshot request. The request paramete
   (e.g. `XNYS`). The calendar's sessions and time zone must fit every ticker; the listing
   venue does not matter (D1 on #185). AAPL and MSFT are listed on Nasdaq, which shares the
   XNYS sessions and time zone. The importer checks part of the fit: a response in another
-  time zone, or with a row on a day that is not a session, fails the import; a session
-  without a bar between an instrument's first and last bar is reported as a gap in the
-  snapshot's data-quality report. The calendar must have no breaks; an exchange with a
-  lunch break is refused.
+  time zone, or with a row on a day that is not a session, fails the import; the snapshot's
+  data-quality report counts a session without a bar between an instrument's first and
+  last bar as a gap. The listing venue is not checked. The calendar must have no breaks;
+  an exchange with a lunch break is refused.
 - `source_parameters`: `YfinanceParameters()` is empty on purpose. The importer fixes
   daily bars, split-adjusted prices (not dividend-adjusted) and Dividends and Stock
   Splits as corporate actions.
