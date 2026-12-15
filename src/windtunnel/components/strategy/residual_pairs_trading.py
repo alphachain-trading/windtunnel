@@ -372,16 +372,15 @@ class ResidualPairsTrading:
     synthetic factor pair (spread half-life 2 sessions, lags 1, p <= 0.05): 0.53 at 63, 0.98
     at 126 and 1.00 at 253 levels; at half-life 10: 0.10, 0.17 and 0.52. With 45 independent
     null pairs at 0.05, P(at least one passes) is 1 - 0.95^45, about 0.90; the expected number
-    of false passes is 45 · 0.05 = 2.25 whatever the dependence. `max_p_value` is a threshold
+    of false passes is 45 · 0.05 = 2.25 whatever the dependence. At the measured size (0.059 to
+    about 0.12) that probability lies between about 0.935 and 0.997. `max_p_value` is a threshold
     only: no multiple-testing correction is built in (under top-one selection Bonferroni and
     Holm both select iff the lowest p-value is at most alpha / m, which `max_p_value`
     expresses; it does not follow m = C(k, 2) when `eligible` changes). The size at 0.05 / 45
     (about 0.0011) is not measured. The p-value is asymptotic (Stata's `egranger` reports
     MacKinnon's 2010 finite-sample critical values instead). Legs that are almost affine
     (#288) give a spread of rounding noise, a hugely negative statistic and p near 0, and
-    would win every refit; no guard exists, since it was not seen on real data. At the measured
-    size (0.057 to 0.1185) the chance that at least one of 45 independent null pairs passes
-    lies between about 0.93 and 0.996. A decision without a
+    would win every refit; no guard exists, since it was not seen on real data. A decision without a
     z-score (a decision session that is not valid, or under `"rolling"` and `"ewm"` too few
     valid levels in the window or a constant spread there) gives no entry and no z-score
     exit; the unwind and the exit specs still act (#194).
