@@ -661,3 +661,153 @@ def test_a_misrouted_commission_fails_the_run(
         message,
         backend="misrouting",
     )
+
+
+# --- Portfolio construction and the Risk manager receive the intent book (#113) ----------
+
+BOOK_SIZE = "tests.components.book_checking:BookCheckingSize"
+BOOK_RM = "tests.components.book_checking:BookCheckingRiskManager"
+
+
+def _scenario_s_books() -> tuple[Any, Any]:
+    """The books of scenario S at S2 and S3 (case A's S2 values, hand-verified above).
+
+    Bars: AAA 10 (no bar at S2) and BBB 20 throughout; EqualSize N = 1000, commission 0.01 per
+    share. S1: open a (AAA, "cand-1") and b (BBB). S2: open c (BBB). S3: open d (BBB).
+    S2: a expired (its AAA order has no price), b active, 50 BBB at 20.000000, commission 0.50,
+    PnL -0.50. S3: b as before, c active (opened S2): 50 BBB at 20.000000, commission 0.50,
+    PnL -0.50; a is gone, its last record being at S1.
+    """
+    a_expired = entry(
+        "a",
+        "expired",
+        1.0,
+        (book_leg("AAA", 1.0, 0, None, "0.00", "0.00"),),
+        "0.00",
+        reference="cand-1",
+    )
+    b_active = entry(
+        "b", "active", 1.0, (book_leg("BBB", 1.0, 50, "20.000000", "0.00", "0.50"),), "-0.50"
+    )
+    c_active = entry(
+        "c",
+        "active",
+        1.0,
+        (book_leg("BBB", 1.0, 50, "20.000000", "0.00", "0.50"),),
+        "-0.50",
+        opened=S2,
+    )
+    return (a_expired, b_active), (b_active, c_active)
+
+
+SCENARIO_S_SCHEDULE = (
+    (S1, (open_("a", ("AAA", 1.0), reference="cand-1"), open_("b", ("BBB", 1.0)))),
+    (S2, (open_("c", ("BBB", 1.0)),)),
+    (S3, (open_("d", ("BBB", 1.0)),)),
+)
+
+
+def _books(session: Session, *entries: Any) -> Any:
+    return {"session": session, "intent_books": {"scripted": entries}}
+
+
+def _scenario_s(size_books: tuple[Any, ...], review_books: tuple[Any, ...]) -> dict[str, Any]:
+    """The arguments of `run_tables` / `run_fails` for scenario S.
+
+    Every expected session has an `open`, so `size` and `review` are called on it (a session
+    without records would skip the check silently).
+    """
+    at_s2, at_s3 = _scenario_s_books()
+    return {
+        "bars": constant("AAA", 10.0, missing=(S2,)) + constant("BBB", 20.0),
+        "schedule": SCENARIO_S_SCHEDULE,
+        "expectations": (
+            expect(S1, (), ()),
+            expect(
+                S2,
+                (
+                    record("a", "open", expired("AAA", 100, MISSING_PRICE)),
+                    record("b", "open", filled("BBB", 50, "20.000000", "0.50")),
+                ),
+                at_s2,
+            ),
+            expect(
+                S3,
+                (record("c", "open", filled("BBB", 50, "20.000000", "0.50")),),
+                at_s3,
+            ),
+        ),
+        "commission": PER_SHARE,
+        "portfolio_construction": ComponentConfig(
+            BOOK_SIZE, {"gross_notional": "1000", "expected_intent_books": size_books}
+        ),
+        "risk_manager": ComponentConfig(BOOK_RM, {"expected_intent_books": review_books}),
+    }
+
+
+def _expected_books_s() -> tuple[Any, ...]:
+    at_s2, at_s3 = _scenario_s_books()
+    return (_books(S1), _books(S2, *at_s2), _books(S3, *at_s3))
+
+
+def test_portfolio_construction_and_the_risk_manager_receive_the_strategys_intent_book(
+    data_root: Path,
+) -> None:
+    # The strategy, Portfolio construction and the Risk manager each check the book of S1,
+    # S2 and S3 against the same hand-derived values; the run succeeds only if all agree.
+    books = _expected_books_s()
+    tables = run_tables(data_root, **_scenario_s(books, books))
+    assert len(tables.allocations) >= 3
+
+
+@pytest.mark.parametrize("component", ["size", "review"])
+def test_a_wrong_expected_intent_book_fails_the_run(data_root: Path, component: str) -> None:
+    # Positive control: each checking component does compare. Its S2 expectation holds b
+    # only, while the book at S2 holds a (expired) and b.
+    _, b_active = _scenario_s_books()[0]
+    right = _expected_books_s()
+    wrong = (right[0], _books(S2, b_active), right[2])
+    size_books, review_books = (wrong, right) if component == "size" else (right, wrong)
+    message = run_fails(
+        data_root,
+        message=f"{component} on 2026-03-04: intent books mismatch",
+        **_scenario_s(size_books, review_books),
+    )
+    assert "expected" in message and "actual" in message
+
+
+def test_a_checking_component_fails_when_an_expected_session_was_never_checked(
+    data_root: Path,
+) -> None:
+    # Positive control of the guard against a silently skipped expectation: S2 has no
+    # `open`, so `size` is not called then; its call at S3 raises.
+    books = (_books(S1), _books(S2))
+    run_fails(
+        data_root,
+        constant("BBB", 20.0),
+        ((S1, (open_("a", ("BBB", 1.0)),)), (S3, (open_("b", ("BBB", 1.0)),))),
+        (),
+        "size on 2026-03-05: never called on expected session 2026-03-04",
+        portfolio_construction=ComponentConfig(
+            BOOK_SIZE, {"gross_notional": "1000", "expected_intent_books": books}
+        ),
+    )
+
+
+def test_portfolio_construction_cannot_change_the_intent_books_the_risk_manager_receives(
+    data_root: Path,
+) -> None:
+    # The Risk manager runs after Portfolio construction on the same mapping, which is
+    # read-only; a plain dict would let the assignment pass and the run succeed. The fault
+    # assigns at S2, the first decision whose book (a, from S1) is not empty.
+    run_fails(
+        data_root,
+        constant("BBB", 20.0),
+        ((S1, (open_("a", ("BBB", 1.0)),)), (S2, (open_("b", ("BBB", 1.0)),))),
+        (),
+        "does not support item assignment",
+        portfolio_construction=ComponentConfig(
+            "tests.components.misbehaving:MisbehavingPortfolioConstruction",
+            {"fault": "mutate_intent_books"},
+        ),
+    )

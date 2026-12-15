@@ -42,7 +42,7 @@ from windtunnel.components.borrow.flat_borrow import FlatBorrow
 from windtunnel.components.commission.ibkr_fixed import IbkrFixed
 from windtunnel.components.slippage.fixed_bps import FixedBpsSlippage
 from windtunnel.cost_model import RoundTripLeg, round_trip_cost
-from windtunnel.decision_pipeline import COST_ESTIMATE_INTENT_ID
+from windtunnel.decision_pipeline import COST_ESTIMATE_INTENT_ID, Target
 from windtunnel.kernel import (
     AllocationOutcome,
     AuditRecordRow,
@@ -65,7 +65,7 @@ from windtunnel.kernel import (
 from windtunnel.persistence import read_run_result, read_trace
 from windtunnel.run import RunError, run
 from windtunnel.snapshot import Bar, Dividend
-from windtunnel.strategy_interface import OpenIntent
+from windtunnel.strategy_interface import Leg, OpenIntent
 
 pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
 
@@ -2031,12 +2031,14 @@ def test_a_zero_cost_run_passes_iff_the_gain_is_positive(data_root: Path) -> Non
 
 # --- The estimate's portfolio view and call pattern (#297; D1) -----------------------------
 #
-# `ViewDependentSize` sizes at N = 10000 on an empty portfolio view and at 5000 once a position
-# is held. pair-1 opens on 03-10 and fills on 03-11, so on 03-11 the real view holds it while
+# `ViewDependentSize` sizes at N = 10000 on an empty portfolio view and an empty intent book,
+# and at 5000 once the view holds a position or the intent book a filled leg. pair-1 opens on
+# 03-10 and fills on 03-11, so on 03-11 the real view and the real intent book hold it while
 # the conditions are still evaluated: the estimate must still size against the empty portfolio
-# (527 and -148 shares at the 03-11 closes, gross 9990.555902, cost 14.686512, gain
-# 133.20741202666596, ratio 9.070050943795637); sized against the real view it would give
-# 5000 (cost 8.325728, gain 66.51944850666632, ratio 7.989625472591264).
+# and the empty intent book (527 and -148 shares at the 03-11 closes, gross 9990.555902, cost
+# 14.686512, gain 133.20741202666596, ratio 9.070050943795637); sized against the real view or
+# the real book it would give 5000 (cost 8.325728, gain 66.51944850666632, ratio
+# 7.989625472591264).
 def view_dependent(mode: str) -> ComponentConfig:
     return ComponentConfig(
         "tests.components.view_dependent_size:ViewDependentSize",
@@ -2091,7 +2093,63 @@ def test_the_guard_of_view_dependent_size_raises_on_an_estimate_call() -> None:
     component = ViewDependentSize({"gross_notional": "10000", "estimate_calls": "forbidden"})
     intent = OpenIntent(COST_ESTIMATE_INTENT_ID, (), 1.0, None)
     with pytest.raises(RuntimeError, match="forbidden"):
-        component.size({("pairs", COST_ESTIMATE_INTENT_ID): intent}, None, None)  # type: ignore[arg-type]  # guard fires first
+        component.size({("pairs", COST_ESTIMATE_INTENT_ID): intent}, None, None, None)  # type: ignore[arg-type]  # guard fires first
+
+
+def test_view_dependent_size_halves_on_a_filled_leg_in_the_intent_book(tmp_path: Path) -> None:
+    # Positive control of the intent-book branch on which the estimate test above now also
+    # rests (#113). AAA closes at 10 on both sessions: EqualSize(10000) sizes 10000 / 10 =
+    # 1000 shares, EqualSize(5000) 5000 / 10 = 500; the portfolio view stays empty.
+    from tests.components.view_dependent_size import ViewDependentSize
+    from tests.synthetic_paths import constant
+    from windtunnel.engine import data_view, load_market_data
+    from windtunnel.kernel import PortfolioView
+    from windtunnel.snapshot import read_snapshot
+    from windtunnel.strategy_interface import (
+        IntentBookEntry,
+        IntentBookLeg,
+        IntentPnl,
+        IntentStatus,
+    )
+
+    sessions = (day(2), day(3))
+    store = tmp_path / "snapshots"
+    snapshot = read_snapshot(
+        store, build_snapshot(store, sessions, constant("AAA", sessions, 10.0))
+    )
+    view = data_view(
+        load_market_data(snapshot, (AAA,), history_start=day(2), period_end=day(3)), day(3)
+    )
+    component = ViewDependentSize({"gross_notional": "10000", "estimate_calls": "forbidden"})
+    key = (STRATEGY_ID, "x")
+    intents = {key: OpenIntent("x", (Leg(AAA, 1.0),), 1.0, None)}
+    portfolio = PortfolioView(cash=Decimal("100000"), positions={})
+
+    def filled_book(quantity: int) -> dict[str, IntentBookEntry]:
+        leg = IntentBookLeg(
+            AAA, 1.0, quantity, Decimal("10.000000"), Decimal("0.00"), Decimal("0.00")
+        )
+        return {
+            "held": IntentBookEntry(
+                "held",
+                None,
+                IntentStatus.ACTIVE,
+                day(2),
+                1.0,
+                (leg,),
+                IntentPnl(Decimal("0.00"), False),
+            )
+        }
+
+    def sized(books: dict[str, dict[str, IntentBookEntry]]) -> dict[Instrument, int]:
+        result = component.size(intents, view, portfolio, books)[key]
+        assert isinstance(result, Target)
+        return dict(result.quantities)
+
+    assert sized({STRATEGY_ID: {}}) == {AAA: 1000}
+    assert sized({STRATEGY_ID: filled_book(10)}) == {AAA: 500}
+    # A held entry with no filled quantity (an expired intent) does not halve.
+    assert sized({STRATEGY_ID: filled_book(0)}) == {AAA: 1000}
 
 
 def test_the_declared_trace_kinds_follow_the_configured_conditions(data_root: Path) -> None:

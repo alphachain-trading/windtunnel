@@ -13,6 +13,7 @@ from windtunnel.strategy_interface import (
     CloseIntent,
     DataView,
     Intent,
+    IntentBook,
     IntentKey,
     Passed,
     Scaled,
@@ -49,8 +50,10 @@ class ProposedOrder:
 class RiskManager(Protocol):
     """Decides whether and at most how much, per intent as a whole.
 
-    Run constructs it as `Class(normalized params)` from the run config. The intent book is
-    added by #60.
+    Run constructs it as `Class(normalized params)` from the run config. `intent_books` of
+    `review` holds the intent book of each strategy of the run by strategy ID, the one the
+    strategy received at this decision time (ADR 0001, Step order; ADR 0005, Intent book):
+    settled, before this decision's records.
     """
 
     @classmethod
@@ -69,8 +72,12 @@ class RiskManager(Protocol):
         proposed_orders: Sequence[ProposedOrder],
         data_view: DataView,
         portfolio_view: PortfolioView,
+        intent_books: Mapping[str, IntentBook],
     ) -> Mapping[IntentKey, Passed | Scaled | Vetoed]:
         """One fate per proposed order with `needs_decision`, keyed by intent.
+
+        `intent_books` is read-only: look a book up by strategy ID
+        (`intent_books[proposed.strategy_id]`).
 
         `proposed_orders` holds all proposed orders of the decision in ADR 0003
         processing order: closes and reducing updates first, then opens and the other

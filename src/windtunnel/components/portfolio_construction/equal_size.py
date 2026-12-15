@@ -18,6 +18,7 @@ from windtunnel.kernel import (
 from windtunnel.strategy_interface import (
     BarField,
     DataView,
+    IntentBook,
     IntentKey,
     OpenIntent,
     RejectedUnsizable,
@@ -54,6 +55,7 @@ class EqualSize:
         intents: Mapping[IntentKey, OpenIntent | UpdateIntent],
         data_view: DataView,
         portfolio_view: PortfolioView,
+        intent_books: Mapping[str, IntentBook],
     ) -> Mapping[IntentKey, Target | RejectedUnsizable]:
         return {key: self._size_one(intent, data_view) for key, intent in intents.items()}
 

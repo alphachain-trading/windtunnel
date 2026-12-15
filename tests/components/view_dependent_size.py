@@ -2,8 +2,9 @@
 (ADR 0007, Test components; #297).
 
 It sizes with `EqualSize(gross_notional)` while the portfolio view holds no position and with
-`EqualSize(gross_notional / 2)` while it holds one, so a cost estimate sized against the
-decision's real portfolio view differs from one sized against an empty portfolio. It also
+`EqualSize(gross_notional / 2)` while it holds one or the strategy's intent book a filled leg,
+so a cost estimate sized against the decision's real portfolio view or intent book differs from
+one sized against an empty portfolio and an empty intent book. It also
 checks the calls the pipeline makes for the cost estimate (the intent
 `COST_ESTIMATE_INTENT_ID`): under `estimate_calls` `"forbidden"` any such call raises, under
 `"at_most_one_per_session"` a second one within one session does. State is per instance.
@@ -20,6 +21,7 @@ from windtunnel.decision_pipeline import COST_ESTIMATE_INTENT_ID, Target
 from windtunnel.kernel import ParamValue, PortfolioView, Session, check_param_keys, decimal_param
 from windtunnel.strategy_interface import (
     DataView,
+    IntentBook,
     IntentKey,
     OpenIntent,
     RejectedUnsizable,
@@ -37,7 +39,8 @@ def _mode(params: Mapping[str, ParamValue]) -> str:
 
 
 class ViewDependentSize:
-    """`EqualSize` that halves its notional while the portfolio view holds a position."""
+    """`EqualSize` that halves its notional while the portfolio view holds a position or the
+    strategy's intent book a filled leg."""
 
     @classmethod
     def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
@@ -61,6 +64,7 @@ class ViewDependentSize:
         intents: Mapping[IntentKey, OpenIntent | UpdateIntent],
         data_view: DataView,
         portfolio_view: PortfolioView,
+        intent_books: Mapping[str, IntentBook],
     ) -> Mapping[IntentKey, Target | RejectedUnsizable]:
         if any(intent_id == COST_ESTIMATE_INTENT_ID for _, intent_id in intents):
             if self._mode == "forbidden":
@@ -69,5 +73,13 @@ class ViewDependentSize:
             if session in self._estimate_sessions:
                 raise RuntimeError(f"a second cost estimate in session {session}")
             self._estimate_sessions.add(session)
-        sizer = self._half if portfolio_view.positions else self._full
-        return sizer.size(intents, data_view, portfolio_view)
+        # Also halves on a filled leg in the intent book of a sized intent's strategy: the
+        # estimate must see an empty book as well as an empty view (ADR 0005; #113).
+        booked = any(
+            leg.filled_quantity != 0
+            for strategy_id in {strategy_id for strategy_id, _ in intents}
+            for entry in intent_books[strategy_id].values()
+            for leg in entry.legs
+        )
+        sizer = self._half if portfolio_view.positions or booked else self._full
+        return sizer.size(intents, data_view, portfolio_view, intent_books)

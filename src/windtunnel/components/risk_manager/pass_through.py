@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 
 from windtunnel.decision_pipeline import ProposedOrder
 from windtunnel.kernel import ParamValue, PortfolioView
-from windtunnel.strategy_interface import DataView, IntentKey, Passed, Scaled, Vetoed
+from windtunnel.strategy_interface import DataView, IntentBook, IntentKey, Passed, Scaled, Vetoed
 
 
 class PassThrough:
@@ -26,6 +26,7 @@ class PassThrough:
         proposed_orders: Sequence[ProposedOrder],
         data_view: DataView,
         portfolio_view: PortfolioView,
+        intent_books: Mapping[str, IntentBook],
     ) -> Mapping[IntentKey, Passed | Scaled | Vetoed]:
         # Opens and non-reducing updates only; closes and reducing updates get no
         # decision (ADR 0003).
