@@ -8,15 +8,19 @@ tolerance. The tests of the reference and the golden test run for every golden r
 scenario of `stage1` and both comparisons are tested on `stage1`, the comparisons with the
 mode forced, against altered copies of its reference (D6 (b) on #67), so neither depends
 on the platform the suite runs on.
+
+The golden test records its comparison mode, and in the tolerance mode the differing
+provenance fields, for the terminal summary (#148).
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -65,16 +69,113 @@ def day(number: int) -> Session:
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_the_golden_run_matches_the_reference(tmp_path: Path, name: str) -> None:
+def test_the_golden_run_matches_the_reference(
+    tmp_path: Path,
+    name: str,
+    record_comparison_mode: Callable[[str, gr.ComparisonMode, Sequence[str]], None],
+) -> None:
     files = gr.GoldenFiles(REPO_ROOT, name)
     actual = gr.execute(files.run_config, files.snapshots, tmp_path)
-    mode = gr.comparison_mode(
+    provenance = (
         gr.read_json(files.reference / "provenance.json"),
         gr.read_json(actual / "provenance.json"),
     )
+    mode = gr.comparison_mode(*provenance)
+    record_comparison_mode(name, mode, gr.differing_fields(*provenance))
     comparison = gr.compare(name, files.reference, actual, mode)
     print(comparison.report())
     assert comparison.passed, comparison.report()
+
+
+_FORCED_SCRIPT = """
+import sys
+sys.path[:0] = [sys.argv[1], sys.argv[1] + "/scripts"]
+import golden_run as gr
+import pytest
+fields = tuple(f for f in sys.argv[2].split(",") if f)
+gr.differing_fields = lambda reference, actual: fields
+if sys.argv[3] == "fail":
+    compare = gr.compare
+    def failing(*args):
+        comparison = compare(*args)
+        comparison.differences.structure.append("forced: a failing comparison")
+        return comparison
+    gr.compare = failing
+if sys.argv[3] == "raise":
+    def raising(*args):
+        raise gr.GoldenRunError("forced: a raising comparison")
+    gr.compare = raising
+sys.exit(pytest.main(["-q", "--color=no", "-p", "no:cacheprovider", "--basetemp", *sys.argv[4:]]))
+"""
+
+GOLDEN_TEST = f"{Path(__file__)}::{test_the_golden_run_matches_the_reference.__name__}"
+FIELDS = "environment.python.version, environment.platform.cpu_model"
+SUMMARY_CASES = {
+    "bit-exact": (
+        "",
+        "pass",
+        GOLDEN_TEST,
+        (0,),
+        ["golden run stage1: bit-exact", "golden run stage2: bit-exact"],
+    ),
+    "tolerance": (
+        FIELDS,
+        "pass",
+        GOLDEN_TEST,
+        (0,),
+        [f"golden run stage1: tolerance ({FIELDS})", f"golden run stage2: tolerance ({FIELDS})"],
+    ),
+    "failing": (
+        "environment.platform.cpu_model",
+        "fail",
+        GOLDEN_TEST + "[stage2]",
+        (1,),
+        ["golden run stage2: tolerance (environment.platform.cpu_model)"],
+    ),
+    "raising": (
+        "environment.platform.cpu_model",
+        "raise",
+        GOLDEN_TEST + "[stage1]",
+        (1,),
+        ["golden run stage1: tolerance (environment.platform.cpu_model)"],
+    ),
+    "no golden test": ("", "pass", f"{Path(__file__)}::test_an_unaltered_copy_passes", (0,), []),
+}
+
+
+@pytest.mark.parametrize("case", SUMMARY_CASES)
+def test_the_terminal_summary_shows_each_golden_run_s_comparison_mode(
+    tmp_path: Path, case: str
+) -> None:
+    fields, outcome, target, exits, expected = SUMMARY_CASES[case]
+    env = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _FORCED_SCRIPT,
+            str(REPO_ROOT),
+            fields.replace(", ", ","),
+            outcome,
+            str(tmp_path / "basetemp"),
+            target,
+        ],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode in exits, completed.stdout + completed.stderr
+    out = completed.stdout.splitlines()
+    titles = [i for i, line in enumerate(out) if line.strip("= ") == "golden run comparison modes"]
+    section = []
+    for i in titles:
+        section += list(
+            itertools.takewhile(lambda line: line.startswith("golden run "), out[i + 1 :])
+        )
+    assert len(titles) == (1 if expected else 0), completed.stdout
+    assert section == expected, completed.stdout
 
 
 # --- the reference --------------------------------------------------------------------
