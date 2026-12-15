@@ -802,3 +802,15 @@ def test_the_probed_tests_see_none_of_the_callers_warning_or_assert_variables(
     assert out[2].startswith("1 passed in ")
     assert len(out) == 3
     assert {n: os.environ[n] for n in INTERPRETER_VARIABLES} == INTERPRETER_VARIABLES
+
+
+def test_no_bytecode_is_written_into_a_cache_prefix_the_caller_names(
+    root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With PYTHONPYCACHEPREFIX the child would write the copy's bytecode under the prefix."""
+    (root / "pycache").mkdir()
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(root / "pycache"))
+    before = checkout_state(root)
+    assert probe(root, "a + b", "a - b") == 0
+    assert capsys.readouterr().out.splitlines()[1] == "pytest test_calc.py: caught"
+    assert checkout_state(root) == before

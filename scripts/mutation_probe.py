@@ -16,10 +16,12 @@ printed report nor make pytest write into a directory the caller names, such as 
 `CI` and `BUILD_NUMBER` stay; under them pytest does not cut a first error line longer than
 `COLUMNS`. Of the interpreter's variables, those that set the probed suite's warning and assert
 behaviour, `PYTHONWARNINGS`, `PYTHONDEVMODE`, `PYTHONWARNDEFAULTENCODING` and `PYTHONOPTIMIZE`,
-are left out too, so the probed project's own pytest configuration is their only source.
-`PYTHONIOENCODING` is pinned to UTF-8 and pytest's output is read as UTF-8, so
-pytest's report reaches the probe unchanged whatever output encoding the caller sets; the
-probe prints it in the caller's encoding and escapes (`\\u20ac`) what that encoding cannot hold.
+are left out too, so the probed project's own pytest configuration is their only source;
+`PYTHONPYCACHEPREFIX` is left out so that no bytecode of the changed file is written into a
+directory the caller names. `PYTHONIOENCODING` is pinned to UTF-8 and pytest's output is read as
+UTF-8, so pytest's report reaches the probe unchanged whatever output encoding the caller sets;
+the probe prints it in the caller's encoding and escapes (`\\u20ac`) what that encoding cannot
+hold.
 
 The copy holds the files `git ls-files --cached --others --exclude-standard` lists
 (tracked and untracked, not ignored) that exist in the working tree, so `.gitignore` and the
@@ -75,9 +77,17 @@ EXTRA_PYTEST_SETTINGS = frozenset(
 )
 # The encoding of pytest's output: pinned as PYTHONIOENCODING for the child, used to decode it.
 ENCODING = "utf-8"
-# The caller's interpreter variables that set the probed suite's warning and assert behaviour.
+# The caller's interpreter variables that set the probed suite's warning and assert behaviour,
+# and PYTHONPYCACHEPREFIX, which would make the run write bytecode into a directory the caller
+# names.
 INTERPRETER_SETTINGS = frozenset(
-    {"PYTHONWARNINGS", "PYTHONOPTIMIZE", "PYTHONDEVMODE", "PYTHONWARNDEFAULTENCODING"}
+    {
+        "PYTHONWARNINGS",
+        "PYTHONOPTIMIZE",
+        "PYTHONDEVMODE",
+        "PYTHONWARNDEFAULTENCODING",
+        "PYTHONPYCACHEPREFIX",
+    }
 )
 VERDICTS = {
     0: "survived (all passed)",
@@ -142,8 +152,8 @@ def copy_tree(root: Path, copy: Path) -> None:
 
 
 def pytest_environment(python_path: str) -> dict[str, str]:
-    """The caller's environment without its pytest settings and the interpreter's warning and
-    assert settings; width, import path and output encoding pinned."""
+    """The caller's environment without its pytest settings and the interpreter's warning, assert
+    and bytecode-prefix settings; width, import path and output encoding pinned."""
     env = {
         k: v
         for k, v in os.environ.items()
