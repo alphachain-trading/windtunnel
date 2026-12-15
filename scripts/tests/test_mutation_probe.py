@@ -48,8 +48,9 @@ def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """The probes must not depend on the environment the suite runs in."""
     # COLUMNS would mask a lost width pin; pytest's running_on_ci() (CI or BUILD_NUMBER non-empty)
     # disables trimming of the short summary, so on CI every probe line is whole whatever the width.
-    # A colour setting would mask a lost colour pin: NO_COLOR or PY_COLORS=0 mask the FORCE_COLOR
-    # case, PYTEST_ADDOPTS=--color=no masks the PY_COLORS and FORCE_COLOR cases.
+    # The caller's colour settings are dropped by the probe, so they cannot mask anything here;
+    # `test_the_probed_tests_see_no_colour_or_plugin_variable_of_the_caller` pins the drop and the
+    # ini test (`..._when_the_probed_project_asks_for_colour`) pins `--color=no`.
     for name in (
         "PYTHONPATH",
         "PYTHONDONTWRITEBYTECODE",
@@ -120,6 +121,16 @@ def test_a_failing_tests_first_error_is_listed_whole_whatever_the_callers_width_
     assert len(out) == 4
 
 
+def assert_calc_caught_without_colour(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Probe `a + b -> a - b`; the report is the plain one, without an escape sequence."""
+    assert probe(root, "a + b", "a - b") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "pytest test_calc.py: caught"
+    assert out[2] == "FAILED test_calc.py::test_add - assert -1 == 5"
+    assert out[3].startswith("1 failed, 1 passed in ")
+    assert len(out) == 4
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [("PY_COLORS", "1"), ("FORCE_COLOR", "1"), ("PYTEST_ADDOPTS", "--color=yes")],
@@ -132,12 +143,7 @@ def test_a_caught_mutation_lists_its_failing_test_whatever_colour_the_caller_ask
     value: str,
 ) -> None:
     monkeypatch.setenv(name, value)
-    assert probe(root, "a + b", "a - b") == 0
-    out = capsys.readouterr().out.splitlines()
-    assert out[1] == "pytest test_calc.py: caught"
-    assert out[2] == "FAILED test_calc.py::test_add - assert -1 == 5"
-    assert out[3].startswith("1 failed, 1 passed in ")
-    assert len(out) == 4
+    assert_calc_caught_without_colour(root, capsys)
 
 
 def test_a_surviving_mutation_is_reported(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -458,6 +464,21 @@ def test_second():
 def test_other():
     assert True
 """
+TEST_TWO_WITH_FIXTURE = """\
+from calc import add
+
+
+def test_first(five):
+    assert add(2, 3) == five
+
+
+def test_second():
+    assert add(1, 1) == 2
+
+
+def test_other():
+    assert True
+"""
 TWO_FAILURES = [
     "pytest test_two.py: caught",
     "FAILED test_two.py::test_first - assert -1 == 5",
@@ -465,10 +486,9 @@ TWO_FAILURES = [
 ]
 
 
-def probe_two_failures(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def probe_two_failures(root: Path, capsys: pytest.CaptureFixture[str], test_file: str) -> None:
     """Probe a mutation two tests catch; the whole report lists both and the count."""
-    if not (root / "test_two.py").exists():
-        (root / "test_two.py").write_text(TEST_TWO)
+    (root / "test_two.py").write_text(test_file)
     git(root, "add", "test_two.py")
     assert probe(root, "a + b", "a - b", "test_two.py") == 0
     out = capsys.readouterr().out.splitlines()
@@ -503,7 +523,7 @@ def test_a_caught_mutation_lists_every_failing_test_whatever_pytest_options_the_
     )
     monkeypatch.setenv("PYTHONPATH", str(site))
     monkeypatch.setenv(name, value)
-    probe_two_failures(root, capsys)
+    probe_two_failures(root, capsys, TEST_TWO)
 
 
 def test_a_plugin_installed_for_the_probed_project_is_loaded_whatever_the_caller_disables(
@@ -523,13 +543,7 @@ def test_a_plugin_installed_for_the_probed_project_is_loaded_whatever_the_caller
     )
     monkeypatch.setenv("PYTHONPATH", str(site))
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-    (root / "test_two.py").write_text(
-        TEST_TWO.replace(
-            "test_first():\n    assert add(2, 3) == 5",
-            "test_first(five):\n    assert add(2, 3) == five",
-        )
-    )
-    probe_two_failures(root, capsys)
+    probe_two_failures(root, capsys, TEST_TWO_WITH_FIXTURE)
 
 
 def test_a_test_module_shadowed_by_a_namesake_is_reported_whatever_the_caller_ignores(
@@ -606,9 +620,4 @@ def test_a_caught_mutation_lists_its_failing_test_when_the_probed_project_asks_f
 ) -> None:
     (root / "pytest.ini").write_text("[pytest]\naddopts = --color=yes\n")
     git(root, "add", "pytest.ini")
-    assert probe(root, "a + b", "a - b") == 0
-    out = capsys.readouterr().out.splitlines()
-    assert out[1] == "pytest test_calc.py: caught"
-    assert out[2] == "FAILED test_calc.py::test_add - assert -1 == 5"
-    assert out[3].startswith("1 failed, 1 passed in ")
-    assert len(out) == 4
+    assert_calc_caught_without_colour(root, capsys)
