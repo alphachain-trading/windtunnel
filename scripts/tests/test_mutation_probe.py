@@ -48,8 +48,9 @@ def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """The probes must not depend on the environment the suite runs in."""
     # COLUMNS would mask a lost width pin; pytest's running_on_ci() (CI or BUILD_NUMBER non-empty)
     # disables trimming of the short summary, so on CI every probe line is whole whatever the width.
-    # A colour setting would mask a lost colour pin: NO_COLOR or PY_COLORS=0 mask the FORCE_COLOR
-    # case, PYTEST_ADDOPTS=--color=no masks the PY_COLORS and FORCE_COLOR cases.
+    # The caller's colour settings are dropped by the probe, so they cannot mask anything here;
+    # `test_the_probed_tests_see_no_colour_or_plugin_variable_of_the_caller` pins the drop and the
+    # ini test (`..._when_the_probed_project_asks_for_colour`) pins `--color=no`.
     for name in (
         "PYTHONPATH",
         "PYTHONDONTWRITEBYTECODE",
@@ -120,6 +121,16 @@ def test_a_failing_tests_first_error_is_listed_whole_whatever_the_callers_width_
     assert len(out) == 4
 
 
+def assert_calc_caught_without_colour(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Probe `a + b -> a - b`; the report is the plain one, without an escape sequence."""
+    assert probe(root, "a + b", "a - b") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "pytest test_calc.py: caught"
+    assert out[2] == "FAILED test_calc.py::test_add - assert -1 == 5"
+    assert out[3].startswith("1 failed, 1 passed in ")
+    assert len(out) == 4
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [("PY_COLORS", "1"), ("FORCE_COLOR", "1"), ("PYTEST_ADDOPTS", "--color=yes")],
@@ -132,12 +143,7 @@ def test_a_caught_mutation_lists_its_failing_test_whatever_colour_the_caller_ask
     value: str,
 ) -> None:
     monkeypatch.setenv(name, value)
-    assert probe(root, "a + b", "a - b") == 0
-    out = capsys.readouterr().out.splitlines()
-    assert out[1] == "pytest test_calc.py: caught"
-    assert out[2] == "FAILED test_calc.py::test_add - assert -1 == 5"
-    assert out[3].startswith("1 failed, 1 passed in ")
-    assert len(out) == 4
+    assert_calc_caught_without_colour(root, capsys)
 
 
 def test_a_surviving_mutation_is_reported(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -441,3 +447,177 @@ def test_a_dot_dot_escape_is_refused_and_a_relative_root_is_resolved(
     assert mp.main(argv) == 0
     assert capsys.readouterr().out.splitlines()[1] == "pytest test_calc.py: caught"
     assert checkout_state(root) == before
+
+
+TEST_TWO = """\
+from calc import add
+
+
+def test_first():
+    assert add(2, 3) == 5
+
+
+def test_second():
+    assert add(1, 1) == 2
+
+
+def test_other():
+    assert True
+"""
+TEST_TWO_WITH_FIXTURE = """\
+from calc import add
+
+
+def test_first(five):
+    assert add(2, 3) == five
+
+
+def test_second():
+    assert add(1, 1) == 2
+
+
+def test_other():
+    assert True
+"""
+TWO_FAILURES = [
+    "pytest test_two.py: caught",
+    "FAILED test_two.py::test_first - assert -1 == 5",
+    "FAILED test_two.py::test_second - assert 0 == 2",
+]
+
+
+def probe_two_failures(root: Path, capsys: pytest.CaptureFixture[str], test_file: str) -> None:
+    """Probe a mutation two tests catch; the whole report lists both and the count."""
+    (root / "test_two.py").write_text(test_file)
+    git(root, "add", "test_two.py")
+    assert probe(root, "a + b", "a - b", "test_two.py") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1:4] == TWO_FAILURES
+    assert out[4].startswith("2 failed, 1 passed in ")
+    assert len(out) == 5
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("PYTEST_ADDOPTS", "--no-summary"),
+        ("PYTEST_ADDOPTS", "-qq"),
+        ("PYTEST_ADDOPTS", "-p no:terminal"),
+        ("PYTEST_ADDOPTS", "-x"),
+        ("PYTEST_ADDOPTS", "-k other"),
+        ("PYTEST_PLUGINS", "keep_other"),
+    ],
+)
+def test_a_caught_mutation_lists_every_failing_test_whatever_pytest_options_the_caller_sets(
+    root: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    value: str,
+) -> None:
+    site = tmp_path_factory.mktemp("site")
+    (site / "keep_other.py").write_text(
+        "def pytest_collection_modifyitems(items):\n"
+        "    items[:] = [item for item in items if item.name == 'test_other']\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(site))
+    monkeypatch.setenv(name, value)
+    probe_two_failures(root, capsys, TEST_TWO)
+
+
+def test_a_plugin_installed_for_the_probed_project_is_loaded_whatever_the_caller_disables(
+    root: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An installed pytest plugin (an entry point on the path) provides the fixture `five`."""
+    site = tmp_path_factory.mktemp("site")
+    dist = site / "probe_plugin-1.0.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: probe-plugin\nVersion: 1.0\n")
+    (dist / "entry_points.txt").write_text("[pytest11]\nprobe_plugin = probe_plugin\n")
+    (site / "probe_plugin.py").write_text(
+        "import pytest\n\n\n@pytest.fixture\ndef five():\n    return 5\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(site))
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    probe_two_failures(root, capsys, TEST_TWO_WITH_FIXTURE)
+
+
+def test_a_test_module_shadowed_by_a_namesake_is_reported_whatever_the_caller_ignores(
+    root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two test files of the same name: pytest refuses the second, unless told to ignore it."""
+    for name, body in (("a", "def test_a():\n    pass\n"), ("b", TEST_CALC)):
+        (root / name).mkdir()
+        (root / name / "test_same.py").write_text(body)
+        git(root, "add", f"{name}/test_same.py")
+    monkeypatch.setenv("PY_IGNORE_IMPORTMISMATCH", "1")
+    assert probe(root, "a + b", "a - b", "a", "b") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "pytest a b: caught (run interrupted, e.g. a collection error)"
+    assert out[2] == "ERROR b/test_same.py"
+    assert out[3].startswith("1 error in ")
+    assert len(out) == 4
+
+
+@pytest.mark.parametrize(
+    ("name", "subdirectory"), [("TOX_ENV_DIR", ".tox/py"), ("PYTEST_DEBUG_TEMPROOT", "tmp")]
+)
+def test_pytest_writes_nothing_to_the_checkout_whatever_directory_the_caller_names(
+    root: Path, monkeypatch: pytest.MonkeyPatch, name: str, subdirectory: str
+) -> None:
+    """TOX_ENV_DIR moves pytest's cache, PYTEST_DEBUG_TEMPROOT its temporary directories."""
+    (root / "test_tmp.py").write_text(
+        "def test_tmp(tmp_path):\n    (tmp_path / 'file').write_text('')\n"
+    )
+    git(root, "add", "test_tmp.py")
+    (root / subdirectory).mkdir(parents=True)
+    monkeypatch.setenv(name, str(root / subdirectory))
+    before = checkout_state(root)
+    assert probe(root, "a + b", "a - b", "test_calc.py", "test_tmp.py") == 0
+    assert checkout_state(root) == before
+
+
+CALLERS_VARIABLES = {
+    "PY_COLORS": "1",
+    "FORCE_COLOR": "1",
+    "NO_COLOR": "1",
+    "PYTEST_XDIST_AUTO_NUM_WORKERS": "2",  # stands for a plugin's own variable
+}
+
+
+# Positive control: the rest of the caller's environment is inherited, CI included.
+KEPT_VARIABLES = {"PROBE_CALLERS_OWN": "kept", "CI": "true", "BUILD_NUMBER": "7"}
+
+
+def test_the_probed_tests_see_no_colour_or_plugin_variable_of_the_caller(
+    root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in CALLERS_VARIABLES.items():
+        monkeypatch.setenv(name, value)
+    for name, value in KEPT_VARIABLES.items():
+        monkeypatch.setenv(name, value)
+    (root / "test_env.py").write_text(
+        "import os\n\n\ndef test_env():\n"
+        f"    seen = {set(CALLERS_VARIABLES)!r} & set(os.environ)\n"
+        "    assert not seen, seen\n"
+        f"    kept = {{n: os.environ.get(n) for n in {set(KEPT_VARIABLES)!r}}}\n"
+        f"    assert kept == {KEPT_VARIABLES!r}, kept\n"
+    )
+    assert probe(root, "a + b", "b + a", "test_env.py") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "pytest test_env.py: survived (all passed)"
+    assert out[2].startswith("1 passed in ")
+    assert len(out) == 3
+    assert {n: os.environ[n] for n in CALLERS_VARIABLES} == CALLERS_VARIABLES
+
+
+def test_a_caught_mutation_lists_its_failing_test_when_the_probed_project_asks_for_colour(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (root / "pytest.ini").write_text("[pytest]\naddopts = --color=yes\n")
+    git(root, "add", "pytest.ini")
+    assert_calc_caught_without_colour(root, capsys)
