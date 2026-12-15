@@ -4,14 +4,20 @@
 points into the test's `tmp_path`, so no test reads or creates the real data root.
 
 Tests marked `yfinance_live` download from Yahoo and run only with `--yfinance-live`.
+
+The golden test records its comparison mode through `record_comparison_mode`, and the
+terminal summary lists each golden run's mode, in the tolerance mode with the differing
+provenance fields (#148).
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import platformdirs
 import pytest
+from golden_run import ComparisonMode
 
 LIVE_OPTION = "--yfinance-live"
 
@@ -48,3 +54,31 @@ def isolate_data_root(monkeypatch: pytest.MonkeyPatch, default_data_root: Path) 
         return default_data_root
 
     monkeypatch.setattr(platformdirs, "user_data_path", user_data_path)
+
+
+COMPARISON_MODES = pytest.StashKey[dict[str, str]]()
+SUMMARY_TITLE = "golden run comparison modes"
+
+type ModeRecorder = Callable[[str, ComparisonMode, Sequence[str]], None]
+
+
+@pytest.fixture
+def record_comparison_mode(pytestconfig: pytest.Config) -> ModeRecorder:
+    """Records a golden run's comparison mode, and in the tolerance mode the differing
+    provenance fields, for the terminal summary (#148)."""
+
+    def record(name: str, mode: ComparisonMode, fields: Sequence[str]) -> None:
+        line = f"golden run {name}: {mode}" + (f" ({', '.join(fields)})" if fields else "")
+        pytestconfig.stash.setdefault(COMPARISON_MODES, {})[name] = line
+
+    return record
+
+
+def pytest_terminal_summary(
+    terminalreporter: pytest.TerminalReporter, config: pytest.Config
+) -> None:
+    lines = config.stash.get(COMPARISON_MODES, {})
+    if lines:
+        terminalreporter.write_sep("=", SUMMARY_TITLE)
+        for line in lines.values():
+            terminalreporter.write_line(line)
