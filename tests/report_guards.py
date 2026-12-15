@@ -38,8 +38,8 @@ def refuse_network(patch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def pdf_backend() -> Iterator[None]:
-    """The caller's matplotlib backend is `pdf`, which needs no display; the backend from
-    before the test is restored afterwards."""
+    """The caller's matplotlib backend is `pdf`, which needs no display; the backend and
+    `backend_fallback` from before the test are restored afterwards."""
     previous = matplotlib.get_backend()
     fallback = matplotlib.rcParams["backend_fallback"]
     matplotlib.use("pdf")
