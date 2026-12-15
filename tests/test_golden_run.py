@@ -24,9 +24,10 @@ from collections.abc import Callable, Sequence
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import golden_run as gr
+import mutation_probe
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -110,52 +111,67 @@ sys.exit(pytest.main(["-q", "--color=no", "-p", "no:cacheprovider", "--basetemp"
 
 GOLDEN_TEST = f"{Path(__file__)}::{test_the_golden_run_matches_the_reference.__name__}"
 FIELDS = "environment.python.version, environment.platform.cpu_model"
+CPU_MODEL = "environment.platform.cpu_model"
+
+
+class SummaryCase(NamedTuple):
+    forced_fields: str
+    outcome: str
+    target: str
+    exit_code: int
+    expected_lines: list[str]
+
+
 SUMMARY_CASES = {
-    "bit-exact": (
+    "bit-exact": SummaryCase(
         "",
         "pass",
         GOLDEN_TEST,
-        (0,),
+        0,
         ["golden run stage1: bit-exact", "golden run stage2: bit-exact"],
     ),
-    "tolerance": (
+    "tolerance": SummaryCase(
         FIELDS,
         "pass",
         GOLDEN_TEST,
-        (0,),
+        0,
         [f"golden run stage1: tolerance ({FIELDS})", f"golden run stage2: tolerance ({FIELDS})"],
     ),
-    "failing": (
-        "environment.platform.cpu_model",
+    "failing": SummaryCase(
+        CPU_MODEL,
         "fail",
         GOLDEN_TEST + "[stage2]",
-        (1,),
-        ["golden run stage2: tolerance (environment.platform.cpu_model)"],
+        1,
+        [f"golden run stage2: tolerance ({CPU_MODEL})"],
     ),
-    "raising": (
-        "environment.platform.cpu_model",
+    "raising": SummaryCase(
+        CPU_MODEL,
         "raise",
         GOLDEN_TEST + "[stage1]",
-        (1,),
-        ["golden run stage1: tolerance (environment.platform.cpu_model)"],
+        1,
+        [f"golden run stage1: tolerance ({CPU_MODEL})"],
     ),
-    "no golden test": ("", "pass", f"{Path(__file__)}::test_an_unaltered_copy_passes", (0,), []),
+    "no golden test": SummaryCase(
+        "", "pass", f"{Path(__file__)}::test_an_unaltered_copy_passes", 0, []
+    ),
 }
 
 
 @pytest.mark.parametrize("case", SUMMARY_CASES)
-def test_the_terminal_summary_shows_each_golden_run_s_comparison_mode(
+def test_the_terminal_summary_shows_each_golden_run_comparison_mode(
     tmp_path: Path, case: str
 ) -> None:
-    fields, outcome, target, exits, expected = SUMMARY_CASES[case]
-    env = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
+    forced_fields, outcome, target, exit_code, expected = SUMMARY_CASES[case]
+    # The caller's pytest settings stay out of the inner run (#313); the script puts the repo
+    # root and scripts/ on sys.path itself, so the caller's PYTHONPATH is passed on unchanged.
+    env = mutation_probe.pytest_environment(os.environ.get("PYTHONPATH", ""))
     completed = subprocess.run(
         [
             sys.executable,
             "-c",
             _FORCED_SCRIPT,
             str(REPO_ROOT),
-            fields.replace(", ", ","),
+            forced_fields.replace(", ", ","),
             outcome,
             str(tmp_path / "basetemp"),
             target,
@@ -166,7 +182,7 @@ def test_the_terminal_summary_shows_each_golden_run_s_comparison_mode(
         text=True,
         check=False,
     )
-    assert completed.returncode in exits, completed.stdout + completed.stderr
+    assert completed.returncode == exit_code, completed.stdout + completed.stderr
     out = completed.stdout.splitlines()
     titles = [i for i, line in enumerate(out) if line.strip("= ") == "golden run comparison modes"]
     section = []
