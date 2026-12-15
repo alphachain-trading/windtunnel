@@ -442,17 +442,17 @@ socket.getaddrinfo = refuse
 if sys.argv[2] == "pyplot":
     import matplotlib.pyplot
 matplotlib.rcParams["axes.grid"] = False
-# `dict.items` reads the raw values: `RcParams.items()` would import `matplotlib.dates`, which
-# registers matplotlib's date converters and hides the case of a caller that has not.
-# `backend` is resolved by the import of `windtunnel.report` (#341); across `write_report`
-# it is pinned separately, read raw after the import.
-SKIP = ("backend",)
-rc_before = {k: v for k, v in dict.items(matplotlib.rcParams) if k not in SKIP}
+# The caller has chosen no backend: matplotlib's auto selection is still pending (#341).
+assert matplotlib.get_backend(auto_select=False) is None, "a backend is chosen already"
+# `dict.items` reads the raw values: `RcParams.items()` would resolve the auto backend, which
+# imports pyplot and with it `matplotlib.dates`; that registers matplotlib's date converters
+# and hides the case of a caller that has not (#341).
+rc_before = dict(dict.items(matplotlib.rcParams))
 units_before = dict(units.registry)
 
-def check(when):
-    rc_now = {k: v for k, v in dict.items(matplotlib.rcParams) if k not in SKIP}
-    assert rc_now == rc_before, (when, [k for k in rc_before if rc_before[k] != rc_now[k]])
+def check(when, rc_expected):
+    rc_now = dict(dict.items(matplotlib.rcParams))
+    assert rc_now == rc_expected, (when, [k for k in rc_expected if rc_expected[k] != rc_now[k]])
     for key, converter in units_before.items():
         assert units.registry[key] is converter, (when, key)
     for key, converter in units.registry.items():
@@ -466,11 +466,11 @@ def check(when):
         assert module.startswith("matplotlib.dates"), (when, key, module)
 
 import windtunnel.report
-check("import")
-backend_after_import = dict.__getitem__(matplotlib.rcParams, "backend")
+check("import", rc_before)
 report = windtunnel.report.write_report(Path(sys.argv[1]))
-check("write_report")
-assert dict.__getitem__(matplotlib.rcParams, "backend") == backend_after_import, "backend"
+# `write_report` draws, so the backend matplotlib picks for the first plot is chosen and is
+# active afterwards (D1 on #186); every other rcParam is the caller's.
+check("write_report", {**rc_before, "backend": sys.argv[3]})
 assert report.is_file()
 print("ok")
 """
@@ -480,10 +480,56 @@ print("ok")
 def test_the_callers_rcparams_and_units_registry_are_the_same_after_import_and_report(
     shared: SharedRun, tmp_path: Path, before: str
 ) -> None:
-    """T1 (D5, D9 on #234): in a fresh process, with and without pyplot imported first."""
+    """T1 (D5, D9 on #234): in a fresh process, with and without pyplot imported first; the
+    backend is still unchosen after the import (#341); after the report it is the one
+    matplotlib picks (D1 on #186)."""
+    run_dir = copy_of(shared, tmp_path)
+    picked = subprocess.run(
+        [sys.executable, "-c", "import matplotlib; print(matplotlib.get_backend())"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    result = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", CALLER_STATE_SCRIPT, str(run_dir), before, picked],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode, result.stdout) == (0, "ok\n"), result.stderr[-2000:]
+
+
+CHOSEN_BACKEND_SCRIPT = """
+import sys
+from pathlib import Path
+import matplotlib
+matplotlib.use("pdf")
+import quantstats
+import windtunnel.report
+seen = []
+
+def stub(*_args, **kwargs):
+    seen.append(matplotlib.get_backend().lower())
+    Path(kwargs["output"]).write_text("<html></html>", "utf-8")
+
+quantstats.reports.html = stub
+windtunnel.report.write_report(Path(sys.argv[1]))
+assert seen == ["agg"], seen
+assert matplotlib.get_backend().lower() == "pdf", matplotlib.get_backend()
+print("ok")
+"""
+
+
+def test_a_backend_the_caller_chose_before_the_import_is_not_part_of_the_report_style(
+    shared: SharedRun, tmp_path: Path
+) -> None:
+    """#341: the style captured at import leaves out `backend`; a caller's `pdf` chosen
+    before the import would otherwise be set again inside the style's `rc_context`, and the
+    report would be drawn with it instead of Agg. In a fresh process, so the import is
+    the first."""
     run_dir = copy_of(shared, tmp_path)
     result = subprocess.run(
-        [sys.executable, "-W", "ignore", "-c", CALLER_STATE_SCRIPT, str(run_dir), before],
+        [sys.executable, "-W", "ignore", "-c", CHOSEN_BACKEND_SCRIPT, str(run_dir)],
         capture_output=True,
         text=True,
         check=False,

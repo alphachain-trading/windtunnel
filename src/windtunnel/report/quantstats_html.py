@@ -5,7 +5,8 @@ its daily returns to `quantstats.reports.html`, with no benchmark and a risk-fre
 0, both passed explicitly. A `Decimal` becomes a `float` only in `_float_series`; returns are
 never recomputed from equity.
 
-Importing this module leaves the caller's matplotlib as it was (#234). QuantStats applies
+Importing this module leaves the caller's matplotlib as it was (#234), a backend the caller
+has not chosen included (#341). QuantStats applies
 its style (a seaborn theme, the font family `Arial`) to `matplotlib.rcParams` once, at
 import, and registers pandas's converters in `matplotlib.units.registry`. The import runs
 inside `matplotlib.rc_context()`, which restores the rcParams; the style it set is kept and
@@ -65,8 +66,10 @@ _UNITS_BEFORE: Final = dict(matplotlib.units.registry)
 with matplotlib.rc_context():
     import quantstats
 
+    # `copy()` reads the raw values; `rcParams.items()` would resolve the caller's auto
+    # backend at `__getitem__("backend")`, before the filter (#341).
     _QUANTSTATS_STYLE: Final[dict[str, Any]] = {
-        k: v for k, v in matplotlib.rcParams.items() if k != "backend"
+        k: v for k, v in matplotlib.rcParams.copy().items() if k != "backend"
     }
 _restore_pandas_converters(_UNITS_BEFORE)
 
@@ -117,7 +120,8 @@ def write_report(run_dir: Path) -> Path:
     The report is drawn with matplotlib's non-interactive Agg backend, so no GUI toolkit is
     involved; the caller's matplotlib backend is active again afterwards, also when
     QuantStats raises, and so is the caller's rcParam `backend_fallback`, which
-    `matplotlib.use` sets to False (#241). It is drawn in QuantStats's style, under
+    `matplotlib.use` sets to False (#241). A caller that has chosen no backend gets the one
+    matplotlib picks for the first plot (D1 on #186). It is drawn in QuantStats's style, under
     `matplotlib.rc_context`, so the caller's rcParams are the same afterwards (#234).
     QuantStats asks for the font `Arial`; where it is missing, each distinct `findfont:`
     message of matplotlib's font manager is logged once per call, not once per text.
