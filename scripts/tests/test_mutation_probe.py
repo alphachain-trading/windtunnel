@@ -6,6 +6,7 @@ repository with both files added.
 
 from __future__ import annotations
 
+import locale
 import os
 import shutil
 import subprocess
@@ -621,3 +622,78 @@ def test_a_caught_mutation_lists_its_failing_test_when_the_probed_project_asks_f
     (root / "pytest.ini").write_text("[pytest]\naddopts = --color=yes\n")
     git(root, "add", "pytest.ini")
     assert_calc_caught_without_colour(root, capsys)
+
+
+# The ASCII source holds the escapes, so the probed test fails with a non-ASCII message.
+TEST_NON_ASCII = """\
+from calc import add
+
+
+def test_u():
+    assert add(2, 3) == 5, 'neg \\xe9\\u20ac'
+"""
+NON_ASCII_FAILURE = "FAILED test_u.py::test_u - AssertionError: neg \u00e9\u20ac"
+
+
+@pytest.mark.parametrize("encoding", [None, "cp1252", "utf-16", "ascii", "latin-1"])
+def test_a_non_ascii_failure_message_is_listed_whole_whatever_output_encoding_the_caller_sets(
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    encoding: str | None,
+) -> None:
+    monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+    if encoding is not None:
+        monkeypatch.setenv("PYTHONIOENCODING", encoding)
+    (root / "test_u.py").write_text(TEST_NON_ASCII)
+    git(root, "add", "test_u.py")
+    assert probe(root, "a + b", "a - b", "test_u.py") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1:3] == ["pytest test_u.py: caught", NON_ASCII_FAILURE]
+    assert out[3].startswith("1 failed in ")
+    assert len(out) == 4
+
+
+def test_a_non_ascii_failure_message_is_listed_whole_whatever_the_locale_encoding_is(
+    root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """subprocess decodes `text=True` output with the locale encoding (outside UTF-8 mode).
+
+    In UTF-8 mode (the default from Python 3.15, PEP 686) a lost explicit decode is harmless.
+    """
+    monkeypatch.setattr(locale, "getencoding", lambda: "latin-1")
+    (root / "test_u.py").write_text(TEST_NON_ASCII)
+    git(root, "add", "test_u.py")
+    assert probe(root, "a + b", "a - b", "test_u.py") == 0
+    assert capsys.readouterr().out.splitlines()[2] == NON_ASCII_FAILURE
+
+
+@pytest.mark.parametrize(
+    ("encoding", "escaped"), [("ascii", "\\xe9\\u20ac"), ("latin-1", "\u00e9\\u20ac")]
+)
+def test_the_printed_report_escapes_what_the_callers_output_encoding_cannot_hold(
+    root: Path, monkeypatch: pytest.MonkeyPatch, encoding: str, escaped: str
+) -> None:
+    """The script runs as a process: its own stdout encoding is the scenario."""
+    (root / "calc.py").write_text("def add(a, b):\n    return a + b  # \u00e9\u20ac\n", "utf-8")
+    (root / "test_u.py").write_text(TEST_NON_ASCII)
+    git(root, "add", "calc.py", "test_u.py")
+    monkeypatch.setenv("PYTHONIOENCODING", encoding)
+    done = subprocess.run(
+        [
+            sys.executable,
+            mp.__file__,
+            "calc.py",
+            "a + b  # \u00e9\u20ac",
+            "a - b  # \u00e9\u20ac",
+            "test_u.py",
+            "--root",
+            str(root),
+        ],
+        capture_output=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.decode(encoding).splitlines()
+    assert lines[0] == f"mutation probe: calc.py: 'a + b  # {escaped}' -> 'a - b  # {escaped}'"
+    assert lines[2] == f"FAILED test_u.py::test_u - AssertionError: neg {escaped}"

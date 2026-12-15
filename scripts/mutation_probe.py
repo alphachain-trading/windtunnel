@@ -14,7 +14,10 @@ variable (`PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, `PYTEST_DISABLE_PLUGIN_AUTOLOAD`,
 `PY_IGNORE_IMPORTMISMATCH` and `TOX_ENV_DIR` are left out, so they can neither change the
 printed report nor make pytest write into a directory the caller names, such as the checkout.
 `CI` and `BUILD_NUMBER` stay; under them pytest does not cut a first error line longer than
-`COLUMNS`. Interpreter variables (`PYTHONWARNINGS`, `PYTHONIOENCODING`, ...) stay too.
+`COLUMNS`. `PYTHONIOENCODING` is pinned to UTF-8 and pytest's output is read as UTF-8, so
+pytest's report reaches the probe unchanged whatever output encoding the caller sets; the
+probe prints it in the caller's encoding and escapes (`\\u20ac`) what that encoding cannot hold.
+Other interpreter variables stay.
 
 The copy holds the files `git ls-files --cached --others --exclude-standard` lists
 (tracked and untracked, not ignored) that exist in the working tree, so `.gitignore` and the
@@ -47,6 +50,7 @@ Usage: python scripts/mutation_probe.py <file> <old> <new> <pytest target>...
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import shutil
 import subprocess
@@ -54,6 +58,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 # --color=no: a colour asked for by the probed project (an ini `addopts = --color=yes`) would put
 # an escape sequence before each FAILED or ERROR line, and the filter would drop it.
@@ -66,6 +71,8 @@ COLUMNS = "1000"
 EXTRA_PYTEST_SETTINGS = frozenset(
     {"PY_COLORS", "FORCE_COLOR", "NO_COLOR", "PY_IGNORE_IMPORTMISMATCH", "TOX_ENV_DIR"}
 )
+# The encoding of pytest's output: pinned as PYTHONIOENCODING for the child, used to decode it.
+ENCODING = "utf-8"
 VERDICTS = {
     0: "survived (all passed)",
     1: "caught",
@@ -129,13 +136,14 @@ def copy_tree(root: Path, copy: Path) -> None:
 
 
 def pytest_environment(python_path: str) -> dict[str, str]:
-    """The caller's environment without its pytest settings; width and import path pinned."""
+    """The caller's environment without its pytest settings; width, import path and output
+    encoding pinned."""
     env = {
         k: v
         for k, v in os.environ.items()
         if not k.startswith("PYTEST_") and k not in EXTRA_PYTEST_SETTINGS
     }
-    return env | {"COLUMNS": COLUMNS, "PYTHONPATH": python_path}
+    return env | {"COLUMNS": COLUMNS, "PYTHONPATH": python_path, "PYTHONIOENCODING": ENCODING}
 
 
 def run_probe(root: Path, file: str, old: str, new: str, targets: list[str]) -> ProbeResult:
@@ -161,7 +169,7 @@ def run_probe(root: Path, file: str, old: str, new: str, targets: list[str]) -> 
             cwd=copy,
             env=pytest_environment(python_path),
             capture_output=True,
-            text=True,
+            encoding=ENCODING,
             check=False,
         )
     lines = result.stdout.splitlines()
@@ -185,6 +193,7 @@ def main(argv: list[str] | None = None) -> int:
         help="project root, a git repository (default: the repository containing this script)",
     )
     args = parser.parse_args(argv)
+    cast(io.TextIOWrapper, sys.stdout).reconfigure(errors="backslashreplace")
     try:
         probe = run_probe(args.root, args.file, args.old, args.new, args.targets)
     except ProbeError as exc:
