@@ -7,7 +7,12 @@ name = "windtunnel"
 version = "0.1.0"
 description = "Framework for repeatable testing and comparison of trading strategies, including parameter sweeps and optimisation."
 requires-python = ">=3.13"
-dependencies = ["numpy>=2.4", "platformdirs>=4", "pyarrow>=26.0"]
+dependencies = [
+    "numpy>=2.4",
+    "platformdirs>=4",
+    "pyarrow>=26.0",
+    "statsmodels>=0.15",
+]
 
 [project.optional-dependencies]
 # The yfinance importer (windtunnel.importers.yfinance, #68).

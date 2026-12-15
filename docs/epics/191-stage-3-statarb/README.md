@@ -50,7 +50,9 @@ This section answers [ADR 0008](/docs/adr/0008-architecture.md), "StatArb's modu
   IDs); the pair signal (`pair_signal`: the parameter groups `hedge` and `z_score`, the
   z-score composed per kind from the feature functions (frozen at the refit, rolling or
   exponentially weighted), frozen fit per intent, and the decision flow with the unwind
-  policy and the exits); the exits (`exits`: time
+  policy and the exits); the pair selection (`pair_selection`: the parameter group
+  `pair_selection` with its kinds `"fixed"` and `"engle_granger"` and the selection rule over
+  the Engle-Granger tests of `features`, #318); the exits (`exits`: time
   stop with cooldown; a new exit is a new `kind`, D3 on #189).
 - The factor model: its parameter group in module `factor_model`; its fit (weighted least
   squares with decay), the log returns of the total-return index (one validity mask,

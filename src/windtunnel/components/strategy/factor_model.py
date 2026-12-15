@@ -73,23 +73,24 @@ class OlsFactorModel:
 type FactorModelParams = WlsFactorModel | OlsFactorModel
 
 
-def factor_model_param(value: ParamValue, pair: tuple[str, str]) -> FactorModelParams:
+def factor_model_param(value: ParamValue, eligible: tuple[str, ...]) -> FactorModelParams:
     """The parameter group `factor_model` (module `param_groups`): `kind` `"wls"` (decay
     weights) or `"ols"` (unit weights, no `half_life`); `factors` a non-empty array of
-    distinct instrument IDs, none of them a leg of `pair` (D4, D6 on #19); `lookback` an
-    int; `min_observations` an int with number of factors + 3 ≤ `min_observations` ≤
-    `lookback`; under `"wls"` `half_life` an int ≥ 1 (D3 on #195); `return_type` `"log"`
-    (D1 on #195). Refuses anything else with a `ValueError`."""
+    distinct instrument IDs, none of them one of the `eligible` instruments of a pair
+    selection, the legs of its candidate pairs (D4, D6 on #19); `lookback` an int;
+    `min_observations` an int with number of factors + 3 ≤ `min_observations` ≤ `lookback`;
+    under `"wls"` `half_life` an int ≥ 1 (D3 on #195); `return_type` `"log"` (D1 on #195).
+    Refuses anything else with a `ValueError`."""
     return group_param(
         value,
         FACTOR_MODEL,
         {_WLS: _WLS_KEYS, _OLS: _OLS_KEYS},
-        lambda group: _factor_model(group, pair),
+        lambda group: _factor_model(group, eligible),
     )
 
 
-def _factor_model(group: Mapping[str, ParamValue], pair: tuple[str, str]) -> FactorModelParams:
-    factors = _factors(group["factors"], pair)
+def _factor_model(group: Mapping[str, ParamValue], eligible: tuple[str, ...]) -> FactorModelParams:
+    factors = _factors(group["factors"], eligible)
     lookback = int_param(group["lookback"], "lookback")
     min_observations = int_param(group["min_observations"], "min_observations")
     # Enough returns for two residual degrees of freedom after the constant and the
@@ -117,7 +118,7 @@ def _check_return_type(return_type: ParamValue) -> None:
         raise ValueError(f"return_type must be one of {list(_RETURN_TYPES)}, got {return_type!r}")
 
 
-def _factors(value: ParamValue, pair: tuple[str, str]) -> tuple[str, ...]:
+def _factors(value: ParamValue, eligible: tuple[str, ...]) -> tuple[str, ...]:
     """The key `factors`: a non-empty array of distinct instrument IDs, none of them a leg
     (D4, D6 on #19). Refuses anything else with a `ValueError`."""
     if not (isinstance(value, tuple) and value and all(isinstance(i, str) for i in value)):
@@ -125,6 +126,6 @@ def _factors(value: ParamValue, pair: tuple[str, str]) -> tuple[str, ...]:
     factors = tuple(str(i) for i in value)
     if len(set(factors)) != len(factors):
         raise ValueError(f"factors must hold distinct instrument IDs, got {value!r}")
-    if set(factors) & set(pair):
-        raise ValueError(f"factors must not hold a leg of the pair {pair!r}, got {value!r}")
+    if set(factors) & set(eligible):
+        raise ValueError(f"factors must not hold a leg of the pair {eligible!r}, got {value!r}")
     return factors

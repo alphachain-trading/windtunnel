@@ -85,7 +85,8 @@ from windtunnel.snapshot import SnapshotRequest, YfinanceParameters, find_snapsh
 # ## 0. Parameters
 #
 # The one cell to change. The first instrument of `PAIR` is the reference leg of the
-# spread, with weight 1. `FACTORS` are required instruments of the strategy and are never
+# spread, with weight 1; the strategy trades this one pair (`pair_selection` of kind
+# `"fixed"`). `FACTORS` are required instruments of the strategy and are never
 # traded.
 
 # %%
@@ -183,7 +184,7 @@ def run_config(snapshot_id: str) -> RunConfig:
                 component="windtunnel.components.strategy:ResidualPairsTrading",
                 refit_schedule=RefitSchedule.LAST_SESSION_OF_ISO_WEEK,
                 params={
-                    "pair": PAIR,
+                    "pair_selection": {"kind": "fixed", "pair": PAIR},
                     "factor_model": FACTOR_MODEL,
                     "hedge": HEDGE,
                     "z_score": Z_SCORE,

@@ -13,6 +13,13 @@ z-score are those of the spread at the valid sessions of a window: `"rolling"` m
 sample standard deviation (ddof 1); `"ewm"` the weighted mean and the weighted variance with
 the reliability-weight correction V1² / (V1² - V2) and weights 0.5^(age / `half_life`), age
 in calendar sessions to the window's last session (D12, D13 on #212).
+
+The Engle-Granger test (#318; Engle and Granger 1987) tests the spread of the level fit for
+a unit root: the augmented Dickey-Fuller statistic of the demeaned spread, without constant
+and with a fixed number of lags, and its p-value from MacKinnon's (1994) response surface
+for two variables and a constant. Both come from statsmodels' building blocks (`adfuller`,
+`mackinnonp`), the algorithm of its `coint`; the level fit is windtunnel's own, so the
+tested spread is the traded one.
 """
 
 from __future__ import annotations
@@ -23,6 +30,8 @@ from typing import NewType
 
 import numpy as np
 from numpy.typing import NDArray
+from statsmodels.tsa.adfvalues import mackinnonp  # type: ignore[import-untyped]  # statsmodels ships no type information
+from statsmodels.tsa.stattools import adfuller  # type: ignore[import-untyped]  # statsmodels ships no type information
 
 from windtunnel.kernel import Instrument, Session
 from windtunnel.strategy_interface import BarField, DataView
@@ -369,15 +378,15 @@ def cumulative_residual_returns(
     anchor_values: tuple[float, ...],
     sessions: int,
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    """The cumulative residual returns of both legs (the first two columns of `index`; the
-    other columns are the factors) under the `factor_model` fit over the last `sessions`
-    calendar sessions of the data view (rows), NaN where a session is invalid, and the
-    validity mask: a session is valid if every column has a close > 0.
+    """The cumulative residual returns of the legs (the first `len(anchor_values)` columns of
+    `index`; the other columns are the factors) under the `factor_model` fit over the last
+    `sessions` calendar sessions of the data view (rows), NaN where a session is invalid, and
+    the validity mask: a session is valid if every column has a close > 0.
 
     `index` is the total-return index of all sessions `view_sessions` of the data view. The
     cumulative residual returns are anchored at `anchor_session` with the legs' values
-    `anchor_values` there (D14 on #212; D4 on #215): at a valid session s at or after the
-    anchor, the anchor value plus the residual returns, under the fit's constants and
+    `anchor_values` there, one per leg (D14 on #212; D4 on #215): at a valid session s at or
+    after the anchor, the anchor value plus the residual returns, under the fit's constants and
     loadings, that end after the anchor up to s; before the anchor, the anchor value minus
     the residual returns that end after s up to the anchor.
     """
@@ -388,14 +397,15 @@ def cumulative_residual_returns(
     valid = valid_sessions(window)
     returns, ends = log_returns(window, valid)
     parameters = factor_model.parameters
+    legs = len(anchor_values)
     residuals = residual_returns(
-        returns[:, :2], returns[:, 2:], parameters.constants, parameters.loadings
+        returns[:, :legs], returns[:, legs:], parameters.constants, parameters.loadings
     )
     anchor_cumulative_residual_returns = np.array(anchor_values)
     # Rows of `window`; the returns are ordered by the row they end at.
     anchor_row = anchor - start
     after_anchor = int(np.searchsorted(ends, anchor_row, side="right"))
-    cumulative_residual_returns = np.full((len(window), 2), np.nan)
+    cumulative_residual_returns = np.full((len(window), legs), np.nan)
     for row in np.flatnonzero(valid[first - start :]) + (first - start):
         through_row = int(np.searchsorted(ends, row, side="right"))
         if row >= anchor_row:
@@ -445,6 +455,51 @@ def fit_levels(
     if standard_deviation == 0:
         return None
     return LevelFit(hedge_ratio, float(spread.mean()), standard_deviation)
+
+
+@dataclass(frozen=True, slots=True)
+class CointegrationTest:
+    """An Engle-Granger test of one candidate pair: its level fit, the number of valid
+    levels it used, the augmented Dickey-Fuller statistic of the spread and its MacKinnon
+    p-value."""
+
+    level_fit: LevelFit
+    observations: int
+    statistic: float
+    p_value: float
+
+    @property
+    def hedge_ratio(self) -> float:
+        """The level fit's hedge ratio."""
+        return self.level_fit.hedge_ratio
+
+
+def engle_granger(
+    levels: NDArray[np.float64], valid: NDArray[np.bool_], lags: int, min_observations: int
+) -> CointegrationTest | None:
+    """The Engle-Granger test of the first leg's level against the second's over a window, or
+    None if its level fit (`fit_levels`) is invalid (#318).
+
+    `levels` holds one row per session and one column per leg (first, second), `valid` the
+    sessions to use. Step 1 is the level fit: OLS with intercept of the first leg on the
+    second. Step 2 is the augmented Dickey-Fuller regression without constant on the spread
+    minus the level fit's mean at the valid sessions, with `lags` lagged differences (not
+    chosen by an information criterion), consecutive valid sessions treated as consecutive.
+    The p-value is MacKinnon's (1994) asymptotic one for two variables with a constant.
+
+    The caller keeps `min_observations` at least 2 · `lags` + 3: below that, the regression
+    has no degrees of freedom and statsmodels raises.
+    """
+    fit = fit_levels(levels, valid, min_observations)
+    if fit is None:
+        return None
+    rows = levels[valid]
+    residual = rows[:, 0] - fit.hedge_ratio * rows[:, 1] - fit.mean
+    statistic = float(
+        adfuller(residual, maxlag=lags, autolag=None, regression="n", result_object=False)[0]
+    )
+    p_value = float(mackinnonp(statistic, regression="c", N=2))
+    return CointegrationTest(fit, len(rows), statistic, p_value)
 
 
 def spread(
