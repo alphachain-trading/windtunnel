@@ -60,8 +60,10 @@ from pathlib import Path
 PYTEST_ARGS = ("-q", "--tb=line", "--show-capture=no", "-rfE", "--color=no")
 # pytest cuts summary lines at the terminal width; a wide one keeps each first error whole.
 COLUMNS = "1000"
-# The caller's pytest settings, left out of pytest's environment besides every PYTEST_* variable.
-PYTEST_VARIABLES = frozenset(
+# The caller's pytest settings that do not start with PYTEST_, left out of pytest's environment.
+# The colour variables are dropped although --color=no decides the colour: the probed tests then
+# do not see them either (pytest's Pytester pins PY_COLORS=0 for its inner runs).
+EXTRA_PYTEST_SETTINGS = frozenset(
     {"PY_COLORS", "FORCE_COLOR", "NO_COLOR", "PY_IGNORE_IMPORTMISMATCH", "TOX_ENV_DIR"}
 )
 VERDICTS = {
@@ -131,7 +133,7 @@ def pytest_environment(python_path: str) -> dict[str, str]:
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith("PYTEST_") and k not in PYTEST_VARIABLES
+        if not k.startswith("PYTEST_") and k not in EXTRA_PYTEST_SETTINGS
     }
     return env | {"COLUMNS": COLUMNS, "PYTHONPATH": python_path}
 
