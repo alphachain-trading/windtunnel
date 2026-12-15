@@ -12,9 +12,9 @@ pytest's own `Pytester`, which discards `PYTEST_ADDOPTS` and `TOX_ENV_DIR`: ever
 variable (`PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, `PYTEST_DISABLE_PLUGIN_AUTOLOAD`,
 `PYTEST_DEBUG_TEMPROOT`, a plugin's own), `PY_COLORS`, `FORCE_COLOR`, `NO_COLOR`,
 `PY_IGNORE_IMPORTMISMATCH` and `TOX_ENV_DIR` are left out, so they can neither change the
-printed report nor make pytest write outside the copy. `CI` and `BUILD_NUMBER` stay; under
-them pytest does not cut a first error line longer than `COLUMNS`. Interpreter variables
-(`PYTHONWARNINGS`, `PYTHONIOENCODING`, ...) stay too.
+printed report nor make pytest write into a directory the caller names, such as the checkout.
+`CI` and `BUILD_NUMBER` stay; under them pytest does not cut a first error line longer than
+`COLUMNS`. Interpreter variables (`PYTHONWARNINGS`, `PYTHONIOENCODING`, ...) stay too.
 
 The copy holds the files `git ls-files --cached --others --exclude-standard` lists
 (tracked and untracked, not ignored) that exist in the working tree, so `.gitignore` and the
