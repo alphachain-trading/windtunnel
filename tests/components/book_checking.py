@@ -30,7 +30,7 @@ from tests.components.scripted_strategy import (
 )
 from windtunnel.components.portfolio_construction import EqualSize
 from windtunnel.decision_pipeline import ProposedOrder, Target
-from windtunnel.kernel import ParamValue, PortfolioView, Session, check_param_keys, decimal_param
+from windtunnel.kernel import ParamValue, PortfolioView, Session, check_param_keys
 from windtunnel.strategy_interface import (
     DataView,
     IntentBook,
@@ -117,11 +117,9 @@ class BookCheckingSize:
     @classmethod
     def normalize_params(cls, params: Mapping[str, ParamValue]) -> Mapping[str, ParamValue]:
         check_param_keys(params, {"gross_notional", "expected_intent_books"})
-        gross = decimal_param(params["gross_notional"], "gross_notional")
-        if gross <= 0:
-            raise ValueError(f"gross_notional must be positive, got {gross!r}")
+        gross = EqualSize.normalize_params({"gross_notional": params["gross_notional"]})
         return {
-            "gross_notional": gross,
+            **gross,
             "expected_intent_books": _normalize(params["expected_intent_books"]),
         }
 

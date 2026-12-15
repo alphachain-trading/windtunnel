@@ -711,20 +711,17 @@ def _books(session: Session, *entries: Any) -> Any:
     return {"session": session, "intent_books": {"scripted": entries}}
 
 
-def _run_scenario_s(
-    data_root: Path,
-    size_books: tuple[Any, ...],
-    review_books: tuple[Any, ...],
-    **changes: Any,
-) -> ResultTables:
-    # Every expected session has an `open`, so `size` and `review` are called on it (a
-    # session without records would skip the check silently).
+def _scenario_s(size_books: tuple[Any, ...], review_books: tuple[Any, ...]) -> dict[str, Any]:
+    """The arguments of `run_tables` / `run_fails` for scenario S.
+
+    Every expected session has an `open`, so `size` and `review` are called on it (a session
+    without records would skip the check silently).
+    """
     at_s2, at_s3 = _scenario_s_books()
-    return run_tables(
-        data_root,
-        constant("AAA", 10.0, missing=(S2,)) + constant("BBB", 20.0),
-        SCENARIO_S_SCHEDULE,
-        (
+    return {
+        "bars": constant("AAA", 10.0, missing=(S2,)) + constant("BBB", 20.0),
+        "schedule": SCENARIO_S_SCHEDULE,
+        "expectations": (
             expect(S1, (), ()),
             expect(
                 S2,
@@ -740,13 +737,12 @@ def _run_scenario_s(
                 at_s3,
             ),
         ),
-        commission=PER_SHARE,
-        portfolio_construction=ComponentConfig(
+        "commission": PER_SHARE,
+        "portfolio_construction": ComponentConfig(
             BOOK_SIZE, {"gross_notional": "1000", "expected_intent_books": size_books}
         ),
-        risk_manager=ComponentConfig(BOOK_RM, {"expected_intent_books": review_books}),
-        **changes,
-    )
+        "risk_manager": ComponentConfig(BOOK_RM, {"expected_intent_books": review_books}),
+    }
 
 
 def _expected_books_s() -> tuple[Any, ...]:
@@ -760,7 +756,7 @@ def test_portfolio_construction_and_the_risk_manager_receive_the_strategys_inten
     # The strategy, Portfolio construction and the Risk manager each check the book of S1,
     # S2 and S3 against the same hand-derived values; the run succeeds only if all agree.
     books = _expected_books_s()
-    tables = _run_scenario_s(data_root, books, books)
+    tables = run_tables(data_root, **_scenario_s(books, books))
     assert len(tables.allocations) >= 3
 
 
@@ -774,28 +770,40 @@ def test_a_wrong_expected_intent_book_fails_the_run(data_root: Path, component: 
     size_books, review_books = (wrong, right) if component == "size" else (right, wrong)
     message = run_fails(
         data_root,
-        constant("AAA", 10.0, missing=(S2,)) + constant("BBB", 20.0),
-        SCENARIO_S_SCHEDULE,
-        (),
-        f"{component} on 2026-03-04: intent books mismatch",
-        commission=PER_SHARE,
-        portfolio_construction=ComponentConfig(
-            BOOK_SIZE, {"gross_notional": "1000", "expected_intent_books": size_books}
-        ),
-        risk_manager=ComponentConfig(BOOK_RM, {"expected_intent_books": review_books}),
+        message=f"{component} on 2026-03-04: intent books mismatch",
+        **_scenario_s(size_books, review_books),
     )
     assert "expected" in message and "actual" in message
+
+
+def test_a_checking_component_fails_when_an_expected_session_was_never_checked(
+    data_root: Path,
+) -> None:
+    # Positive control of the guard against a silently skipped expectation: S2 has no
+    # `open`, so `size` is not called then; its call at S3 raises.
+    books = (_books(S1), _books(S2))
+    run_fails(
+        data_root,
+        constant("BBB", 20.0),
+        ((S1, (open_("a", ("BBB", 1.0)),)), (S3, (open_("b", ("BBB", 1.0)),))),
+        (),
+        "size on 2026-03-05: never called on expected session 2026-03-04",
+        portfolio_construction=ComponentConfig(
+            BOOK_SIZE, {"gross_notional": "1000", "expected_intent_books": books}
+        ),
+    )
 
 
 def test_portfolio_construction_cannot_change_the_intent_books_the_risk_manager_receives(
     data_root: Path,
 ) -> None:
     # The Risk manager runs after Portfolio construction on the same mapping, which is
-    # read-only; a plain dict would let the assignment pass and the run succeed.
+    # read-only; a plain dict would let the assignment pass and the run succeed. The fault
+    # assigns at S2, the first decision whose book (a, from S1) is not empty.
     run_fails(
         data_root,
         constant("BBB", 20.0),
-        ((S1, (open_("a", ("BBB", 1.0)),)),),
+        ((S1, (open_("a", ("BBB", 1.0)),)), (S2, (open_("b", ("BBB", 1.0)),))),
         (),
         "does not support item assignment",
         portfolio_construction=ComponentConfig(
