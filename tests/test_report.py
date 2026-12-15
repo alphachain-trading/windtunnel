@@ -403,6 +403,28 @@ def test_the_callers_matplotlib_backend_is_restored_when_quantstats_raises(
     assert matplotlib.get_backend().lower() == "pdf"
 
 
+@pytest.mark.usefixtures("pdf_backend")
+@pytest.mark.parametrize("fallback", [True, False])
+@pytest.mark.parametrize("fail", [False, True])
+def test_the_callers_backend_fallback_is_restored(
+    shared: SharedRun,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fallback: bool,
+    fail: bool,
+) -> None:
+    """D1 on #241: `matplotlib.use` sets `backend_fallback` to False; the caller's value
+    holds afterwards, also when QuantStats raises."""
+    matplotlib.rcParams["backend_fallback"] = fallback  # `pdf_backend` restores it
+    stub_html(monkeypatch, fail=fail)
+    if fail:
+        with pytest.raises(RuntimeError, match="QuantStats failed"):
+            write_report(copy_of(shared, tmp_path))
+    else:
+        write_report(copy_of(shared, tmp_path))
+    assert matplotlib.rcParams["backend_fallback"] is fallback
+
+
 # --- the caller's matplotlib state (#234) -------------------------------------------------
 
 CALLER_STATE_SCRIPT = """
@@ -422,8 +444,9 @@ if sys.argv[2] == "pyplot":
 matplotlib.rcParams["axes.grid"] = False
 # `dict.items` reads the raw values: `RcParams.items()` would import `matplotlib.dates`, which
 # registers matplotlib's date converters and hides the case of a caller that has not.
-# `backend` and `backend_fallback` are set by the backend bracket of #186 (#241).
-SKIP = ("backend", "backend_fallback")
+# `backend` is resolved by the import of `windtunnel.report` (#341); across `write_report`
+# it is pinned separately, read raw after the import.
+SKIP = ("backend",)
 rc_before = {k: v for k, v in dict.items(matplotlib.rcParams) if k not in SKIP}
 units_before = dict(units.registry)
 
@@ -444,8 +467,10 @@ def check(when):
 
 import windtunnel.report
 check("import")
+backend_after_import = dict.__getitem__(matplotlib.rcParams, "backend")
 report = windtunnel.report.write_report(Path(sys.argv[1]))
 check("write_report")
+assert dict.__getitem__(matplotlib.rcParams, "backend") == backend_after_import, "backend"
 assert report.is_file()
 print("ok")
 """

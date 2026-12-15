@@ -116,10 +116,11 @@ def write_report(run_dir: Path) -> Path:
 
     The report is drawn with matplotlib's non-interactive Agg backend, so no GUI toolkit is
     involved; the caller's matplotlib backend is active again afterwards, also when
-    QuantStats raises. It is drawn in QuantStats's style, under `matplotlib.rc_context`,
-    so the caller's rcParams are the same afterwards (#234). QuantStats asks for the font
-    `Arial`; where it is missing, each distinct `findfont:` message of matplotlib's font
-    manager is logged once per call, not once per text.
+    QuantStats raises, and so is the caller's rcParam `backend_fallback`, which
+    `matplotlib.use` sets to False (#241). It is drawn in QuantStats's style, under
+    `matplotlib.rc_context`, so the caller's rcParams are the same afterwards (#234).
+    QuantStats asks for the font `Arial`; where it is missing, each distinct `findfont:`
+    message of matplotlib's font manager is logged once per call, not once per text.
 
     The QuantStats template links a favicon on `qtpylib.io`, which a browser fetches when
     the report is opened; writing the report opens no network connection.
@@ -132,6 +133,7 @@ def write_report(run_dir: Path) -> Path:
     target = reports / REPORT_FILE
     temporary = reports / f".tmp-{uuid.uuid4().hex}.html"
     previous = matplotlib.get_backend()
+    fallback = matplotlib.rcParams["backend_fallback"]
     matplotlib.use("Agg")
     try:
         with (
@@ -147,6 +149,7 @@ def write_report(run_dir: Path) -> Path:
             )
     finally:
         matplotlib.use(previous)
+        matplotlib.rcParams["backend_fallback"] = fallback  # `use` sets it to False (#241)
     temporary.replace(target)  # os.replace: atomic within reports/
     return target
 
