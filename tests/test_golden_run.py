@@ -95,13 +95,17 @@ import golden_run as gr
 import pytest
 fields = tuple(f for f in sys.argv[2].split(",") if f)
 gr.differing_fields = lambda reference, actual: fields
-if sys.argv[3] == "fail":
-    compare = gr.compare
-    def failing(*args):
-        comparison = compare(*args)
+compare = gr.compare
+def forced(*args):
+    comparison = compare(*args)
+    if sys.argv[3] == "pass":
+        # the summary is under test, not the comparison, whose result depends on the platform
+        comparison.differences.structure.clear()
+        comparison.differences.cells.clear()
+    if sys.argv[3] == "fail":
         comparison.differences.structure.append("forced: a failing comparison")
-        return comparison
-    gr.compare = failing
+    return comparison
+gr.compare = forced
 if sys.argv[3] == "raise":
     def raising(*args):
         raise gr.GoldenRunError("forced: a raising comparison")
