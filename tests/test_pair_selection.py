@@ -312,7 +312,7 @@ def pair_of_open(traced: Traced, intent_id: str) -> int:
     return index
 
 
-# --- T4: the selection --------------------------------------------------------------------
+# --- the selection ------------------------------------------------------------------------
 #
 # The `cointegration` records equal the model's (statistic, p-value, hedge ratio, valid
 # levels), in candidate-pair order, with `selected` on the lowest passing p-value and the
@@ -369,7 +369,7 @@ def test_an_open_carries_the_legs_and_hedge_ratio_of_the_selected_pair(run_05: T
     assert pairs_seen == {1, 2}
 
 
-# --- T5: an empty selection (D8 on #318) ---------------------------------------------------------
+# --- an empty selection (D8 on #318) ------------------------------------------------------
 #
 # With `max_p_value` 0.02 the refits of 2026-05-29 and 2026-06-12 test their pairs and none
 # passes (min p 0.1209 and 0.1365). Each is adopted with the empty selection: `fit` valid
@@ -416,7 +416,7 @@ def date_of(text: str) -> Session:
     return Session(date.fromisoformat(text))
 
 
-# --- T6: an open position across a refit that selects another pair (owner requirement) -----
+# --- an open position across a refit that selects another pair (owner requirement) --------
 #
 # pair-8 opens on 2026-07-06 on (ZZ, MM) under the refit of 07-03. The refit of 07-10 selects
 # (AA, MM), the only pair that passes (p 0.0252 against 0.1176 and 0.1606). While pair-8 is
@@ -480,14 +480,14 @@ def test_an_intent_keeps_the_pair_of_its_entry_when_a_refit_selects_another(
     assert weights[Instrument("MM")] == approx(-first * new.tests[2].hedge_ratio)
 
 
-# --- T5a and T7: a refit that is not adopted keeps the previous fitted state --------------
+# --- a refit that is not adopted keeps the previous fitted state --------------------------
 #
-# T5a: MM has no bar on rows 160..175, so a refit whose window holds all of them has 45 valid
+# MM has no bar on rows 160..175, so a refit whose window holds all of them has 45 valid
 # sessions under the joint mask: the factor model fits (44 returns >= 40) but every candidate
 # pair has fewer than `hedge.min_observations` 50 levels, so no pair has a valid level fit.
 # The refit is not adopted: `fit` invalid, the `cointegration` records without values and fit
 # ID, the fitted state of the last adopted refit stays (an empty selection adopted instead
-# would clear it). T7: MKT has no bar on rows 160..185, so the factor window holds too few
+# would clear it). MKT has no bar on rows 160..185, so the factor window holds too few
 # returns; the same follows.
 
 
@@ -562,7 +562,7 @@ def test_a_refit_in_which_only_some_pairs_have_a_level_fit_tests_those_and_is_ad
     assert any(r["action"] == "open" for r in traced.trace["signal"])
 
 
-# --- T10: one validity mask over all eligible instruments and the factors (P8) -------------
+# --- one validity mask over all eligible instruments and the factors ----------------------
 #
 # ZZ has no bar on rows 130..136, 150..152, 156 and 170. A session without ZZ's close is invalid for
 # every pair, also for (AA, MM) which does not hold ZZ: its decision has no z-score, and a
@@ -597,7 +597,7 @@ def test_a_gap_in_an_unselected_eligible_instrument_invalidates_the_session_for_
     assert any(r["observations"] < 61 for rows in by_session.values() for r in rows)
 
 
-# --- T8: the gate is `p <= max_p_value` ---------------------------------------------------
+# --- the gate is `p <= max_p_value` -------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -623,7 +623,7 @@ def test_ties_in_the_p_value_go_to_the_lower_statistic_then_the_earlier_pair() -
     assert chosen is not None and chosen[0] == 1
 
 
-# --- T9: `levels` and `factor_fit` per eligible instrument in the configured order -------
+# --- `levels` and `factor_fit` per eligible instrument in the configured order ------------
 
 
 def test_levels_and_factor_fit_have_a_record_per_eligible_instrument_in_configured_order(
@@ -637,7 +637,7 @@ def test_levels_and_factor_fit_have_a_record_per_eligible_instrument_in_configur
     ] * (len(factor_fit) // 3)
 
 
-# --- T11: parameters refused before the run ID --------------------------------------------
+# --- parameters refused before the run ID -------------------------------------------------
 
 REFUSED = {
     "not a table": ("x", "pair_selection must be a table, got 'x'"),
@@ -716,7 +716,7 @@ def test_the_hedge_window_needs_two_lags_plus_three_levels() -> None:
         normalize_run_config(config("a" * 64, three | {"hedge": hedge | {"min_observations": 8}}))
 
 
-# --- T12: an eligible instrument outside the universe fails the run -----------------------
+# --- an eligible instrument outside the universe fails the run ----------------------------
 
 
 def test_an_eligible_instrument_outside_the_universe_fails_the_run(tmp_path: Path) -> None:
@@ -726,7 +726,7 @@ def test_an_eligible_instrument_outside_the_universe_fails_the_run(tmp_path: Pat
         run(config(snapshot_id, params(), instruments=("ZZ", "AA", FACTOR)), data_root=data_root)
 
 
-# --- T17: `eligible` keeps its configured order --------------------------------------------
+# --- `eligible` keeps its configured order ------------------------------------------------
 
 
 def test_the_normalized_group_keeps_the_order_of_eligible_and_so_do_the_run_config_ids() -> None:
@@ -756,7 +756,7 @@ def as_run_params(strategy_params: Mapping[str, Any]) -> Mapping[str, Any]:
     return normalize_run_config(config("a" * 64, strategy_params)).strategies[0].params
 
 
-# --- T18: under "fixed" the declared trace kinds are today's ------------------------------
+# --- under "fixed" the declared trace kinds are today's -----------------------------------
 
 
 def test_under_fixed_no_cointegration_kind_is_declared() -> None:
@@ -771,7 +771,7 @@ def test_under_fixed_no_cointegration_kind_is_declared() -> None:
     assert "cointegration" in ResidualPairsTrading(as_run_params(params())).trace_kinds
 
 
-# --- T13: perturbing the future leaves a refit's tests and selection unchanged ------------
+# --- perturbing the future leaves a refit's tests and selection unchanged -----------------
 #
 # Every close after the refit of 2026-07-03 (row 129) is scaled by a factor between 0.95 and
 # 1.05. The `cointegration` and `fit` records of every refit up to that session are equal in
@@ -796,7 +796,7 @@ def test_perturbing_the_future_leaves_the_tests_of_a_refit_unchanged(tmp_path: P
     assert later != later_changed
 
 
-# --- T15: both kinds agree where the generalization must not matter -----------------------
+# --- both kinds agree where the generalization must not matter ----------------------------
 #
 # With two eligible instruments in the pair's order and `max_p_value` 1, every refit with a
 # valid level fit selects that pair: the intents, fills and result tables equal those of
@@ -818,7 +818,7 @@ def test_two_eligible_instruments_with_max_p_value_one_equal_the_fixed_pair(
         assert actual.trace[kind] == expected.trace[kind]
 
 
-# --- T14: known answer (ADR 0007) ---------------------------------------------------------
+# --- known answer (ADR 0007) --------------------------------------------------------------
 #
 # The synthetic factor pair of `tests.synthetic_factor_pair` (n4, c9; hedge ratio 1.5, spread
 # half-life 2) with its two factors and two independent random walks (d3, k8, steps of sd 0.02),
