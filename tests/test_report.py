@@ -415,7 +415,7 @@ def test_the_callers_backend_fallback_is_restored(
 ) -> None:
     """D1 on #241: `matplotlib.use` sets `backend_fallback` to False; the caller's value
     holds afterwards, also when QuantStats raises."""
-    monkeypatch.setitem(matplotlib.rcParams, "backend_fallback", fallback)
+    matplotlib.rcParams["backend_fallback"] = fallback  # `pdf_backend` restores it
     stub_html(monkeypatch, fail=fail)
     if fail:
         with pytest.raises(RuntimeError, match="QuantStats failed"):
