@@ -7,6 +7,15 @@ temporary directory, changes the file there and runs pytest from that copy with
 `-q --tb=line --show-capture=no -rfE --color=no`. So the change is seen by nothing else
 running in the checkout, and no bytecode compiled from it is left behind.
 
+pytest runs in the caller's environment without the caller's pytest settings, following
+pytest's own `Pytester`, which discards `PYTEST_ADDOPTS` and `TOX_ENV_DIR`: every `PYTEST_*`
+variable (`PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, `PYTEST_DISABLE_PLUGIN_AUTOLOAD`,
+`PYTEST_DEBUG_TEMPROOT`, a plugin's own), `PY_COLORS`, `FORCE_COLOR`, `NO_COLOR`,
+`PY_IGNORE_IMPORTMISMATCH` and `TOX_ENV_DIR` are left out, so they can neither change the
+printed report nor make pytest write outside the copy. `CI` and `BUILD_NUMBER` stay; under
+them pytest does not cut a first error line longer than `COLUMNS`. Interpreter variables
+(`PYTHONWARNINGS`, `PYTHONIOENCODING`, ...) stay too.
+
 The copy holds the files `git ls-files --cached --others --exclude-standard` lists
 (tracked and untracked, not ignored) that exist in the working tree, so `.gitignore` and the
 root's `.git/info/exclude` are the only lists of exclusions. It is a git repository of its
@@ -46,11 +55,15 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-# --color=no: a colour asked for by the caller (PY_COLORS, FORCE_COLOR, PYTEST_ADDOPTS) would put
+# --color=no: a colour asked for by the probed project (an ini `addopts = --color=yes`) would put
 # an escape sequence before each FAILED or ERROR line, and the filter would drop it.
 PYTEST_ARGS = ("-q", "--tb=line", "--show-capture=no", "-rfE", "--color=no")
 # pytest cuts summary lines at the terminal width; a wide one keeps each first error whole.
 COLUMNS = "1000"
+# The caller's pytest settings, left out of pytest's environment besides every PYTEST_* variable.
+PYTEST_VARIABLES = frozenset(
+    {"PY_COLORS", "FORCE_COLOR", "NO_COLOR", "PY_IGNORE_IMPORTMISMATCH", "TOX_ENV_DIR"}
+)
 VERDICTS = {
     0: "survived (all passed)",
     1: "caught",
@@ -113,6 +126,16 @@ def copy_tree(root: Path, copy: Path) -> None:
     git(copy, "commit", "-q", "--allow-empty", "-m", "probe")
 
 
+def pytest_environment(python_path: str) -> dict[str, str]:
+    """The caller's environment without its pytest settings; width and import path pinned."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("PYTEST_") and k not in PYTEST_VARIABLES
+    }
+    return env | {"COLUMNS": COLUMNS, "PYTHONPATH": python_path}
+
+
 def run_probe(root: Path, file: str, old: str, new: str, targets: list[str]) -> ProbeResult:
     """Change `file` in a copy of `root` and run pytest on `targets` there."""
     path = root / file
@@ -134,7 +157,7 @@ def run_probe(root: Path, file: str, old: str, new: str, targets: list[str]) -> 
         result = subprocess.run(
             [sys.executable, "-m", "pytest", *PYTEST_ARGS, *targets],
             cwd=copy,
-            env={**os.environ, "COLUMNS": COLUMNS, "PYTHONPATH": python_path},
+            env=pytest_environment(python_path),
             capture_output=True,
             text=True,
             check=False,
