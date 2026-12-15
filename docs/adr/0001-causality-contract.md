@@ -45,6 +45,10 @@ Amended: 2026-12-13 ([#297](https://github.com/alphachain-trading/windtunnel/iss
 the strategy also receives the cost estimate of ADR 0005, which besides its arguments
 depends only on the data view and the run config.
 
+Amended: 2026-12-15 ([#113](https://github.com/alphachain-trading/windtunnel/issues/113)):
+Portfolio construction and the Risk manager receive the intent books of the run's
+strategies, by strategy ID.
+
 ## Context
 
 windtunnel must compare strategies without look-ahead bias, and results must not depend
@@ -113,7 +117,7 @@ handle ([#19](https://github.com/alphachain-trading/windtunnel/issues/19)).
    calls the refit once, then runs the decision pipeline for the daily decision:
    the strategy with the data view, its intent book, its feedback and the cost estimate;
    Portfolio construction and the Risk manager with the data view, the portfolio view
-   and the intent book ([ADR 0003](0003-decision-pipeline.md), ADR 0005);
+   and the intent books of the run's strategies ([ADR 0003](0003-decision-pipeline.md), ADR 0005);
 4. queues the returned orders.
 
 A (0, close) fill happens at close t but is booked in step 1 of the next session, with

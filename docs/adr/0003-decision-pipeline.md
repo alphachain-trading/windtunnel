@@ -37,6 +37,10 @@ Amended: 2026-12-13 ([#297](https://github.com/alphachain-trading/windtunnel/iss
 Portfolio accounting is the only place that books commission; the cost estimate of
 ADR 0005 computes it on hypothetical fills.
 
+Amended: 2026-12-15 ([#113](https://github.com/alphachain-trading/windtunnel/issues/113)):
+the Risk manager also sees the intent books of the run's strategies, by strategy ID,
+at decision time.
+
 ## Context
 
 [#7](https://github.com/alphachain-trading/windtunnel/issues/7) asks where sizing,
@@ -114,7 +118,7 @@ with a nonzero filled quantity (a dropped leg has target 0), the target lies bet
 zero and the filled quantity, both included. Closes and reducing updates are never
 scaled or vetoed. The Risk manager decides whether and at most how much. It
 sees all proposed orders of the decision at once, grouped by intent, plus the portfolio
-view and the data view at decision time; ADR 0001 guarantees there are no open orders
+view, the intent books and the data view at decision time; ADR 0001 guarantees there are no open orders
 then. It processes closes and reducing updates first, then opens and the other updates
 in the order the strategies emitted them. It returns one decision per `open` or
 non-reducing `update`: a scale factor f in (0, 1], where f = 1 is pass and f < 1 carries
