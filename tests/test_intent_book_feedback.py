@@ -785,3 +785,21 @@ def test_a_wrong_expected_intent_book_fails_the_run(data_root: Path, component: 
         risk_manager=ComponentConfig(BOOK_RM, {"expected_intent_books": review_books}),
     )
     assert "expected" in message and "actual" in message
+
+
+def test_portfolio_construction_cannot_change_the_intent_books_the_risk_manager_receives(
+    data_root: Path,
+) -> None:
+    # The Risk manager runs after Portfolio construction on the same mapping, which is
+    # read-only; a plain dict would let the assignment pass and the run succeed.
+    run_fails(
+        data_root,
+        constant("BBB", 20.0),
+        ((S1, (open_("a", ("BBB", 1.0)),)),),
+        (),
+        "does not support item assignment",
+        portfolio_construction=ComponentConfig(
+            "tests.components.misbehaving:MisbehavingPortfolioConstruction",
+            {"fault": "mutate_intent_books"},
+        ),
+    )

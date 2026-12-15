@@ -46,11 +46,19 @@ class MisbehavingPortfolioConstruction:
     - `missing_leg`: leaves the first leg out of each target;
     - `extra_leg`: adds the instrument `ZZZ` to each target;
     - `rejected_unsizable`: rejects every intent as unsizable;
-    - `zero_target`: sizes the first leg to zero shares although its weight is nonzero.
+    - `zero_target`: sizes the first leg to zero shares although its weight is nonzero;
+    - `mutate_intent_books`: assigns into the intent books it receives (#113).
     """
 
     FAULTS: Final = frozenset(
-        {"wrong_keys", "missing_leg", "extra_leg", "rejected_unsizable", "zero_target"}
+        {
+            "wrong_keys",
+            "missing_leg",
+            "extra_leg",
+            "rejected_unsizable",
+            "zero_target",
+            "mutate_intent_books",
+        }
     )
 
     @classmethod
@@ -68,6 +76,8 @@ class MisbehavingPortfolioConstruction:
         intent_books: Mapping[str, IntentBook],
     ) -> Mapping[IntentKey, Target | RejectedUnsizable]:
         results: dict[IntentKey, Target | RejectedUnsizable] = {}
+        if self._fault == "mutate_intent_books":
+            cast(dict[str, IntentBook], intent_books)["scripted"] = {}
         for (strategy_id, intent_id), intent in intents.items():
             quantities = _one_share_per_leg(intent)
             key = (strategy_id, intent_id)
