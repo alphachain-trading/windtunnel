@@ -14,10 +14,12 @@ variable (`PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, `PYTEST_DISABLE_PLUGIN_AUTOLOAD`,
 `PY_IGNORE_IMPORTMISMATCH` and `TOX_ENV_DIR` are left out, so they can neither change the
 printed report nor make pytest write into a directory the caller names, such as the checkout.
 `CI` and `BUILD_NUMBER` stay; under them pytest does not cut a first error line longer than
-`COLUMNS`. `PYTHONIOENCODING` is pinned to UTF-8 and pytest's output is read as UTF-8, so
+`COLUMNS`. Of the interpreter's variables, those that set the probed suite's warning and assert
+behaviour, `PYTHONWARNINGS`, `PYTHONDEVMODE`, `PYTHONWARNDEFAULTENCODING` and `PYTHONOPTIMIZE`,
+are left out too, so the probed project's own pytest configuration is their only source.
+`PYTHONIOENCODING` is pinned to UTF-8 and pytest's output is read as UTF-8, so
 pytest's report reaches the probe unchanged whatever output encoding the caller sets; the
 probe prints it in the caller's encoding and escapes (`\\u20ac`) what that encoding cannot hold.
-Other interpreter variables stay.
 
 The copy holds the files `git ls-files --cached --others --exclude-standard` lists
 (tracked and untracked, not ignored) that exist in the working tree, so `.gitignore` and the
@@ -73,6 +75,10 @@ EXTRA_PYTEST_SETTINGS = frozenset(
 )
 # The encoding of pytest's output: pinned as PYTHONIOENCODING for the child, used to decode it.
 ENCODING = "utf-8"
+# The caller's interpreter variables that set the probed suite's warning and assert behaviour.
+INTERPRETER_SETTINGS = frozenset(
+    {"PYTHONWARNINGS", "PYTHONOPTIMIZE", "PYTHONDEVMODE", "PYTHONWARNDEFAULTENCODING"}
+)
 VERDICTS = {
     0: "survived (all passed)",
     1: "caught",
@@ -136,12 +142,14 @@ def copy_tree(root: Path, copy: Path) -> None:
 
 
 def pytest_environment(python_path: str) -> dict[str, str]:
-    """The caller's environment without its pytest settings; width, import path and output
-    encoding pinned."""
+    """The caller's environment without its pytest settings and the interpreter's warning and
+    assert settings; width, import path and output encoding pinned."""
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith("PYTEST_") and k not in EXTRA_PYTEST_SETTINGS
+        if not k.startswith("PYTEST_")
+        and k not in EXTRA_PYTEST_SETTINGS
+        and k not in INTERPRETER_SETTINGS
     }
     return env | {"COLUMNS": COLUMNS, "PYTHONPATH": python_path, "PYTHONIOENCODING": ENCODING}
 

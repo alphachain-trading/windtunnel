@@ -697,3 +697,108 @@ def test_the_printed_report_escapes_what_the_callers_output_encoding_cannot_hold
     lines = done.stdout.decode(encoding).splitlines()
     assert lines[0] == f"mutation probe: calc.py: 'a + b  # {escaped}' -> 'a - b  # {escaped}'"
     assert lines[2] == f"FAILED test_u.py::test_u - AssertionError: neg {escaped}"
+
+
+def test_a_warning_in_a_probed_test_does_not_decide_the_verdict_whatever_filters_the_caller_sets(
+    root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONWARNINGS", "error")
+    (root / "test_w.py").write_text(
+        "import warnings\n\n\ndef test_w():\n    warnings.warn('w', UserWarning)\n"
+    )
+    git(root, "add", "test_w.py")
+    assert probe(root, "a + b", "b + a", "test_w.py") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "pytest test_w.py: survived (all passed)"
+    assert out[2].startswith("1 passed, 1 warning in ")
+    assert len(out) == 3
+
+
+@pytest.mark.parametrize("level", ["1", "2"])
+def test_a_fault_only_a_bare_assert_catches_is_caught_whatever_optimisation_the_caller_sets(
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    level: str,
+) -> None:
+    """`python -O` strips the bare assert of `calc.py`, which no test asserts on."""
+    monkeypatch.setenv("PYTHONOPTIMIZE", level)
+    (root / "calc.py").write_text(
+        "def add(a, b):\n    total = a + b\n    assert total - b == a, 'inconsistent'\n"
+        "    return total\n"
+    )
+    (root / "test_a.py").write_text("from calc import add\n\n\ndef test_a():\n    add(2, 3)\n")
+    git(root, "add", "test_a.py")
+    assert probe(root, "total = a + b", "total = a * b", "test_a.py") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1:3] == [
+        "pytest test_a.py: caught",
+        "FAILED test_a.py::test_a - AssertionError: inconsistent",
+    ]
+    assert out[3].startswith("1 failed in ")
+    assert len(out) == 4
+
+
+@pytest.mark.parametrize(
+    ("name", "test_source"),
+    [
+        (
+            "PYTHONDEVMODE",  # shows the ResourceWarning of the leaked file
+            "import gc\n\n\ndef test_x(tmp_path):\n    path = tmp_path / 'f'\n"
+            "    path.write_text('x', encoding='utf-8')\n    open(path, encoding='utf-8')\n"
+            "    gc.collect()\n",
+        ),
+        (
+            "PYTHONWARNDEFAULTENCODING",  # shows an EncodingWarning for each open without encoding
+            "def test_x(tmp_path):\n    (tmp_path / 'f').write_text('x')\n"
+            "    open(tmp_path / 'f').close()\n",
+        ),
+    ],
+)
+def test_the_count_line_holds_no_warning_the_caller_enables(
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    test_source: str,
+) -> None:
+    monkeypatch.setenv(name, "1")
+    (root / "test_x.py").write_text(test_source)
+    git(root, "add", "test_x.py")
+    assert probe(root, "a + b", "b + a", "test_x.py") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "pytest test_x.py: survived (all passed)"
+    assert out[2].startswith("1 passed in ")
+    assert len(out) == 3
+
+
+INTERPRETER_VARIABLES = {
+    "PYTHONWARNINGS": "error",
+    "PYTHONOPTIMIZE": "2",
+    "PYTHONDEVMODE": "1",
+    "PYTHONWARNDEFAULTENCODING": "1",
+}
+
+
+def test_the_probed_tests_see_none_of_the_callers_warning_or_assert_variables(
+    root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in INTERPRETER_VARIABLES.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    (root / "test_env.py").write_text(
+        "import os\nimport sys\n\n\ndef test_env():\n"
+        f"    seen = {set(INTERPRETER_VARIABLES)!r} & set(os.environ)\n"
+        "    assert not seen, seen\n"
+        "    assert os.environ['PYTHONIOENCODING'] == 'utf-8'\n"
+        "    flags = (sys.flags.optimize, sys.flags.dev_mode, sys.flags.warn_default_encoding,\n"
+        "             sys.warnoptions)\n"
+        "    assert flags == (0, False, 0, []), flags\n"
+    )
+    git(root, "add", "test_env.py")
+    assert probe(root, "a + b", "b + a", "test_env.py") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "pytest test_env.py: survived (all passed)"
+    assert out[2].startswith("1 passed in ")
+    assert len(out) == 3
+    assert {n: os.environ[n] for n in INTERPRETER_VARIABLES} == INTERPRETER_VARIABLES
