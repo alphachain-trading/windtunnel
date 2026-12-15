@@ -530,6 +530,38 @@ def test_a_refit_with_too_few_factor_returns_is_not_adopted_and_keeps_the_previo
     assert_not_adopted_refits_change_nothing(traced)
 
 
+def test_a_refit_in_which_only_some_pairs_have_a_level_fit_tests_those_and_is_adopted(
+    tmp_path: Path,
+) -> None:
+    """MM has a flat close, so its residual returns are exactly 0 and its level is constant:
+    the pairs (ZZ, MM) and (AA, MM) have no level fit while (ZZ, AA) is tested. The refit is
+    adopted (D8 on #318), the two pairs without a level fit have a record with no values and the
+    refit's fit ID, and (ZZ, AA) is selected iff it passes."""
+    closes = {name: series.copy() for name, series in CLOSES.items()}
+    closes["MM"] = np.full(len(SESSIONS), 100.0)
+    traced = traced_run(tmp_path / "data", closes, params())
+    sessions = refit_rows(traced)
+    assert len(sessions) > 20
+    selected_refits = 0
+    for session, rows in sessions.items():
+        model = model_of(CLOSES, session)
+        assert model is not None
+        expected = model.tests[0]
+        assert expected is not None
+        assert {r["fit_id"] for r in rows} == {f"pair_selection-{session.isoformat()}"}
+        for row in rows[1:]:
+            assert all(
+                row[k] is None for k in ("hedge_ratio", "observations", "statistic", "p_value")
+            )
+        assert rows[0]["p_value"] == approx(expected.p_value)
+        assert rows[0]["hedge_ratio"] == approx(expected.hedge_ratio)
+        passes = expected.p_value <= 0.05
+        assert [r["selected"] for r in rows] == [passes, False, False]
+        selected_refits += passes
+    assert selected_refits >= 3
+    assert any(r["action"] == "open" for r in traced.trace["signal"])
+
+
 # --- T10: one validity mask over all eligible instruments and the factors (P8) -------------
 #
 # ZZ has no bar on rows 130..136, 150..152, 156 and 170. A session without ZZ's close is invalid for
