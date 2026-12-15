@@ -360,6 +360,12 @@ def test_an_open_carries_the_legs_and_hedge_ratio_of_the_selected_pair(run_05: T
         reference = json.loads(open_record(run_05.tables, intent_id).strategy_reference or "")
         assert reference["hedge_ratio"] == approx(test.hedge_ratio)
         assert reference["refit_session"] == refit.isoformat()
+        # Each leg's constant and loading are those of its own eligible instrument.
+        assert set(reference["legs"]) == set(PAIRS[selected])
+        for leg in PAIRS[selected]:
+            column = ELIGIBLE.index(leg)
+            assert reference["legs"][leg]["constant"] == approx(model.constants[column])
+            assert reference["legs"][leg]["loadings"][FACTOR] == approx(model.loadings[column][0])
     assert pairs_seen == {1, 2}
 
 
