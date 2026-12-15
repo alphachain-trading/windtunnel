@@ -52,6 +52,10 @@ kind and field names of trace records match the pattern of strategy IDs.
 Amended: 2026-12-13 ([#297](https://github.com/alphachain-trading/windtunnel/issues/297)):
 the decision context holds a cost estimate, sized against an empty portfolio.
 
+Amended: 2026-12-15 ([#113](https://github.com/alphachain-trading/windtunnel/issues/113)):
+Portfolio construction and the Risk manager also receive the intent books of the
+run's strategies, by strategy ID.
+
 ## Context
 
 [#9](https://github.com/alphachain-trading/windtunnel/issues/9) asks what a strategy
@@ -284,8 +288,9 @@ The portfolio-level safety net belongs to
 
 The strategy does not receive the portfolio view: it sees no net positions, no cash and
 no other strategies (amends ADR 0001). The portfolio view stays an input to Portfolio
-construction and the Risk manager. Instead the strategy gets a read-only intent book of
-its own intents, maintained by the framework from allocation outcomes. Per intent:
+construction and the Risk manager, together with the intent books of the run's strategies.
+Instead the strategy gets a read-only intent book of its own intents, maintained by the
+framework from allocation outcomes. Per intent:
 
 - intent ID, strategy reference, status, session of the `open`;
 - the legs with their weights and the strength in force: those of the intent's last
