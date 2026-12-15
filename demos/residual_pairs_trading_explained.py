@@ -29,7 +29,9 @@ Why this pair: V and MA, two payment networks. Both moved to Financials in the 2
 change, which is why XLF is the sector factor next to SPY as the market (D1 on #198). The
 factors are required instruments of the strategy and are never traded. V and MA are
 listed on NYSE, SPY and XLF on NYSE Arca; all four are requested on the XNYS calendar,
-whose sessions NYSE Arca shares (D7 on #198).
+whose sessions and time zone NYSE Arca shares (D7 on #198). The request's `exchange` names
+that calendar, not a listing venue: its sessions and time zone must fit every ticker,
+wherever it is listed (D1 on #185).
 
 Why this period: the run covers the ten calendar years 2016 to 2025; the history from
 2014-10-01 holds more than the `min_history` of 201 sessions before the period start, so

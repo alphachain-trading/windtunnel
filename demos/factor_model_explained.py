@@ -10,8 +10,11 @@ It needs the extras `windtunnel[yfinance]` and `windtunnel[report]`, and network
 start: it builds a snapshot of eight banks, SPY and XLF from yfinance once and reuses it on
 later starts. Yahoo data stays local and is for personal use only.
 
-The banks are listed on NYSE, SPY and XLF on NYSE Arca, which shares the XNYS sessions. The
-fit is the one of `ResidualPairsTrading`. Everything here uses only the public windtunnel API.
+The fit is the one of `ResidualPairsTrading`. The banks are listed on NYSE, SPY and XLF on
+NYSE Arca, which shares the XNYS sessions and time zone; all are requested on the XNYS
+calendar. The request's `exchange` names that calendar, not a listing venue: its sessions
+and time zone must fit every ticker, wherever it is listed (D1 on #185). Everything here
+uses only the public windtunnel API.
 """
 
 # %%
