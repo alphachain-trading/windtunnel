@@ -23,7 +23,8 @@ class DecisionContext:
 
     `cost_estimate` prices the round trip of the legs of an `open` the strategy might
     emit, sized against an empty portfolio (no positions, the run's initial capital as
-    cash); it is computed only when called and never exposes the portfolio view.
+    cash) and an empty intent book; it is computed only when called and never exposes the
+    portfolio view.
     """
 
     session: Session

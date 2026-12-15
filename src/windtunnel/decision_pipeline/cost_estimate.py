@@ -6,6 +6,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
+from types import MappingProxyType
 from typing import Final, Protocol
 
 from windtunnel.decision_pipeline.portfolio_construction import PortfolioConstruction, Target
@@ -14,6 +15,7 @@ from windtunnel.kernel import Instrument, PortfolioView, price_from_float
 from windtunnel.strategy_interface import (
     BarField,
     DataView,
+    IntentBook,
     Leg,
     OpenIntent,
     RejectedUnsizable,
@@ -44,8 +46,9 @@ class RoundTripCostFunction(Protocol):
 class PipelineCostEstimate:
     """Implements `CostEstimate` for one decision.
 
-    Sizes against `PortfolioView(cash=initial_capital, positions={})` and never the
-    decision's real portfolio view. Nothing is computed before `round_trip` is called, and
+    Sizes against `PortfolioView(cash=initial_capital, positions={})` and an empty intent
+    book (the strategy's ID with no intents), never the decision's real portfolio view or
+    intent book. Nothing is computed before `round_trip` is called, and
     nothing is recorded: Portfolio construction is pure (ADR 0003).
     """
 
@@ -61,6 +64,9 @@ class PipelineCostEstimate:
         self._portfolio_construction = portfolio_construction
         self._round_trip_cost = round_trip_cost
         self._empty_view = PortfolioView(cash=initial_capital, positions={})
+        self._empty_books: Mapping[str, IntentBook] = MappingProxyType(
+            {strategy_id: MappingProxyType({})}
+        )
         self._data_view = data_view
 
     def round_trip(
@@ -72,7 +78,9 @@ class PipelineCostEstimate:
         key = (self._strategy_id, COST_ESTIMATE_INTENT_ID)
         intents = {key: OpenIntent(COST_ESTIMATE_INTENT_ID, tuple(legs), 1.0, None)}
         sized = check_sized(
-            self._portfolio_construction.size(intents, self._data_view, self._empty_view),
+            self._portfolio_construction.size(
+                intents, self._data_view, self._empty_view, self._empty_books
+            ),
             intents,
         )
         result = sized[key]

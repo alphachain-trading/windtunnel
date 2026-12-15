@@ -12,6 +12,7 @@ from windtunnel.decision_pipeline import Target
 from windtunnel.kernel import ParamValue, PortfolioView
 from windtunnel.strategy_interface import (
     DataView,
+    IntentBook,
     IntentKey,
     OpenIntent,
     RejectedUnsizable,
@@ -36,6 +37,7 @@ class OneShare:
         intents: Mapping[IntentKey, OpenIntent | UpdateIntent],
         data_view: DataView,
         portfolio_view: PortfolioView,
+        intent_books: Mapping[str, IntentBook],
     ) -> Mapping[IntentKey, Target | RejectedUnsizable]:
         return {
             key: Target({leg.instrument: 1 if leg.weight > 0 else -1 for leg in intent.legs})

@@ -13,6 +13,7 @@ from windtunnel.decision_pipeline import ProposedOrder, Target
 from windtunnel.kernel import Instrument, ParamValue, PortfolioView
 from windtunnel.strategy_interface import (
     DataView,
+    IntentBook,
     IntentKey,
     OpenIntent,
     Passed,
@@ -64,6 +65,7 @@ class MisbehavingPortfolioConstruction:
         intents: Mapping[IntentKey, OpenIntent | UpdateIntent],
         data_view: DataView,
         portfolio_view: PortfolioView,
+        intent_books: Mapping[str, IntentBook],
     ) -> Mapping[IntentKey, Target | RejectedUnsizable]:
         results: dict[IntentKey, Target | RejectedUnsizable] = {}
         for (strategy_id, intent_id), intent in intents.items():
@@ -107,6 +109,7 @@ class MisbehavingRiskManager:
         proposed_orders: Sequence[ProposedOrder],
         data_view: DataView,
         portfolio_view: PortfolioView,
+        intent_books: Mapping[str, IntentBook],
     ) -> Mapping[IntentKey, Passed | Scaled | Vetoed]:
         fates: dict[IntentKey, Passed | Scaled | Vetoed] = {}
         for proposed in proposed_orders:

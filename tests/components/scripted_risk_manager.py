@@ -13,7 +13,7 @@ from typing import ClassVar, Final
 from tests.components.scripted_strategy import ScriptedExpectationError
 from windtunnel.decision_pipeline import ProposedOrder
 from windtunnel.kernel import ParamValue, PortfolioView, Session
-from windtunnel.strategy_interface import DataView, IntentKey, Passed, Scaled, Vetoed
+from windtunnel.strategy_interface import DataView, IntentBook, IntentKey, Passed, Scaled, Vetoed
 
 # The keys of a schedule entry per fate: exactly the fields that fate needs.
 _COMMON: Final = frozenset({"session", "strategy_id", "intent_id", "fate"})
@@ -127,6 +127,7 @@ class ScriptedRiskManager:
         proposed_orders: Sequence[ProposedOrder],
         data_view: DataView,
         portfolio_view: PortfolioView,
+        intent_books: Mapping[str, IntentBook],
     ) -> Mapping[IntentKey, Passed | Scaled | Vetoed]:
         session = data_view.sessions[-1]
         fates: dict[IntentKey, Passed | Scaled | Vetoed] = {}
@@ -185,6 +186,7 @@ class OrderCheckingRiskManager(ScriptedRiskManager):
         proposed_orders: Sequence[ProposedOrder],
         data_view: DataView,
         portfolio_view: PortfolioView,
+        intent_books: Mapping[str, IntentBook],
     ) -> Mapping[IntentKey, Passed | Scaled | Vetoed]:
         session = data_view.sessions[-1]
         actual = tuple(p.intent.intent_id for p in proposed_orders)
@@ -193,7 +195,7 @@ class OrderCheckingRiskManager(ScriptedRiskManager):
                 f"review on {session}: expected order {self._expected.get(session)}, "
                 f"actual {actual}"
             )
-        return super().review(proposed_orders, data_view, portfolio_view)
+        return super().review(proposed_orders, data_view, portfolio_view, intent_books)
 
 
 def _expected(value: ParamValue) -> dict[Session, tuple[str, ...]]:

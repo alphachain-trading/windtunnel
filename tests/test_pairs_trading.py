@@ -2031,12 +2031,14 @@ def test_a_zero_cost_run_passes_iff_the_gain_is_positive(data_root: Path) -> Non
 
 # --- The estimate's portfolio view and call pattern (#297; D1) -----------------------------
 #
-# `ViewDependentSize` sizes at N = 10000 on an empty portfolio view and at 5000 once a position
-# is held. pair-1 opens on 03-10 and fills on 03-11, so on 03-11 the real view holds it while
+# `ViewDependentSize` sizes at N = 10000 on an empty portfolio view and an empty intent book,
+# and at 5000 once the view holds a position or the intent book a filled leg. pair-1 opens on
+# 03-10 and fills on 03-11, so on 03-11 the real view and the real intent book hold it while
 # the conditions are still evaluated: the estimate must still size against the empty portfolio
-# (527 and -148 shares at the 03-11 closes, gross 9990.555902, cost 14.686512, gain
-# 133.20741202666596, ratio 9.070050943795637); sized against the real view it would give
-# 5000 (cost 8.325728, gain 66.51944850666632, ratio 7.989625472591264).
+# and the empty intent book (527 and -148 shares at the 03-11 closes, gross 9990.555902, cost
+# 14.686512, gain 133.20741202666596, ratio 9.070050943795637); sized against the real view or
+# the real book it would give 5000 (cost 8.325728, gain 66.51944850666632, ratio
+# 7.989625472591264).
 def view_dependent(mode: str) -> ComponentConfig:
     return ComponentConfig(
         "tests.components.view_dependent_size:ViewDependentSize",
@@ -2091,7 +2093,7 @@ def test_the_guard_of_view_dependent_size_raises_on_an_estimate_call() -> None:
     component = ViewDependentSize({"gross_notional": "10000", "estimate_calls": "forbidden"})
     intent = OpenIntent(COST_ESTIMATE_INTENT_ID, (), 1.0, None)
     with pytest.raises(RuntimeError, match="forbidden"):
-        component.size({("pairs", COST_ESTIMATE_INTENT_ID): intent}, None, None)  # type: ignore[arg-type]  # guard fires first
+        component.size({("pairs", COST_ESTIMATE_INTENT_ID): intent}, None, None, None)  # type: ignore[arg-type]  # guard fires first
 
 
 def test_the_declared_trace_kinds_follow_the_configured_conditions(data_root: Path) -> None:

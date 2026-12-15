@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
+from types import MappingProxyType
 from typing import Final
 
 from windtunnel.decision_pipeline.cost_estimate import PipelineCostEstimate, RoundTripCostFunction
@@ -40,6 +41,7 @@ from windtunnel.strategy_interface import (
     DecisionContext,
     Fate,
     Intent,
+    IntentBook,
     IntentKey,
     IntentStatus,
     OpenIntent,
@@ -166,6 +168,12 @@ class DecisionPipeline:
         records = self._keyed(self._strategy.decide(ctx))
         if not records:
             return ()
+        # Portfolio construction and the Risk manager get the strategy's own book of this
+        # decision, not a second computation; read-only, so the one cannot change what the
+        # other sees (ADR 0001 step 3, #113).
+        intent_books: Mapping[str, IntentBook] = MappingProxyType(
+            {self._strategy_id: ctx.intent_book}
+        )
         # Filled quantities come from Order management only (decision 2 on #59); zero
         # before an `open` (ADR 0003).
         filled = {key: self._order_management.filled_quantities(key) for key in records}
@@ -173,6 +181,7 @@ class DecisionPipeline:
             {k: r for k, r in records.items() if not isinstance(r, CloseIntent)},
             data_view,
             portfolio_view,
+            intent_books,
         )
         proposed = self._propose(records, sized, filled)
         # ADR 0003 processing order: closes and reducing updates first, then opens and
@@ -180,7 +189,7 @@ class DecisionPipeline:
         ordered = [p for p in proposed if not p.needs_decision] + [
             p for p in proposed if p.needs_decision
         ]
-        fates = self._review(ordered, data_view, portfolio_view)
+        fates = self._review(ordered, data_view, portfolio_view, intent_books)
         end_states: dict[IntentKey, Mapping[Instrument, int]] = {}
         record_rows: list[AuditRecordRow] = []
         leg_rows: list[AuditLegRow] = []
@@ -254,10 +263,11 @@ class DecisionPipeline:
         intents: Mapping[IntentKey, OpenIntent | UpdateIntent],
         data_view: DataView,
         portfolio_view: PortfolioView,
+        intent_books: Mapping[str, IntentBook],
     ) -> Mapping[IntentKey, Target | RejectedUnsizable]:
         if not intents:
             return {}
-        sized = self._portfolio_construction.size(intents, data_view, portfolio_view)
+        sized = self._portfolio_construction.size(intents, data_view, portfolio_view, intent_books)
         return check_sized(sized, intents)
 
     def _propose(
@@ -293,9 +303,10 @@ class DecisionPipeline:
         proposed_orders: Sequence[ProposedOrder],
         data_view: DataView,
         portfolio_view: PortfolioView,
+        intent_books: Mapping[str, IntentBook],
     ) -> Mapping[IntentKey, Passed | Scaled | Vetoed]:
         """The Risk manager's decisions; the guard of ADR 0003 fails the run on any breach."""
-        fates = self._risk_manager.review(proposed_orders, data_view, portfolio_view)
+        fates = self._risk_manager.review(proposed_orders, data_view, portfolio_view, intent_books)
         by_key = {(p.strategy_id, p.intent.intent_id): p for p in proposed_orders}
         # Never a decision on a close or a reducing update (ADR 0003, Responsibilities).
         for key in fates:

@@ -10,6 +10,7 @@ from typing import Protocol
 from windtunnel.kernel import Instrument, ParamValue, PortfolioView
 from windtunnel.strategy_interface import (
     DataView,
+    IntentBook,
     IntentKey,
     OpenIntent,
     RejectedUnsizable,
@@ -33,8 +34,10 @@ class Target:
 class PortfolioConstruction(Protocol):
     """Decides how much: the only place where quantities are created.
 
-    Run constructs it as `Class(normalized params)` from the run config. The intent book is
-    added by #60.
+    Run constructs it as `Class(normalized params)` from the run config. `intent_books` of
+    `size` holds the intent book of each strategy of the run by strategy ID, the one the
+    strategy received at this decision time (ADR 0001, Step order; ADR 0005, Intent book):
+    settled, before this decision's records.
     """
 
     @classmethod
@@ -53,8 +56,12 @@ class PortfolioConstruction(Protocol):
         intents: Mapping[IntentKey, OpenIntent | UpdateIntent],
         data_view: DataView,
         portfolio_view: PortfolioView,
+        intent_books: Mapping[str, IntentBook],
     ) -> Mapping[IntentKey, Target | RejectedUnsizable]:
         """Size all records of one decision at once, in emission order.
+
+        `intent_books` is read-only: look a book up by strategy ID (`intent_books[key[0]]`
+        for an intent key).
 
         Returns exactly one entry per `open` and `update`: its target or a
         rejection with a reason. Taking the whole decision lets a model size across
