@@ -22,11 +22,11 @@ from decimal import Decimal
 
 from tests.components.scripted_strategy import (
     ScriptedExpectationError,
-    _entry_params,
-    _expected_entry,
-    _mapping,
-    _sequence,
-    _session,
+    entry_params,
+    expected_entry,
+    parse_mapping,
+    parse_sequence,
+    parse_session,
 )
 from windtunnel.components.portfolio_construction import EqualSize
 from windtunnel.decision_pipeline import ProposedOrder, Target
@@ -54,7 +54,7 @@ def _normalize(value: ParamValue) -> tuple[ParamValue, ...]:
         {
             "session": session,
             "intent_books": {
-                sid: tuple(_entry_params(e) for _, e in book) for sid, book in sorted(books.items())
+                sid: tuple(entry_params(e) for _, e in book) for sid, book in sorted(books.items())
             },
         }
         for session, books in sorted(parsed.items())
@@ -63,10 +63,10 @@ def _normalize(value: ParamValue) -> tuple[ParamValue, ...]:
 
 def _parse(value: ParamValue) -> _Expected:
     expected: _Expected = {}
-    for i, raw in enumerate(_sequence(value, "expected_intent_books")):
+    for i, raw in enumerate(parse_sequence(value, "expected_intent_books")):
         where = f"expected_intent_books[{i}]"
-        entry = _mapping(raw, where, {"session", "intent_books"})
-        session = _session(entry["session"], f"{where}.session")
+        entry = parse_mapping(raw, where, {"session", "intent_books"})
+        session = parse_session(entry["session"], f"{where}.session")
         if session in expected:
             raise ValueError(f"expected_intent_books has two entries for {session}")
         books = entry["intent_books"]
@@ -74,9 +74,9 @@ def _parse(value: ParamValue) -> _Expected:
             raise ValueError(f"{where}.intent_books must be a table, got {books!r}")
         expected[session] = {}
         for sid, raw_book in books.items():
-            book = _sequence(raw_book, f"{where}.intent_books.{sid}")
+            book = parse_sequence(raw_book, f"{where}.intent_books.{sid}")
             entries = tuple(
-                _expected_entry(e, f"{where}.intent_books.{sid}[{j}]") for j, e in enumerate(book)
+                expected_entry(e, f"{where}.intent_books.{sid}[{j}]") for j, e in enumerate(book)
             )
             expected[session][sid] = tuple((e.intent_id, e) for e in entries)
     return expected
