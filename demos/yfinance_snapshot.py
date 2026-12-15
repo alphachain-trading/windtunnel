@@ -1,20 +1,25 @@
 """yfinance snapshot: build a snapshot of real market data, no run.
 
 Run it directly (`python demos/yfinance_snapshot.py`, or Ctrl+F5 in PyCharm). It builds
-a snapshot of AAPL and MSFT on XNYS for 2024 from yfinance once, reuses it on later
-starts, and prints the snapshot ID and path, the number of sessions, the calendar time
-zone and, per instrument, the bar, dividend and split counts and `fetched_at`. It needs
-the extra `windtunnel[yfinance]` and network on the first start. `demos/first_run.py`
-shows a run.
+a snapshot of AAPL and MSFT on the XNYS calendar for 2024 from yfinance once, reuses it
+on later starts, and prints the snapshot ID and path, the number of sessions, the calendar
+time zone and, per instrument, the bar, dividend and split counts and `fetched_at`. It
+needs the extra `windtunnel[yfinance]` and network on the first start.
+`demos/first_run.py` shows a run.
 
 To adapt it, copy the file and change the snapshot request. The request parameters:
 
 - `instruments`: the tickers as Yahoo knows them (e.g. `AAPL`).
 - `period_start`, `period_end`: the first and last session to cover, both included. The
   period must lie in the past: the last session must have closed before the download.
-- `exchange`: the ISO 10383 MIC of the exchange (e.g. `XNYS`). It must match the
-  exchange of every ticker, and its trading calendar must have no breaks; an exchange
-  with a lunch break is refused.
+- `exchange`: the ISO 10383 MIC of the exchange whose trading calendar the snapshot uses
+  (e.g. `XNYS`). The calendar's sessions and time zone must fit every ticker; the listing
+  venue does not matter (D1 on #185). AAPL and MSFT are listed on Nasdaq, which shares the
+  XNYS sessions and time zone. The importer checks part of the fit: a response in another
+  time zone, or with a row on a day that is not a session, fails the import; a session
+  without a bar between an instrument's first and last bar is reported as a gap in the
+  snapshot's data-quality report. The calendar must have no breaks; an exchange with a
+  lunch break is refused.
 - `source_parameters`: `YfinanceParameters()` is empty on purpose. The importer fixes
   daily bars, split-adjusted prices (not dividend-adjusted) and Dividends and Stock
   Splits as corporate actions.
