@@ -85,8 +85,10 @@ items marked I; reviewer pass B checks sections B and C and all windtunnel items
    `read_run_result(<run dir>).fingerprint` (#225 D4 assumed the demos print it; none
    does, PR #228). A run reporting `new` instead of `reproduced` after a code change is
    expected (code identity, ADR 0004).
-2. [P, I] Demos on real data run on copies of the local snapshots in a scratch data root
-   (`WINDTUNNEL_DATA=…`); if `find_snapshot` finds none, stop: no download (#225).
+2. [P, I] Demos on real data run on copies of the local snapshots in a scratch data root,
+   without a network: `WINDTUNNEL_DATA=<scratch> unshare -rn python demos/<name>.py`. A
+   missing snapshot then fails with `SourceResponseError` instead of downloading; stop
+   there (#225, #185).
 3. [P] A new file in `demos/` without a `REPORT_DEMOS` entry runs in the subprocess test
    and downloads from Yahoo (#220).
 4. Golden references are regenerated only by the owner (ADR 0007); afterwards check that
