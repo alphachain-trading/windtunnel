@@ -41,8 +41,10 @@ def pdf_backend() -> Iterator[None]:
     """The caller's matplotlib backend is `pdf`, which needs no display; the backend from
     before the test is restored afterwards."""
     previous = matplotlib.get_backend()
+    fallback = matplotlib.rcParams["backend_fallback"]
     matplotlib.use("pdf")
     try:
         yield
     finally:
         matplotlib.use(previous)
+        matplotlib.rcParams["backend_fallback"] = fallback
