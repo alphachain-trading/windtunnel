@@ -27,8 +27,8 @@ formation, 6-month trading, overlapping portfolios) the notebook does not implem
 Why these pairs: KO / PEP (the default) and GM / F run closely related businesses. KO and F
 are listed on NYSE. PEP moved its listing from NYSE to Nasdaq after the close of
 2017-12-19, within the period; GM moved from NYSE to Nasdaq after the close of 2026-11-16,
-after the period. The snapshot uses the XNYS calendar, whose sessions and time zone Nasdaq
-shares. The request's `exchange` names that calendar, not a listing venue: its sessions
+after the period. The snapshot is requested on the XNYS calendar, whose sessions and time
+zone Nasdaq shares. The request's `exchange` names that calendar, not a listing venue: its sessions
 and time zone must fit every ticker, wherever it is listed (D1 on #185).
 
 Why this period: the run covers the ten calendar years 2016 to 2025; the history from
