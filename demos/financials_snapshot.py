@@ -26,7 +26,9 @@ derived from the CUSIPs, the filing names only the issuers. Berkshire Hathaway c
 Together 56.2 % of XLF's net assets. The next holding, Charles Schwab, has 2.13 %.
 
 Listing and calendar: the ten stocks are listed on NYSE, SPY and XLF on NYSE Arca. All are
-requested on the XNYS calendar, whose sessions NYSE Arca shares (D7 on #198).
+requested on the XNYS calendar, whose sessions and time zone NYSE Arca shares (D7 on
+#198, D4 on #185). The request's `exchange` names that calendar, not a listing venue: its
+sessions and time zone must fit every ticker, wherever it is listed (D1 on #185).
 
 Sessions: 2830, from 2014-10-01 to 2025-12-31. The history is 2014-10-01 to 2016-01-04:
 317 sessions, counted as in ADR 0005, that is including the period start. The period is

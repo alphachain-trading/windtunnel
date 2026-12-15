@@ -20,7 +20,9 @@ z-score of the spread of their cumulative residual returns against two factors: 
 the market and XLF as the sector, since both legs moved to Financials in the 2023 GICS
 change. The factors are required instruments of the strategy and are never traded. V and
 MA are listed on NYSE, SPY and XLF on NYSE Arca; all four are requested on the XNYS
-calendar, whose sessions NYSE Arca shares (D7 on #198).
+calendar, whose sessions and time zone NYSE Arca shares (D7 on #198, D4 on #185).
+The request's `exchange` names that calendar, not a listing venue: its sessions and time
+zone must fit every ticker, wherever it is listed (D1 on #185).
 
 Why this period: the run covers the ten calendar years 2016 to 2025, as the pairs demo.
 The strategy's `min_history` is max(200 + 1, 50, 100) = 201 sessions; the history from
