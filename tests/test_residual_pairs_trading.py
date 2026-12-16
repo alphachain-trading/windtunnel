@@ -1475,6 +1475,21 @@ def test_factor_fit_has_one_record_per_leg_and_factor_with_the_legs_constant_rep
 # (`test_levels_follow_the_current_fit_while_an_intent_is_held`).
 
 
+def test_the_pair_kinds_carry_the_legs_of_the_configured_pair(data_root: Path) -> None:
+    """Under `"fixed"`, `fit`, `signal` and the entry-condition kind carry `first_leg` and
+    `second_leg` (#319), the configured pair in its order, one `signal` record per decision."""
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_3))
+    run_config = config(snapshot_id, day(25), params(), history_start=day(9))
+    kinds = TRACE_ALL | {"z_threshold"}
+    result = traced(data_root, run_config, kinds)
+    for kind in ("fit", "signal", "z_threshold"):
+        rows = result.trace[kind]
+        assert rows
+        assert {(r["first_leg"], r["second_leg"]) for r in rows} == {("BBB", "AAA")}
+    sessions = [r["session"] for r in result.trace["signal"]]
+    assert len(sessions) == len(set(sessions))
+
+
 def test_an_invalid_refit_records_none_and_there_is_no_cumulative_residual_return_before_a_fit(
     data_root: Path,
 ) -> None:

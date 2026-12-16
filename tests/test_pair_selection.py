@@ -43,6 +43,8 @@ from windtunnel.components.strategy import ResidualPairsTrading
 from windtunnel.components.strategy.features import CointegrationTest, LevelFit
 from windtunnel.components.strategy.pair_selection import select
 from windtunnel.kernel import (
+    AllocationKind,
+    AllocationOutcome,
     ComponentConfig,
     FillConvention,
     InitialCapital,
@@ -327,6 +329,18 @@ def run_05(tmp_path_factory: pytest.TempPathFactory) -> Traced:
 def run_02(tmp_path_factory: pytest.TempPathFactory) -> Traced:
     strategy_params = params(pair_selection=selection(max_p_value="0.02"))
     return traced_run(tmp_path_factory.mktemp("selection_02") / "data", CLOSES, strategy_params)
+
+
+@pytest.fixture(scope="module")
+def run_n2(tmp_path_factory: pytest.TempPathFactory) -> Traced:
+    strategy_params = params(pair_selection=selection(max_pairs=2))
+    return traced_run(tmp_path_factory.mktemp("selection_n2") / "data", CLOSES, strategy_params)
+
+
+@pytest.fixture(scope="module")
+def run_n3(tmp_path_factory: pytest.TempPathFactory) -> Traced:
+    strategy_params = params(pair_selection=selection(max_pairs=3))
+    return traced_run(tmp_path_factory.mktemp("selection_n3") / "data", CLOSES, strategy_params)
 
 
 def pair_of_open(traced: Traced, intent_id: str) -> int:
@@ -959,3 +973,204 @@ def test_the_constructed_pair_is_selected_at_most_refits(tmp_path: Path) -> None
         for rs in refits.values()
     )
     assert hits >= 40
+
+
+# --- several spread positions at once (#319) ----------------------------------------------
+#
+# Expected values come from the independent scratch simulation of the PR description (the
+# model of `tests.pair_selection_support`; one active intent per pair).
+
+
+def test_each_refit_selects_the_top_max_pairs_passing_pairs(run_n2: Traced) -> None:
+    counts = assert_run_follows_the_model(run_n2, CLOSES, MODEL, 0.05, 2)
+    assert counts["adopted"] == 24 and counts["z_scores"] > 50
+    # Non-vacuous: on 2026-07-03 all three pairs pass and the two lowest p-values, (ZZ, AA)
+    # 0.0139 and (ZZ, MM) 0.0027, are selected, not (AA, MM) 0.0234.
+    rows = refit_rows(run_n2)[date_of("2026-07-03")]
+    assert [r["selected"] for r in rows] == [True, True, False]
+    assert [round(r["p_value"], 4) for r in rows] == [0.0139, 0.0027, 0.0234]
+
+
+def test_three_selected_pairs_open_on_one_decision_each_at_the_gross_notional(
+    run_n3: Traced,
+) -> None:
+    day, next_day = date_of("2026-07-06"), date_of("2026-07-07")
+    ids = ("pair-8", "pair-9", "pair-10")
+    tables = run_n3.tables
+    assert [r.intent_id for r in tables.audit_records if r.session == day] == list(ids)
+    signal = signals(run_n3)
+    for pair, intent_id in zip(PAIRS, ids, strict=True):
+        row = signal[(day, pair)]
+        assert (row["intent_id"], row["side"], row["action"]) == (intent_id, "short", "open")
+    # Equal gross notional 10000 per pair, the legs of each pair's own hedge ratio.
+    targets = {
+        (leg.intent_id, str(leg.instrument)): leg.target
+        for leg in tables.audit_legs
+        if leg.session == day
+    }
+    assert targets == {
+        ("pair-8", "ZZ"): -80,
+        ("pair-8", "AA"): 90,
+        ("pair-9", "ZZ"): -70,
+        ("pair-9", "MM"): 93,
+        ("pair-10", "AA"): -73,
+        ("pair-10", "MM"): 86,
+    }
+    net: dict[str, int] = {}
+    for order in tables.orders:
+        if order.decision_session == day:
+            net[str(order.instrument)] = net.get(str(order.instrument), 0) + order.quantity
+    assert net == {"ZZ": -150, "AA": 17, "MM": 179}
+    # AA is crossed by 73 between pair-8's +90 and pair-10's -73.
+    crossed = {
+        (a.intent_id, str(a.instrument), a.quantity)
+        for a in tables.allocations
+        if a.kind is AllocationKind.CROSSED and a.session == day
+    }
+    assert crossed == {("pair-8", "AA", 73), ("pair-10", "AA", -73)}
+    # Every allocation of the decision is filled on the next session, a crossed one too.
+    on_day = [a for a in tables.allocations if a.session == day]
+    assert on_day and all(
+        a.outcome is AllocationOutcome.FILLED and a.fill_session == next_day for a in on_day
+    )
+    # The decision of the next session sees the targets as filled: the intents are held, not
+    # unwound, and nothing is closed or opened.
+    assert {str(a.instrument): a.quantity for a in on_day if a.intent_id == "pair-10"} == {
+        "AA": -73,
+        "MM": 86,
+    }
+    assert [r for r in tables.audit_records if r.session == next_day] == []
+    for pair, intent_id in zip(PAIRS, ids, strict=True):
+        row = signal[(next_day, pair)]
+        assert (row["intent_id"], row["action"]) == (intent_id, "none")
+        assert row["blocked"] in (None, "active_intent")
+
+
+def test_more_intents_than_max_pairs_can_be_active_after_a_refit(run_n2: Traced) -> None:
+    opens = {
+        r.intent_id: r.session
+        for r in run_n2.tables.audit_records
+        if r.lifecycle.value == "open" and r.intent_id in ("pair-8", "pair-9", "pair-10")
+    }
+    closes = {
+        r.intent_id: r.session
+        for r in run_n2.tables.audit_records
+        if r.lifecycle.value == "close" and r.intent_id in ("pair-8", "pair-9", "pair-10")
+    }
+    assert opens == {
+        "pair-8": date_of("2026-07-06"),
+        "pair-9": date_of("2026-07-06"),
+        "pair-10": date_of("2026-07-14"),
+    }
+    assert closes == {
+        "pair-8": date_of("2026-07-16"),
+        "pair-9": date_of("2026-07-16"),
+        "pair-10": date_of("2026-07-24"),
+    }
+    # With `max_pairs` 2, three intents are active on 2026-07-15: pair-10 on (AA, MM) was
+    # selected by the refit of 07-10 while pair-8 and pair-9 were held from the refit of 07-03.
+    signal = signals(run_n2)
+    day = date_of("2026-07-15")
+    assert [signal[(day, pair)]["intent_id"] for pair in PAIRS] == ["pair-8", "pair-9", "pair-10"]
+
+
+def test_a_time_stop_cooldown_blocks_only_its_own_pair(tmp_path: Path) -> None:
+    exits = [{"kind": "time_stop", "sessions": 8, "cooldown": "until_refit"}]
+    strategy_params = params(pair_selection=selection(max_pairs=2), exits=exits)
+    traced = traced_run(tmp_path / "data", CLOSES, strategy_params)
+    signal = signals(traced)
+    # (ZZ, AA) is stopped on 2026-09-21 with the cooldown; (AA, MM) opens on 09-23 under
+    # the refit of 09-18, long, not blocked.
+    assert signal[(date_of("2026-09-21"), ("ZZ", "AA"))]["action"] == "close"
+    row = signal[(date_of("2026-09-23"), ("AA", "MM"))]
+    assert (row["action"], row["side"], row["blocked"]) == ("open", "long", None)
+    assert row["fit_session"] == date_of("2026-09-18")
+    assert round(row["z_score"], 3) == -1.053
+    # Positive control: (AA, MM)'s own time stop on 07-24 blocks its entry on 07-29 and 07-30.
+    assert signal[(date_of("2026-07-24"), ("AA", "MM"))]["action"] == "close"
+    for day in ("2026-07-29", "2026-07-30"):
+        blocked = signal[(date_of(day), ("AA", "MM"))]
+        assert (blocked["side"], blocked["blocked"], blocked["action"]) == (
+            "short",
+            "cooldown",
+            "none",
+        )
+
+
+def test_a_held_pair_selected_again_does_not_open_a_second_intent(run_05: Traced) -> None:
+    """pair-1 opens on (AA, MM) under the fit of 2026-04-27; the refit of 05-01 selects
+    (AA, MM) again with a new `hedge` fit, and the entry fires on 05-04 to 05-06: blocked by
+    the active intent of the pair, not looked up by the current fit."""
+    reference = json.loads(open_record(run_05.tables, "pair-1").strategy_reference or "")
+    assert reference["refit_session"] == "2026-04-27" and pair_of_open(run_05, "pair-1") == 2
+    signal = signals(run_05)
+    for day, z in (("2026-05-04", 2.1312), ("2026-05-05", 1.4141), ("2026-05-06", 2.5154)):
+        row = signal[(date_of(day), ("AA", "MM"))]
+        assert row["fit_session"] == date_of("2026-05-01")
+        assert round(row["z_score"], 4) == z
+        assert (row["side"], row["blocked"], row["intent_id"], row["action"]) == (
+            "short",
+            "active_intent",
+            "pair-1",
+            "none",
+        )
+    assert not [
+        r
+        for r in run_05.tables.audit_records
+        if date_of("2026-05-04") <= r.session <= date_of("2026-05-06")
+    ]
+
+
+def test_an_unwound_intent_blocks_only_its_own_pair(tmp_path: Path) -> None:
+    """pair-20 opens on (ZZ, MM) on 2026-10-05; ZZ's open on 10-06 is missing, so its ZZ
+    allocation expires and pair-20 is unwound on 10-06, while (ZZ, AA) and (AA, MM) open."""
+    day = date_of("2026-10-06")
+    bars = [
+        Bar(b.instrument, b.session, None, b.high, b.low, b.close, b.volume)
+        if (b.instrument, b.session) == (Instrument("ZZ"), day)
+        else b
+        for b in bars_of(SESSIONS, CLOSES)
+    ]
+    data_root = tmp_path / "data"
+    snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, bars)
+    strategy_params = params(pair_selection=selection(max_pairs=3))
+    run_dir = run(config(snapshot_id, strategy_params), data_root=data_root, trace=TRACE).run_dir
+    tables = read_run_result(run_dir).tables
+    rows = read_trace(run_dir, "selection", "signal").rows
+    on_day = [
+        (r.intent_id, r.lifecycle.value, r.exit_reason)
+        for r in tables.audit_records
+        if r.session == day
+    ]
+    # In candidate-pair order: pair-21 on (ZZ, AA), the unwind of pair-20 on (ZZ, MM), pair-22
+    # on (AA, MM).
+    assert on_day == [
+        ("pair-21", "open", None),
+        ("pair-20", "close", "unwind"),
+        ("pair-22", "open", None),
+    ]
+    # Positive control: the entry on (ZZ, MM) fires (short, z 2.1478) and is blocked by the
+    # unwind of its own pair.
+    (row,) = [
+        r for r in rows if r["session"] == day and (r["first_leg"], r["second_leg"]) == ("ZZ", "MM")
+    ]
+    assert (row["side"], row["blocked"]) == ("short", "unwind")
+    assert row["z_score"] == pytest.approx(2.1478, abs=5e-5)
+
+
+def test_the_entry_condition_records_carry_the_legs_of_their_pair(tmp_path: Path) -> None:
+    """Each `z_threshold` record has the legs of the pair whose `signal` record of the same
+    decision holds the same entry z-score (#319)."""
+    traced = traced_run(
+        tmp_path / "data",
+        CLOSES,
+        params(pair_selection=selection(max_pairs=3)),
+        kinds=TRACE | {"z_threshold"},
+    )
+    signal = signals(traced)
+    rows = traced.trace["z_threshold"]
+    assert len(rows) > 100
+    assert {(r["first_leg"], r["second_leg"]) for r in rows} == set(PAIRS)
+    for row in rows:
+        key = (row["session"], (row["first_leg"], row["second_leg"]))
+        assert row["z_score"] == signal[key]["z_score"]
