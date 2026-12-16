@@ -8,8 +8,10 @@ on:
 permissions:
   contents: read
 
+# Pull requests: a new push cancels the superseded run. Pushes to main: one group per
+# run, so no merge commit's run is cancelled or queued (#351).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ case(github.event_name == 'pull_request', github.ref, github.run_id) }}
   cancel-in-progress: true
 
 jobs:
