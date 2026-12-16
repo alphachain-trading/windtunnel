@@ -166,8 +166,9 @@ def test_the_terminal_summary_shows_each_golden_run_comparison_mode(
 ) -> None:
     forced_fields, outcome, target, exit_code, expected = SUMMARY_CASES[case]
     # The caller's pytest settings, every PYTEST_* variable, stay out of the inner run (#313,
-    # D7 on #148), as pytest's own Pytester discards PYTEST_ADDOPTS; the script puts the repo
-    # root and scripts/ on sys.path itself, so every other variable is passed on unchanged.
+    # D7 on #148, D1 on #357; pytest's own Pytester discards PYTEST_ADDOPTS, the broader scope
+    # is this repo's decision); the inner script puts the repo root and scripts/ on sys.path
+    # itself, so every other variable is passed on unchanged.
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
     completed = subprocess.run(
         [
