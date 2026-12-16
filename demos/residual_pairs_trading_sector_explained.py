@@ -323,7 +323,8 @@ print(f"run directory: {run_dir}")
 # record per refit and candidate pair). A pair passes if the Engle-Granger p-value of the
 # test on its levels (`lags` 1) is at most `max_p_value`; the `max_pairs` passing pairs with
 # the lowest p-values are selected (D1 on #319). Without a selected pair a refit adopts an
-# empty selection and the strategy does not trade until the next refit.
+# empty selection: no `open` until a later refit selects a pair, while active intents still
+# exit.
 #
 # What the numbers of the `ResidualPairsTrading` docstring (#318) say about the values
 # chosen here:
@@ -361,7 +362,8 @@ per_refit = (
             "selected": selected_tests.groupby("session").size(),
         }
     )
-    .reindex(cointegration["session"].unique(), fill_value=0)
+    .reindex(cointegration["session"].unique())
+    .fillna(0)  # a refit with no passing or no selected pair has no group, so NaN here
     .astype(int)
 )
 print(f"refits: {len(per_refit)}, with a pair tested: {int((per_refit['tested'] > 0).sum())}")
@@ -490,11 +492,13 @@ fig_conditions  # noqa: B018  # the cell's output in Jupyter
 # exposure per session comes from the ledger's positions: the sum of |quantity| x mark
 # price, against `MAX_GROSS_EXPOSURE`.
 #
-# The gross exposure can exceed the cap although the risk manager vetoes. The cap checks
-# the `open`s of a decision at that decision's closes only. Fills come at the next open,
-# prices move between decisions, and closes or reducing updates that net against another
-# intent's position in the same instrument lower it only afterwards or not at all
-# (D3 and D16 on #320).
+# The gross exposure can exceed the cap although the risk manager vetoes, in two ways. The
+# cap checks the `open`s of a decision at that decision's closes, and fills come at the next
+# open, so prices move between the check and the fill and between decisions. And a `close` or
+# reducing update is never reviewed: when it nets against another intent's position in the
+# same instrument, it can raise the gross exposure above the cap at the decision itself, and
+# every `open` that would leave it above the cap is vetoed until a close or a price move
+# brings it down (D3 and D16 on #320).
 
 # %%
 audit = pd.DataFrame(

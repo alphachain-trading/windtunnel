@@ -276,8 +276,10 @@ def _build_from_responses(
 
 # The sector notebook's fixture (#321): ten financial tickers and two factors. Five planted
 # pairs (`_SECTOR_PAIRS`) have a stationary spread (AR(1), half-life 2 sessions); the other
-# pairs share only the factors. Every planted spread gets a scheduled common jump, at session
-# 400 and every 63 sessions after it, alternating in sign and growing along the pairs, so
+# pairs share only the factors. Until session `_SECTOR_RW_END` the planted spreads are random
+# walks, so that some early refits select no pair (the notebook's per-refit tables must cope
+# with them). Every planted spread gets a scheduled common jump, at session
+# 620 and every 63 sessions after it, alternating in sign and growing along the pairs, so
 # that several planted pairs pass the entry conditions together and the gross cap binds on
 # every seed checked (0 to 9). BRK-B starts at 20000, so a leg of it rounds to zero shares
 # and the cost filter's unsizable failure occurs by construction.
@@ -286,7 +288,8 @@ _SECTOR_BETA: Final = 1.5
 _SECTOR_PHI: Final = 0.5 ** (1 / 2)
 _SECTOR_INNOVATION_SD: Final = 0.003
 _SECTOR_STEP_SD: Final = 0.02
-_SECTOR_JUMP_START: Final = 400
+_SECTOR_RW_END: Final = 600  # before it the planted spreads are random walks, not stationary
+_SECTOR_JUMP_START: Final = 620
 _SECTOR_JUMP_EVERY: Final = 63
 _SECTOR_JUMPS: Final = (4.0, 4.5, 5.0, 5.5, 6.0)  # in stationary standard deviations, per pair
 _SECTOR_BASE: Final = {"BRK-B": 20000.0}  # every other ticker starts at 100
@@ -309,7 +312,8 @@ def _sector_closes(count: int, seed: int = 0) -> dict[str, NDArray[np.float64]]:
         spread = np.empty(count)
         spread[0] = innovations[0] / np.sqrt(1 - _SECTOR_PHI**2)
         for t in range(1, count):
-            spread[t] = _SECTOR_PHI * spread[t - 1] + innovations[t]
+            persistence = _SECTOR_PHI if t >= _SECTOR_RW_END else 1.0  # 1.0: a random walk
+            spread[t] = persistence * spread[t - 1] + innovations[t]
             if t >= _SECTOR_JUMP_START and (t - _SECTOR_JUMP_START) % _SECTOR_JUMP_EVERY == 0:
                 sign = 1 if ((t - _SECTOR_JUMP_START) // _SECTOR_JUMP_EVERY) % 2 == 0 else -1
                 spread[t] += sign * _SECTOR_JUMPS[k] * stationary_sd
@@ -358,10 +362,12 @@ def _assert_the_sector_run_shows_the_cells(run_dir: Path, namespace: dict[str, A
     index = {pair: k for k, pair in enumerate(combinations(eligible, 2))}
 
     # a: several pairs selected at one refit.
-    selected = Counter(
-        r["fit_id"] for r in read_trace(run_dir, strategy_id, "cointegration").rows if r["selected"]
-    )
+    cointegration = read_trace(run_dir, strategy_id, "cointegration").rows
+    selected = Counter(r["fit_id"] for r in cointegration if r["selected"])
     assert max(selected.values()) >= 2
+    # a2: some refit selects no pair, which the notebook's per-refit tables must cope with.
+    selecting_refits = {r["session"] for r in cointegration if r["selected"]}
+    assert {r["session"] for r in cointegration} - selecting_refits
 
     tables = result.tables
     records = [r for r in tables.audit_records if r.strategy_id == strategy_id]
