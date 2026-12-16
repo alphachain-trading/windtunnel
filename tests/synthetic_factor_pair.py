@@ -38,7 +38,7 @@ _SECTOR_MEAN: Final = 0.0002
 _SECTOR_SD: Final = 0.006
 # Per leg: the constant and the loadings on (market, sector).
 _CONSTANTS: Final = (0.0003, -0.0002)
-_LOADINGS: Final = ((2.0, -0.5), (-0.3, 1.5))
+LOADINGS: Final = ((2.0, -0.5), (-0.3, 1.5))
 _STEP_SD: Final = 0.02
 _HALF_LIFE: Final = 2
 _PHI: Final = 0.5 ** (1 / _HALF_LIFE)
@@ -75,7 +75,7 @@ def synthetic_factor_pair_bars(
     leg_returns = [
         constant + on_market * market_returns + on_sector * sector_returns + np.diff(level)
         for constant, (on_market, on_sector), level in zip(
-            _CONSTANTS, _LOADINGS, (first_level, second_level), strict=True
+            _CONSTANTS, LOADINGS, (first_level, second_level), strict=True
         )
     ]
     return tuple(
