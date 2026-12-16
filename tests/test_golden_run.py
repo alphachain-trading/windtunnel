@@ -27,7 +27,6 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import golden_run as gr
-import mutation_probe
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -166,9 +165,11 @@ def test_the_terminal_summary_shows_each_golden_run_comparison_mode(
     tmp_path: Path, case: str
 ) -> None:
     forced_fields, outcome, target, exit_code, expected = SUMMARY_CASES[case]
-    # The caller's pytest settings stay out of the inner run (#313); the script puts the repo
-    # root and scripts/ on sys.path itself, so the caller's PYTHONPATH is passed on unchanged.
-    env = mutation_probe.pytest_environment(os.environ.get("PYTHONPATH", ""))
+    # The caller's pytest settings, every PYTEST_* variable, stay out of the inner run (#313,
+    # D7 on #148, D1 on #357; pytest's own Pytester discards PYTEST_ADDOPTS, the broader scope
+    # is this repo's decision); the inner script puts the repo root and scripts/ on sys.path
+    # itself, so every other variable is passed on unchanged.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
     completed = subprocess.run(
         [
             sys.executable,
@@ -196,6 +197,16 @@ def test_the_terminal_summary_shows_each_golden_run_comparison_mode(
         )
     assert len(titles) == (1 if expected else 0), completed.stdout
     assert section == expected, completed.stdout
+
+
+def test_the_callers_pytest_settings_do_not_reach_the_inner_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Either variable, passed on, changes the inner run: no terminal report, or a plugin that
+    # cannot be loaded (exit 4).
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-p no:terminal")
+    monkeypatch.setenv("PYTEST_PLUGINS", "no_such_plugin")
+    test_the_terminal_summary_shows_each_golden_run_comparison_mode(tmp_path, "raising")
 
 
 # --- the reference --------------------------------------------------------------------
