@@ -91,9 +91,11 @@ items marked I; reviewer pass B checks sections B and C and all windtunnel items
    there (#225, #185).
 3. [P] A new file in `demos/` without a `REPORT_DEMOS` entry runs in the subprocess test
    and downloads from Yahoo (#220).
-4. Golden references are regenerated only by the owner (ADR 0007); afterwards check that
-   `local_modules[].commit` is a branch commit and that only the files expected for the
-   reason changed (#67, #213, #224).
+4. Golden references are regenerated only by the owner (ADR 0007). Before
+   `scripts/regenerate_golden.py`, run `uv sync --locked`: it removes a package that
+   `uv.lock` does not pin (e.g. `pip` installed by an IDE), so the reference does not
+   record it (#147, #356). Afterwards check that `local_modules[].commit` is a branch
+   commit and that only the files expected for the reason changed (#67, #213, #224).
 5. [I] Mutation probes in a worktree with its own environment (an autopilot run's worktree
    is one, #316), from a committed state: edit one place, then `git diff`,
    `PYTHONDONTWRITEBYTECODE=1 python -m pytest -q --tb=line -rfE <targets>` and
