@@ -11,9 +11,10 @@ Only `https` URLs on a host ending in `.sec.gov` are fetched, so the contact in
 
 Exit codes: 0 the body is written; 2 wrong usage, `SEC_USER_AGENT` unset or blank, a URL that
 is not `https` on `*.sec.gov`, an HTTP error status, or a request that failed or whose body
-was cut off. On a failure nothing is written to stdout or to the output file.
+was cut off, or an output file that cannot be written. When the fetch fails nothing is
+written to stdout or to the output file; a failed write may leave a partial file.
 
-Usage: SEC_USER_AGENT="Your Name your@email" python scripts/sec_get.py <url>
+Usage: SEC_USER_AGENT="<your name> <your email>" python scripts/sec_get.py <url>
        [-o <file, relative to the project root or absolute>]
 """
 
@@ -29,7 +30,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-VARIABLE = "SEC_USER_AGENT"
+USER_AGENT_VARIABLE = "SEC_USER_AGENT"
 HOST_SUFFIX = ".sec.gov"
 TIMEOUT = 60  # seconds; without it a stalled connection blocks forever
 
@@ -40,9 +41,9 @@ class FetchError(Exception):
 
 def user_agent() -> str:
     """The declared User-Agent from the environment; unset or blank is an error."""
-    value = os.environ.get(VARIABLE, "").strip()
+    value = os.environ.get(USER_AGENT_VARIABLE, "").strip()
     if not value:
-        raise FetchError(f"{VARIABLE} is not set; set it to your name and email")
+        raise FetchError(f"{USER_AGENT_VARIABLE} is not set; set it to your name and email")
     return value
 
 
@@ -82,7 +83,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.output is None:
         sys.stdout.buffer.write(body)
     else:
-        (ROOT / args.output).write_bytes(body)
+        target = ROOT / args.output
+        try:
+            target.write_bytes(body)
+        except OSError as exc:
+            print(f"sec_get: cannot write {target}: {exc!r}", file=sys.stderr)
+            return 2
     return 0
 
 

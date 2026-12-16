@@ -58,7 +58,7 @@ def declared(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SEC_USER_AGENT", USER_AGENT)
 
 
-def stderr_lines(capsysbinary: pytest.CaptureFixture[bytes]) -> tuple[bytes, list[str]]:
+def captured(capsysbinary: pytest.CaptureFixture[bytes]) -> tuple[bytes, list[str]]:
     out, err = capsysbinary.readouterr()
     return out, err.decode().splitlines()
 
@@ -79,7 +79,7 @@ def test_unset_user_agent_fails_before_any_request(
         monkeypatch.setenv("SEC_USER_AGENT", value)
     target = tmp_path / "f.txt"
     assert sec_get.main([url, "-o", str(target)]) == 2
-    out, lines = stderr_lines(capsysbinary)
+    out, lines = captured(capsysbinary)
     assert lines == NOT_SET
     assert out == b""
     assert opener.calls == []
@@ -91,7 +91,7 @@ def test_the_declared_user_agent_is_sent(
     opener: Recorder, declared: None, capsysbinary: pytest.CaptureFixture[bytes], url: str
 ) -> None:
     assert sec_get.main([url]) == 0
-    out, lines = stderr_lines(capsysbinary)
+    out, lines = captured(capsysbinary)
     assert out == BODY
     assert lines == []
     [(request, timeout)] = opener.calls
@@ -113,10 +113,9 @@ def test_other_urls_get_no_request(
     opener: Recorder, declared: None, capsysbinary: pytest.CaptureFixture[bytes], url: str
 ) -> None:
     assert sec_get.main([url]) == 2
-    out, lines = stderr_lines(capsysbinary)
+    out, lines = captured(capsysbinary)
     assert out == b""
-    assert len(lines) == 1
-    assert lines[0].startswith("sec_get: only https URLs on *.sec.gov are fetched")
+    assert lines == [f"sec_get: only https URLs on *.sec.gov are fetched, not {url}"]
     assert opener.calls == []
 
 
@@ -129,7 +128,7 @@ def test_an_http_error_writes_nothing(
     opener.error = HTTPError(ARCHIVES_URL, 403, "Forbidden", Message(), io.BytesIO(b"denied"))
     target = tmp_path / "f.txt"
     assert sec_get.main([ARCHIVES_URL, "-o", str(target)]) == 2
-    out, lines = stderr_lines(capsysbinary)
+    out, lines = captured(capsysbinary)
     assert lines == [f"sec_get: HTTP 403 Forbidden for {ARCHIVES_URL}"]
     assert out == b""
     assert not target.exists()
@@ -154,9 +153,8 @@ def test_a_failed_request_writes_nothing(
     opener.error = error
     target = tmp_path / "f.txt"
     assert sec_get.main([ARCHIVES_URL, "-o", str(target)]) == 2
-    out, lines = stderr_lines(capsysbinary)
-    assert len(lines) == 1
-    assert lines[0].startswith(f"sec_get: request failed for {ARCHIVES_URL}: ")
+    out, lines = captured(capsysbinary)
+    assert lines == [f"sec_get: request failed for {ARCHIVES_URL}: {error!r}"]
     assert out == b""
     assert not target.exists()
 
@@ -174,7 +172,36 @@ def test_output_is_resolved_from_the_project_root(
     monkeypatch.setattr(sec_get, "ROOT", root)
     monkeypatch.chdir(cwd)
     assert sec_get.main([ARCHIVES_URL, "-o", "f.txt"]) == 0
-    out, _ = stderr_lines(capsysbinary)
+    out, _ = captured(capsysbinary)
     assert (root / "f.txt").read_bytes() == BODY
     assert not (cwd / "f.txt").exists()
     assert out == b""
+
+
+def test_output_to_an_absolute_path(
+    opener: Recorder,
+    declared: None,
+    capsysbinary: pytest.CaptureFixture[bytes],
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "f.txt"
+    assert sec_get.main([ARCHIVES_URL, "-o", str(target)]) == 0
+    out, lines = captured(capsysbinary)
+    assert target.read_bytes() == BODY
+    assert out == b""
+    assert lines == []
+
+
+def test_an_unwritable_output_exits_2(
+    opener: Recorder,
+    declared: None,
+    capsysbinary: pytest.CaptureFixture[bytes],
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "missing" / "f.txt"
+    assert sec_get.main([ARCHIVES_URL, "-o", str(target)]) == 2
+    out, lines = captured(capsysbinary)
+    error = FileNotFoundError(2, "No such file or directory", str(target))
+    assert lines == [f"sec_get: cannot write {target}: {error!r}"]
+    assert out == b""
+    assert not target.parent.exists()
