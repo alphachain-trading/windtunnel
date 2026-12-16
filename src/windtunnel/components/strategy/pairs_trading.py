@@ -12,11 +12,12 @@ with the unwind policy and the exits come from the pair signal (module `pair_sig
 #215), on the log total-return indices.
 
 Trace kinds (#226; D3 on #220; #297): `fit`, one record per refit call, valid or not, with the
-hedge ratio, mean and standard deviation of the level fit (None if it is invalid; valid
-means adopted); `levels`, two records per decision, first leg then second, with the log
-total-return index of the decision session as seen at that decision, None where the
-session is invalid for the pair; and the pair signal's `signal`, plus the kind of each
-configured entry condition (module `entry_conditions`).
+legs of the pair and the hedge ratio, mean and standard deviation of the level fit (None if
+it is invalid; valid means adopted); `levels`, two records per decision, first leg then
+second, with the log total-return index of the decision session as seen at that decision,
+None where the session is invalid for the pair; and the pair signal's `signal`, plus the
+kind of each configured entry condition (module `entry_conditions`); `fit`, `signal` and the
+entry-condition kinds carry `first_leg` and `second_leg` (#319).
 """
 
 from __future__ import annotations
@@ -192,7 +193,9 @@ class PairsTrading:
         self._lookback, self._min_observations = p.hedge.lookback, p.hedge.min_observations
         self._min_history = max(p.hedge.min_observations, p.z_score.min_levels)
         self._trace_kinds = pair_trace_kinds(_TRACE_KINDS, p.entry_conditions)
-        self._signal = PairSignal[_FittedState](p.z_score, p.entry_conditions, p.exit_z, p.exits)
+        self._signal = PairSignal[_FittedState](
+            [self._pair], p.z_score, p.entry_conditions, p.exit_z, p.exits
+        )
 
     @property
     def price_basis(self) -> PriceBasis:
@@ -218,8 +221,8 @@ class PairsTrading:
         )
         level_fit = fit_levels(logs, valid, self._min_observations)
         hedge = None if level_fit is None else Fit(HEDGE, ctx.session, level_fit)
-        ctx.trace_sink.record(FIT, fit_record(hedge, hedge is not None))
-        self._signal.refit(None if hedge is None else _FittedState(hedge, self._pair))
+        ctx.trace_sink.record(FIT, fit_record(self._pair, hedge, hedge is not None))
+        self._signal.refit(None if hedge is None else (_FittedState(hedge, self._pair),))
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
         """The pair signal's decision; writes the `levels` records of the decision session

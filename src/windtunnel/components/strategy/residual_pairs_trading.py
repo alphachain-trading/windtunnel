@@ -2,9 +2,11 @@
 
 Pairs trading on the cumulative residual returns of the eligible instruments against
 required factors (D4, D5, D14 on #19). Its pair selection (module `pair_selection`; glossary:
-Pair selection) chooses at each refit the pair it trades from the candidate pairs of its
-eligible instruments: the configured pair under `"fixed"`, the pair with the lowest p-value
-of an Engle-Granger test among those that pass under `"engle_granger"` (#318). A refit
+Pair selection) chooses at each refit the pairs it may open intents on from the candidate
+pairs of its eligible instruments: the configured pair under `"fixed"`, the up to
+`max_pairs` pairs with the lowest p-values of an Engle-Granger test among those that pass
+under `"engle_granger"` (#318; #319). Each selected pair has its own fitted state and
+at most one active intent at a time; pairs are independent (D4 on #161, per pair). A refit
 takes the last `factor_model.lookback` + 1 calendar sessions of the data view; a session is
 valid if every eligible instrument and every factor has a close > 0 (D11 on #19; one mask
 for all, so a gap in one eligible instrument removes the session for every candidate pair).
@@ -29,9 +31,11 @@ with the unwind policy and the exits come from the pair signal (module `pair_sig
 #215), on the cumulative residual returns.
 
 The fitted state keeps one fit per fit name, `factor_model` (the constants and loadings of
-every eligible instrument) and `hedge` (the level fit of the selected pair), each with its fit
-ID (module `features`; ADR 0010), the selected pair, and the anchor: the factor window's last
-valid session and the eligible instruments' cumulative residual returns there. Under
+every eligible instrument), and a `hedge` fit (the level fit) per selected pair, each with
+its fit ID (module `features`; ADR 0010; the `hedge` fit of a pair is identified by its
+pair and its fit ID), the selected pairs, and the anchor: the factor window's last valid
+session and the eligible instruments' cumulative residual returns there. All selected
+pairs share the refit's `factor_model` fit, anchor and refit session. Under
 `"engle_granger"` the pair selection is a fit of its own, `pair_selection`, with the fit ID
 `pair_selection-<refit session>` carried by the `cointegration` records. A pair selection with
 no pair (below) has no `hedge` fit; the strategy keeps the adopted `factor_model` fit and its
@@ -51,9 +55,11 @@ Trace kinds (#272; D1, D3 on #236; #226), all written whatever the selection:
   `cumulative_residual_return`, the instrument's cumulative residual return
   under the current fitted state (the entry z-score's); both None on a session that is not
   valid, the cumulative residual return None also before the first valid refit.
-- `fit`: the pair signal's (module `pair_signal`): one record per refit call, `valid` False
-  and three None values for an invalid refit; `valid` True with three None values for an
-  adopted empty selection.
+- `fit`: the pair signal's (module `pair_signal`): one record per refit call and candidate
+  pair, in candidate-pair order, with the pair's legs; `valid` False and three None values
+  for an invalid refit; `valid` True with the pair's level fit's values if the refit
+  selected the pair and with three None values otherwise (also for an adopted empty
+  selection).
 - `factor_fit`: one record per refit call, eligible instrument (in the configured order) and
   factor (in factor order): `constant` (the instrument's, repeated per factor) and `loading`;
   None values for an invalid refit.
@@ -62,12 +68,15 @@ Trace kinds (#272; D1, D3 on #236; #226), all written whatever the selection:
   `pair_selection` fit ID, also on an empty selection; None on a refit that is not adopted),
   `first_leg`, `second_leg`, `hedge_ratio`, `observations` (the valid levels in the hedge
   window), `statistic`, `p_value` and `selected`. The values are None for a pair without a
-  valid level fit and for every pair of a refit that is not adopted. The pair a `signal`
-  record traded is the `cointegration` record with `selected` True at `signal.fit_session`;
-  this join works only when `cointegration` is in the trace selection.
-- `signal`: the pair signal's (module `pair_signal`; #226); `fit_session` is None while no pair
-  is selected.
-- the kind of each configured entry condition (module `entry_conditions`; #297).
+  valid level fit and for every pair of a refit that is not adopted. `selected` is True for
+  every selected pair. A `signal` record is joined to its `cointegration` record by
+  (`fit_session`, `first_leg`, `second_leg`); this join works only when `cointegration` is
+  in the trace selection.
+- `signal`: the pair signal's (module `pair_signal`; #226): one record per decision and
+  candidate pair, in candidate-pair order, with the pair's legs; `fit_session` is None while
+  the pair is not selected.
+- the kind of each configured entry condition (module `entry_conditions`; #297), with the
+  legs of the pair.
 """
 
 from __future__ import annotations
@@ -238,11 +247,11 @@ class _FactorState:
 
 @dataclass(frozen=True, slots=True)
 class _FittedState:
-    """A refit that selected a pair: one fit per fit name, `factor_model` (per eligible
-    instrument the constant and loadings, in the factor state) and `hedge` (the selected
+    """A refit's fitted state of one selected pair: one fit per fit name, `factor_model` (per
+    eligible instrument the constant and loadings, in the factor state) and `hedge` (the
     pair's level fit of the cumulative residual returns), both with the refit's session and
-    their fit IDs, the anchor (in the factor state), the selected pair and its columns among
-    the eligible instruments. The leg and factor IDs key the strategy reference."""
+    their fit IDs, the anchor (in the factor state), the pair and its columns among the
+    eligible instruments. The leg and factor IDs key the strategy reference."""
 
     factor_state: _FactorState
     hedge: Fit[LevelFit]
@@ -286,16 +295,16 @@ class _FittedState:
 
 @dataclass(frozen=True, slots=True)
 class _Refit:
-    """An adopted refit: the factor state, the selected pair's fitted state (None for the
-    empty selection) and per candidate pair its test (None without a valid level fit; under
-    `"fixed"` there is none) and the index of the selected candidate pair: among the tests
-    under `"engle_granger"`, 0 under `"fixed"` (its one candidate pair, untested), None for the
-    empty selection."""
+    """An adopted refit: the factor state, the fitted state of each selected pair (none for
+    the empty selection), per candidate pair its test (None without a valid level fit; under
+    `"fixed"` there is none) and the indices of the selected candidate pairs, in candidate-pair
+    order, one per fitted state: among the tests under `"engle_granger"`, `(0,)` under
+    `"fixed"` (its one candidate pair, untested), `()` for the empty selection."""
 
     factor_state: _FactorState
-    fitted: _FittedState | None
+    fitted: tuple[_FittedState, ...]
     tests: tuple[CointegrationTest | None, ...]
-    selected: int | None
+    selected: tuple[int, ...]
 
 
 def _pair_selection_fit_id(refit_session: Session) -> str:
@@ -316,10 +325,12 @@ class ResidualPairsTrading:
       - `"engle_granger"`, with `eligible`, an array of at least two distinct instrument IDs,
         none of them a factor, in the order that fixes each candidate pair's first leg (kept
         in the normalized parameters; sorting would change the results); `lags`, an int
-        >= 0; `max_p_value`, a `Decimal` (a str in TOML) with 0 < `max_p_value` <= 1.
-        `hedge.min_observations` must be >= 2 · `lags` + 3. The selected pair is the one with
-        the lowest p-value among those with p <= `max_p_value` (ties: the lower statistic,
-        then the earlier candidate pair); at most one pair per refit.
+        >= 0; `max_p_value`, a `Decimal` (a str in TOML) with 0 < `max_p_value` <= 1;
+        `max_pairs`, an int >= 1, the most pairs a refit selects.
+        `hedge.min_observations` must be >= 2 · `lags` + 3. The selected pairs are the up to
+        `max_pairs` ones with the lowest p-values among those with p <= `max_p_value` (ties:
+        the lower statistic, then the earlier candidate pair). Open positions can exceed
+        `max_pairs`: pairs held from earlier refits stay open and block only their own pair.
     - `factor_model`: a table with `kind` `"wls"` (decay weights) or `"ols"` (unit weights), and:
       - `factors`: a non-empty array of distinct instrument IDs, none of them an eligible
         instrument. They
@@ -357,12 +368,13 @@ class ResidualPairsTrading:
     one candidate pair; otherwise the previous fitted state stays (ADR 0005, amended by #16;
     glossary: Refit), whatever the `z_score` kind (D20 on #212). A valid refit under
     `"engle_granger"` at which no tested pair passes selects no pair: it is adopted, its
-    `factor_model` fit replaces the previous one, the previous pair is dropped, and there is no
-    `open` until a later refit selects a pair (the glossary entry Fitted state says "one per fit
-    name"; after an empty selection it holds no `hedge` fit). An intent opened earlier keeps its
-    own fitted state and its pair: it exits under them, also when a refit selects another pair
-    or none, and while it is active no other pair opens (the signal records `blocked`
-    `active_intent`).
+    `factor_model` fit replaces the previous one, the previous pairs are dropped, and there is
+    no `open` until a later refit selects a pair (the glossary entry Fitted state says "one per
+    fit name and, for the `hedge` fit, one per pair the strategy may open intents on"; after an
+    empty selection it holds no `hedge` fit). An intent opened earlier keeps its own fitted
+    state and its pair: it exits under them, also when a refit selects other pairs or none, and
+    while it is active no other `open` on its pair follows (the signal records `blocked`
+    `active_intent`); it does not block the other pairs (D2 on #318, changed by #319).
 
     The test's numbers (#318). The test is on residual levels over the hedge window, with the
     traded level fit. Its size under independent idiosyncratic random walks, measured with
@@ -374,10 +386,10 @@ class ResidualPairsTrading:
     null pairs at 0.05, P(at least one passes) is 1 - 0.95^45, about 0.90; the expected number
     of false passes is 45 · 0.05 = 2.25 whatever the dependence. At the measured size (0.059 to
     about 0.12) that probability lies between about 0.935 and 0.997. `max_p_value` is a threshold
-    only: no multiple-testing correction is built in (under top-one selection Bonferroni and
-    Holm both select iff the lowest p-value is at most alpha / m, which `max_p_value`
-    expresses; it does not follow m = C(k, 2) when `eligible` changes). The size at 0.05 / 45
-    (about 0.0011) is not measured. The p-value is asymptotic (Stata's `egranger` reports
+    only: no multiple-testing correction is built in (it applies to the raw p-value of every
+    pair, and with `max_pairs` > 1 Holm's (1979) step-down would select fewer pairs than
+    p <= `max_p_value`; it does not follow m = C(k, 2) when `eligible` changes). The size at
+    0.05 / 45 (about 0.0011) is not measured. The p-value is asymptotic (Stata's `egranger` reports
     MacKinnon's 2010 finite-sample critical values instead). Legs that are almost affine
     (#288) give a spread of rounding noise, a hugely negative statistic and p near 0, and
     would win every refit; no guard exists, since it was not seen on real data. A decision without a
@@ -422,7 +434,13 @@ class ResidualPairsTrading:
         self._min_history = max(
             self._min_observations + 1, self._hedge_min_observations, p.z_score.min_levels
         )
-        self._signal = PairSignal[_FittedState](p.z_score, p.entry_conditions, p.exit_z, p.exits)
+        self._signal = PairSignal[_FittedState](
+            [(self._eligible[a], self._eligible[b]) for a, b in self._candidates],
+            p.z_score,
+            p.entry_conditions,
+            p.exit_z,
+            p.exits,
+        )
         # The current adopted factor-model fit and its anchor: it outlives the pair selection
         # (an empty selection leaves the signal without a fitted state).
         self._factor_state: _FactorState | None = None
@@ -444,18 +462,18 @@ class ResidualPairsTrading:
         return self._trace_kinds
 
     def refit(self, ctx: RefitContext) -> None:
-        """Replace the fitted state by the selection of a valid fit of the window; otherwise
-        keep it (ADR 0005; glossary: Refit). A refit whose factor model is valid and whose
+        """Replace the fitted states by the selection of a valid fit of the window; otherwise
+        keep them (ADR 0005; glossary: Refit). A refit whose factor model is valid and whose
         pair selection selects no pair is adopted with the empty selection: no fitted state
-        until a later refit selects a pair. Writes the `fit` record, the `factor_fit` records
-        and, under `"engle_granger"`, the `cointegration` records of the call."""
+        until a later refit selects a pair. Writes the `fit` records (one per candidate pair),
+        the `factor_fit` records and, under `"engle_granger"`, the `cointegration` records of
+        the call."""
         window = self._lookback + 1
         index = total_return_index(ctx.data_view, self._instruments)[-window:]
         sessions = ctx.data_view.sessions[-window:]
         refit = self._fit(index, sessions, ctx.session)
-        fitted = None if refit is None else refit.fitted
-        hedge = None if fitted is None else fitted.hedge
-        ctx.trace_sink.record(FIT, fit_record(hedge, refit is not None))
+        for record in self._fit_records(refit):
+            ctx.trace_sink.record(FIT, record)
         for record in self._factor_fit_records(refit):
             ctx.trace_sink.record(_FACTOR_FIT, record)
         if _COINTEGRATION in self._trace_kinds:
@@ -464,10 +482,20 @@ class ResidualPairsTrading:
         if refit is None:
             return
         self._factor_state = refit.factor_state
-        if fitted is None:
-            self._signal.clear()
-        else:
-            self._signal.refit(fitted)
+        self._signal.refit(refit.fitted)
+
+    def _fit_records(self, refit: _Refit | None) -> list[dict[str, TraceScalar | None]]:
+        """The values of the `fit` records of a refit call, one per candidate pair in
+        candidate-pair order: `valid` is whether the refit was adopted, and the level fit's
+        values are the pair's if the refit selected it, otherwise None."""
+        records: list[dict[str, TraceScalar | None]] = []
+        for c, (first, second) in enumerate(self._candidates):
+            pair = (self._eligible[first], self._eligible[second])
+            hedge = None
+            if refit is not None and c in refit.selected:
+                hedge = refit.fitted[refit.selected.index(c)].hedge
+            records.append(fit_record(pair, hedge, refit is not None))
+        return records
 
     def _factor_fit_records(self, refit: _Refit | None) -> list[dict[str, TraceScalar | None]]:
         """The values of the `factor_fit` records of a refit call, eligible-instrument-major
@@ -507,7 +535,7 @@ class ResidualPairsTrading:
                     "observations": None if test is None else test.observations,
                     "statistic": None if test is None else test.statistic,
                     "p_value": None if test is None else test.p_value,
-                    "selected": refit is not None and refit.selected == c,
+                    "selected": refit is not None and c in refit.selected,
                 }
             )
         return records
@@ -555,9 +583,9 @@ class ResidualPairsTrading:
                     return None
                 return _Refit(
                     factor_state,
-                    self._fitted_state(factor_state, refit_session, (0, 1), level_fit),
+                    (self._fitted_state(factor_state, refit_session, (0, 1), level_fit),),
                     (),
-                    0,
+                    (0,),
                 )
             case EngleGrangerPairSelection(lags=lags, max_p_value=max_p_value, max_pairs=max_pairs):
                 tests = tuple(
@@ -573,17 +601,16 @@ class ResidualPairsTrading:
                 if all(test is None for test in tests):
                     return None
                 chosen = select(tests, max_p_value, max_pairs)
-                if not chosen:
-                    # The empty selection is adopted (D8 on #318).
-                    return _Refit(factor_state, None, tests, None)
-                # Interim: one pair is traded until the pair signal holds one per pair.
-                selected = chosen[0]
-                test = tests[selected]
-                assert test is not None
-                fitted = self._fitted_state(
-                    factor_state, refit_session, self._candidates[selected], test.level_fit
+                # One fitted state per selected pair, all on this refit's factor state; an empty
+                # selection is adopted (D8 on #318).
+                fitted = tuple(
+                    self._fitted_state(
+                        factor_state, refit_session, self._candidates[k], test.level_fit
+                    )
+                    for k in chosen
+                    if (test := tests[k]) is not None
                 )
-                return _Refit(factor_state, fitted, tests, selected)
+                return _Refit(factor_state, fitted, tests, chosen)
             case _:
                 assert_never(self._selection)
 

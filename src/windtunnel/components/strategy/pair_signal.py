@@ -1,8 +1,9 @@
 """The pair signal of the strategy library (#194), plain library code a strategy calls
 (ADR 0005); not a component path. Shared by the pair strategies, each of which supplies
-its own levels, one series per leg, and whose fitted state holds the pair it trades: the
-legs of an `open` are the fitted state's pair, and an intent keeps the pair of its entry
-with the rest of its fitted state (glossary: Pair selection).
+its own levels, one series per leg, and whose fitted states each hold the pair they trade:
+the legs of an `open` are the fitted state's pair, and an intent keeps the pair of its
+entry with the rest of its fitted state (glossary: Pair selection). A pair signal holds
+the candidate pairs of its strategy, in order, and decides on each of them in turn (#319).
 
 The level fit, the spread, the moments of every kind of `z_score` and the z-score are
 feature functions in module `features` (ADR 0010; #296), composed here. The parameter groups
@@ -24,14 +25,14 @@ if the window holds fewer than `min_observations` valid levels or all spread val
 are equal, detected on the inputs (D15 on #212). Under `"rolling"` the decision session's
 |z| is at most (n - 1)/√n for n valid levels, and less under `"ewm"` (D21 on #212).
 
-`PairSignal` decides from that z-score under a given fitted state: the frozen one of the
-active intent at an exit, the current one at an entry. The fitted state's type is the
-user's (`FittedState`); its strategy reference records the mean and standard deviation of
-the `open`'s decision (D16 on #212).
+`PairSignal` decides, per candidate pair, from that z-score under a given fitted state: the
+frozen one of the pair's active intent at an exit, the pair's current one at an entry. The
+fitted state's type is the user's (`FittedState`); its strategy reference records the mean
+and standard deviation of the `open`'s decision (D16 on #212).
 A decision trades on the spread's z-score (D11 on #18) and the entry conditions (module
 `entry_conditions`; #297): the entry rule fires iff every entry condition passes, on the
 side the `z_threshold` gives: long spread (+1, -β) at z ≤ -entry_z, short spread (-1, +β)
-at z ≥ entry_z, at most one active intent;
+at z ≥ entry_z, at most one active intent per pair (D4 on #161; #319), pairs independent;
 an active intent keeps the fitted state of its entry and closes at z ≥ -exit_z (long) or
 z ≤ exit_z (short) (D8 on #18); under `"rolling"` and `"ewm"` its z-score's mean and
 standard deviation are recomputed at every decision on the levels of that fitted state
@@ -41,34 +42,40 @@ Unwind policy (#162; D9 on #18; D1, D2 on #162): an active intent is being unwou
 leg of its `open` did not fill or a `close` of it left a leg nonzero; the strategy then
 sends a `close` at every decision until the intent book shows the intent closed, without
 a valid close and whatever the z-score, since a `close` needs no price. It never retries
-an `open`, and opens nothing while an intent is active.
+an `open`, and opens nothing on a pair while an intent on that pair is active; the unwind
+of one intent blocks only its own pair (#319).
 
 Exits (#193; D3 to D9 on #189): at a decision with an active intent, an intent being
 unwound gets only the unwind's `close`; otherwise the z-score exit, which needs a valid
 close and has no cooldown; otherwise the exit specs in array order (module `exits`), the
 first that fires closing the intent, also on a session without a valid close. After a
-time stop with cooldown `until_refit` decided on session c, a new `open` needs a fitted
-state whose refit session is after c; a refit that keeps the previous state does not lift
-it, and a `close` sent again by the unwind keeps it.
+time stop with cooldown `until_refit` decided on session c, a new `open` on the stopped
+intent's pair needs a fitted state of that pair whose refit session is after c, and other
+pairs are not blocked (#319); a refit that keeps the previous state does not lift it, and a
+`close` sent again by the unwind keeps it.
 
 Exit reasons (#224): a `close` states `z_score_exit` for the z-score exit, the kind of the
 exit spec that fired (`time_stop`), or `unwind` for every `close` the unwind policy sends,
 including one sent again.
 
 Trace kind `fit` (#226; D3 on #236), declared by every user, with its builder `fit_record`:
-one record per refit call, valid or not. Its fields: `valid`, whether the refit was adopted
-(a valid factor model where there is one and, if it selects a pair, a valid level fit of
-that pair, and every other condition of its refit); `hedge_ratio`, `mean` and
-`standard_deviation`, the level fit's, None if `valid` is False or if the refit selected no
-pair. A refit that selects no pair is adopted (`clear`), so `valid` is True with three None
-values (ADR 0010: a refit that keeps the previous fit has `valid` False).
+one record per refit call and candidate pair, valid or not, in candidate-pair order. Its
+fields: `first_leg` and `second_leg`, the candidate pair; `valid`, whether the refit was
+adopted (a valid factor model where there is one and, if it selects pairs, a valid level fit
+of at least one pair, and every other condition of its refit), the same on every record of
+a call; `hedge_ratio`, `mean` and `standard_deviation`, the pair's level fit, None if
+`valid` is False or if the refit did not select the pair. A refit that selects no pair is
+adopted (`refit` with no fitted state), so `valid` is True with three None values (ADR
+0010: a refit that keeps the previous fit has `valid` False).
 
-Trace kind `signal` (#226; D12 on #220), declared by every user: one record per decision,
-written after its intents are fixed, with the intent ID of the active intent, or of the new
-intent on an `open`, otherwise None. Its fields: `fit_session`, the refit session of the
-current fitted state (None before the first valid refit and while no pair is selected);
-`z_score`, `mean` and `standard_deviation`, the z-score of the decision session under the
-current fitted state (the entry rule's) and the mean and standard deviation it used; `side`,
+Trace kind `signal` (#226; D12 on #220), declared by every user: one record per decision and
+candidate pair, in candidate-pair order, written after the pair's intents are fixed, with the
+intent ID of the pair's active intent, or of the new intent on an `open`, otherwise None. Its
+fields: `first_leg` and `second_leg`, the candidate pair; `fit_session`, the refit session of
+the pair's current fitted state (None before the first valid refit and while the pair is not
+selected); `z_score`, `mean` and `standard_deviation`, the z-score of the decision session
+under the current fitted state (the entry rule's) and the mean and standard deviation it
+used; `side`,
 `long` or `short` if the entry rule fires, i.e. every entry condition passes; `blocked`, set
 exactly when `side` is set and the decision opened nothing: `unwind`, `active_intent` or
 `cooldown`, in that precedence; `exit_z_score`, the z-score under the active intent's fitted
@@ -77,9 +84,10 @@ state, None without an active intent, while it is unwound, or without a z-score;
 The entry z-score is computed also while an intent is active, during the cooldown and
 during an unwind, and never changes a decision there.
 
-Trace kinds of the entry conditions (#297): at every decision with an entry z-score, one
-record per configured entry condition, written before the `signal` record, with the same
-intent ID argument; each condition's kind and fields are in module `entry_conditions`.
+Trace kinds of the entry conditions (#297): at every decision and pair with an entry z-score,
+one record per configured entry condition, written before the pair's `signal` record, with the
+same intent ID argument; each condition's kind and fields are in module `entry_conditions`,
+plus `first_leg` and `second_leg`, the pair.
 """
 
 from __future__ import annotations
@@ -151,7 +159,12 @@ _MIN_WINDOW: Final = 3
 # The trace kinds `fit` and `signal`, declared by both pair strategies (D2 on #226; D2 on #272
 # places `fit` here, superseding the placement part of D2 on #226).
 FIT: Final = "fit"
+_PAIR_SCHEMA: Final[TraceSchema] = {
+    "first_leg": TraceFieldType.STR,
+    "second_leg": TraceFieldType.STR,
+}
 FIT_SCHEMA: Final[TraceSchema] = {
+    **_PAIR_SCHEMA,
     "valid": TraceFieldType.BOOL,
     "hedge_ratio": TraceFieldType.FLOAT,
     "mean": TraceFieldType.FLOAT,
@@ -159,6 +172,7 @@ FIT_SCHEMA: Final[TraceSchema] = {
 }
 SIGNAL: Final = "signal"
 SIGNAL_SCHEMA: Final[TraceSchema] = {
+    **_PAIR_SCHEMA,
     "fit_session": TraceFieldType.SESSION,
     "z_score": TraceFieldType.FLOAT,
     "mean": TraceFieldType.FLOAT,
@@ -342,16 +356,29 @@ def _z_score(group: Mapping[str, ParamValue]) -> ZScoreParams:
 def pair_trace_kinds(
     own: Mapping[str, TraceSchema], conditions: Sequence[EntryCondition]
 ) -> Mapping[str, TraceSchema]:
-    """The trace kinds of a pair strategy: its own plus those of its entry conditions."""
-    return {**own, **trace_kinds(conditions)}
+    """The trace kinds of a pair strategy: its own plus those of its entry conditions, each
+    with the legs of its pair."""
+    return {
+        **own,
+        **{kind: {**_PAIR_SCHEMA, **schema} for kind, schema in trace_kinds(conditions).items()},
+    }
 
 
-def fit_record(hedge: Fit[LevelFit] | None, adopted: bool) -> dict[str, TraceScalar | None]:
-    """The values of the `fit` record of a refit call: `valid` is `adopted`, whether the refit
-    was adopted. The level fit's values are None without a `hedge` fit: if the refit is not
-    adopted, whatever the cause, or if it selected no pair."""
+def _legs_record(pair: Pair) -> dict[str, TraceScalar | None]:
+    """The fields `first_leg` and `second_leg` of a record of the candidate pair."""
+    return {"first_leg": str(pair[0]), "second_leg": str(pair[1])}
+
+
+def fit_record(
+    pair: Pair, hedge: Fit[LevelFit] | None, adopted: bool
+) -> dict[str, TraceScalar | None]:
+    """The values of the `fit` record of a refit call for the candidate `pair`: `valid` is
+    `adopted`, whether the refit was adopted. The level fit's values are None without a
+    `hedge` fit of the pair: if the refit is not adopted, whatever the cause, or if it did not
+    select the pair."""
     level_fit = None if hedge is None else hedge.parameters
     return {
+        **_legs_record(pair),
         "valid": adopted,
         "hedge_ratio": None if level_fit is None else level_fit.hedge_ratio,
         "mean": None if level_fit is None else level_fit.mean,
@@ -418,6 +445,9 @@ class FittedState(Protocol):
     def hedge(self) -> Fit[LevelFit]: ...
 
     def strategy_reference(self, mean: float, standard_deviation: float) -> str: ...
+
+
+type Pair = tuple[Instrument, Instrument]
 
 
 # Both legs' levels over the last n + 1 calendar sessions (`PairSignal.sessions`) up to and
@@ -503,31 +533,29 @@ def _unwinding(entry: IntentBookEntry) -> bool:
 
 
 class PairSignal[F: FittedState]:
-    """The decisions of one pair strategy: its current fitted state (which holds the pair),
-    the fitted state of each intent it opened, the cooldown and the intent IDs `pair-1`,
-    `pair-2`, … in the order of the opens."""
+    """The decisions of one pair strategy over its candidate pairs: per pair its current
+    fitted state and its cooldown, the fitted state of each intent it opened (which holds
+    the intent's pair), and the intent IDs `pair-1`, `pair-2`, … in the order of the opens,
+    one counter over all pairs."""
 
     def __init__(
         self,
+        pairs: Sequence[Pair],
         z_score: ZScoreParams,
         entry_conditions: Sequence[EntryCondition],
         exit_z: Decimal,
         exits: Sequence[TimeStop],
     ) -> None:
+        self._pairs = tuple(pairs)
         self._z_score = z_score
         self._entry_conditions = tuple(entry_conditions)
         self._exit_z = exit_z
         self._exits = tuple(exits)
-        self._fitted: F | None = None
+        self._fitted: dict[Pair, F] = {}
         self._opened: dict[str, _OpenedSpread[F]] = {}
-        # The decision session of the last time stop with cooldown `until_refit`; one
-        # field suffices with at most one active intent (D6 on #189).
-        self._cooldown_session: Session | None = None
-
-    @property
-    def fitted(self) -> F | None:
-        """The current fitted state, None before the first valid refit."""
-        return self._fitted
+        # Per pair, the decision session of the last time stop with cooldown `until_refit`
+        # (D4 on #189; per pair since #319).
+        self._cooldown_session: dict[Pair, Session] = {}
 
     @property
     def sessions(self) -> int:
@@ -535,31 +563,46 @@ class PairSignal[F: FittedState]:
         session before it."""
         return self._z_score.sessions + 1
 
-    def refit(self, fitted: F | None) -> None:
-        """Replace the fitted state by a valid refit's; None, an invalid refit, keeps it."""
+    def refit(self, fitted: Sequence[F] | None) -> None:
+        """Replace the fitted states by a valid refit's, one per pair the strategy may open
+        intents on (the empty sequence: a refit that selects no pair, so there is no entry
+        until a later refit selects one; an active intent keeps its own fitted state, and the
+        cooldowns are unaffected); None, an invalid refit, keeps them."""
         if fitted is not None:
-            self._fitted = fitted
-
-    def clear(self) -> None:
-        """Replace the fitted state by none: a refit that selects no pair (pair selection).
-        There is no entry until a later refit selects a pair; an active intent keeps its
-        own fitted state, and the cooldown is unaffected."""
-        self._fitted = None
+            self._fitted = {state.pair: state for state in fitted}
 
     def decide(self, ctx: DecisionContext, levels_of: LevelsOf[F]) -> Sequence[Intent]:
-        """The intents of a decision. `levels_of` gives both legs' levels over the last n + 1
-        calendar sessions (`sessions`) up to and including the decision session under a fitted
-        state, and their validity; it is called at most twice: under the current fitted state, if
-        there is one, and under the active intent's, unless that intent is being unwound.
-        The decision's two z-scores come first; the rules then decide from them, and the
-        `signal` record is written after the intents are fixed (D1 on #226)."""
-        active = [e for e in ctx.intent_book.values() if e.status is IntentStatus.ACTIVE]
-        # At most one: no open while an intent is active (D4 on #161).
+        """The intents of a decision, the pairs' in candidate-pair order. `levels_of` gives
+        both legs' levels over the last n + 1 calendar sessions (`sessions`) up to and
+        including the decision session under a fitted state, and their validity; it is
+        called at most twice per pair: under the pair's current fitted state, if there is
+        one, and under the active intent's, unless that intent is being unwound.
+        A pair's two z-scores come first; the rules then decide from them, and the `signal`
+        record is written after the pair's intents are fixed (D1 on #226)."""
+        active: dict[Pair, list[IntentBookEntry]] = {}
+        for e in ctx.intent_book.values():
+            if e.status is IntentStatus.ACTIVE:
+                active.setdefault(self._opened[e.intent_id].fitted.pair, []).append(e)
+        intents: list[Intent] = []
+        for pair in self._pairs:
+            intents.extend(self._decide_pair(ctx, pair, active.get(pair, ()), levels_of))
+        return intents
+
+    def _decide_pair(
+        self,
+        ctx: DecisionContext,
+        pair: Pair,
+        active: Sequence[IntentBookEntry],
+        levels_of: LevelsOf[F],
+    ) -> Sequence[Intent]:
+        """The decision on one candidate pair, from the active intents it holds."""
+        # At most one per pair: no open on a pair while an intent on it is active (D4 on
+        # #161); a second one is the loud guard for #239.
         entry = None
         if active:
             (entry,) = active
         unwinding = entry is not None and _unwinding(entry)
-        fitted = self._fitted
+        fitted = self._fitted.get(pair)
         entry_z, previous_z = (None, None) if fitted is None else self._zs(fitted, levels_of)
         # Every entry condition, at every decision with an entry z-score; once, so the
         # records reuse the values (D2 on #225).
@@ -571,9 +614,9 @@ class PairSignal[F: FittedState]:
         exit_z = None
         if entry is not None and not unwinding:
             exit_z = self._z(self._opened[entry.intent_id].fitted, levels_of)
-        evaluation = self._evaluate(ctx, entry, unwinding, entry_z, conditions, exit_z)
+        evaluation = self._evaluate(ctx, pair, entry, unwinding, entry_z, conditions, exit_z)
         intents = self._emit(ctx.session, evaluation)
-        self._record(ctx, entry, entry_z, conditions, exit_z, evaluation, intents)
+        self._record(ctx, pair, entry, entry_z, conditions, exit_z, evaluation, intents)
         return intents
 
     def _evaluate_conditions(
@@ -603,21 +646,22 @@ class PairSignal[F: FittedState]:
     def _evaluate(
         self,
         ctx: DecisionContext,
+        pair: Pair,
         entry: IntentBookEntry | None,
         unwinding: bool,
         entry_z: _ZScore | None,
         conditions: EntryEvaluation | None,
         exit_z: _ZScore | None,
     ) -> _Evaluation[F]:
-        """Which rule acts at the decision, from the active intent, whether it is being
-        unwound, the entry z-score under the current fitted state, the entry conditions
-        evaluated on it and the exit z-score under the active intent's; changes no state
-        (D2 on #225)."""
+        """Which rule acts at the decision on `pair`, from its active intent, whether it is
+        being unwound, the entry z-score under the pair's current fitted state, the entry
+        conditions evaluated on it and the exit z-score under the active intent's; changes
+        no state (D2 on #225)."""
         if entry is not None:
             if unwinding:
                 return _Unwind(entry.intent_id)
             return self._evaluate_exit(ctx, entry, exit_z)
-        return self._evaluate_entry(entry_z, conditions)
+        return self._evaluate_entry(pair, entry_z, conditions)
 
     def _z_before(
         self,
@@ -665,14 +709,15 @@ class PairSignal[F: FittedState]:
         return _ExitSpec(entry.intent_id, fired)
 
     def _evaluate_entry(
-        self, z: _ZScore | None, conditions: EntryEvaluation | None
+        self, pair: Pair, z: _ZScore | None, conditions: EntryEvaluation | None
     ) -> _Evaluation[F]:
         """The cooldown, then the entry rule: every entry condition passes on `z`, the
-        z-score under the current fitted state, with the side the `z_threshold` gives."""
-        fitted = self._fitted
+        z-score under the pair's current fitted state, with the side the `z_threshold`
+        gives."""
+        fitted = self._fitted.get(pair)
         if fitted is None:
             return _NoAction()
-        stopped_on = self._cooldown_session
+        stopped_on = self._cooldown_session.get(pair)
         if stopped_on is not None and fitted.refit_session <= stopped_on:
             return _CooldownBlock()
         if z is None or conditions is None:
@@ -685,7 +730,7 @@ class PairSignal[F: FittedState]:
     def _emit(self, session: Session, evaluation: _Evaluation[F]) -> Sequence[Intent]:
         """The intents of the rule that acted at the decision on `session`; the only place
         that changes state: the opened intents with their intent IDs and fitted states,
-        and the cooldown (D2 on #225)."""
+        and the cooldowns (D2 on #225)."""
         match evaluation:
             case _Unwind(intent_id):
                 return (CloseIntent(intent_id, _UNWIND),)
@@ -693,7 +738,7 @@ class PairSignal[F: FittedState]:
                 return (CloseIntent(intent_id, _Z_SCORE_EXIT),)
             case _ExitSpec(intent_id, spec):
                 if spec.cooldown is Cooldown.UNTIL_REFIT:
-                    self._cooldown_session = session
+                    self._cooldown_session[self._opened[intent_id].fitted.pair] = session
                 return (CloseIntent(intent_id, spec.kind),)
             case _Entry(long, fitted, z):
                 intent_id = f"pair-{len(self._opened) + 1}"
@@ -709,6 +754,7 @@ class PairSignal[F: FittedState]:
     def _record(
         self,
         ctx: DecisionContext,
+        pair: Pair,
         entry: IntentBookEntry | None,
         entry_z: _ZScore | None,
         conditions: EntryEvaluation | None,
@@ -716,19 +762,20 @@ class PairSignal[F: FittedState]:
         evaluation: _Evaluation[F],
         intents: Sequence[Intent],
     ) -> None:
-        """The records of the decision: one per entry condition, then the `signal` record,
-        from the z-scores, the evaluated conditions, the rule that acted and the intents
+        """The records of the decision on `pair`: one per entry condition, then the `signal`
+        record, from the z-scores, the evaluated conditions, the rule that acted and the intents
         it emitted."""
         long = None if conditions is None else conditions.side
         side = None if long is None else "long" if long else "short"
         opened = [i.intent_id for i in intents if isinstance(i, OpenIntent)]
-        fitted = self._fitted
+        fitted = self._fitted.get(pair)
         intent_id = opened[0] if opened else None if entry is None else entry.intent_id
         for result in () if conditions is None else conditions.results:
-            ctx.trace_sink.record(result.kind, result.record, intent_id)
+            ctx.trace_sink.record(result.kind, {**_legs_record(pair), **result.record}, intent_id)
         ctx.trace_sink.record(
             SIGNAL,
             {
+                **_legs_record(pair),
                 "fit_session": None if fitted is None else fitted.refit_session,
                 "z_score": None if entry_z is None else entry_z.value,
                 "mean": None if entry_z is None else entry_z.mean,

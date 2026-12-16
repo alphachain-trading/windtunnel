@@ -175,15 +175,17 @@ def frozen_z_score(
     return float((levels[i] - test.hedge_ratio * levels[j] - mean) / standard_deviation)
 
 
-def selected_pair(tests: Sequence[ModelTest | None], max_p_value: float) -> int | None:
-    """The lowest p-value among those <= `max_p_value`, ties by the lower statistic, then by
-    candidate-pair order."""
-    passing = [
+def selected_pairs(
+    tests: Sequence[ModelTest | None], max_p_value: float, max_pairs: int
+) -> tuple[int, ...]:
+    """The up to `max_pairs` pairs with the lowest p-values among those <= `max_p_value`,
+    ties by the lower statistic, then by candidate-pair order; in candidate-pair order."""
+    passing = sorted(
         (t.p_value, t.statistic, k)
         for k, t in enumerate(tests)
         if t is not None and t.p_value <= max_p_value
-    ]
-    return min(passing)[2] if passing else None
+    )
+    return tuple(sorted(k for _, _, k in passing[:max_pairs]))
 
 
 def design_bars(

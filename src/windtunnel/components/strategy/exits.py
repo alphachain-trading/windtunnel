@@ -34,7 +34,7 @@ _TIME_STOP_KEYS: Final = frozenset({"kind", "sessions", "cooldown"})
 class Cooldown(StrEnum):
     """What a strategy waits for after an exit before it enters again (D4 on #189)."""
 
-    # A new entry once the intent book shows no active intent (D4 on #161).
+    # A new entry once the intent book shows no active intent on the pair (D4 on #161; #319).
     NONE = "none"
     # In addition, a fitted state whose refit session is after the exit's decision session.
     UNTIL_REFIT = "until_refit"
