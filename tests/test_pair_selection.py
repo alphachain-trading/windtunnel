@@ -90,6 +90,7 @@ def selection(**changes: Any) -> dict[str, Any]:
         "eligible": list(ELIGIBLE),
         "lags": 1,
         "max_p_value": "0.05",
+        "max_pairs": 1,
     } | changes
 
 
@@ -602,14 +603,13 @@ def test_a_gap_in_an_unselected_eligible_instrument_invalidates_the_session_for_
 
 @pytest.mark.parametrize(
     ("p_value", "max_p_value", "expected"),
-    [(0.25, "0.25", 0), (1.0, "1", 0), (0.2500001, "0.25", None)],
+    [(0.25, "0.25", (0,)), (1.0, "1", (0,)), (0.2500001, "0.25", ())],
 )
 def test_a_pair_passes_with_a_p_value_equal_to_the_threshold(
-    p_value: float, max_p_value: str, expected: int | None
+    p_value: float, max_p_value: str, expected: tuple[int, ...]
 ) -> None:
     tests = [CointegrationTest(LevelFit(1.0, 0.0, 1.0), 50, 1.0, p_value)]
-    chosen = select(tests, Decimal(max_p_value))
-    assert (None if chosen is None else chosen[0]) == expected
+    assert select(tests, Decimal(max_p_value), 1) == expected
 
 
 def test_ties_in_the_p_value_go_to_the_lower_statistic_then_the_earlier_pair() -> None:
@@ -619,8 +619,20 @@ def test_ties_in_the_p_value_go_to_the_lower_statistic_then_the_earlier_pair() -
         CointegrationTest(LevelFit(1.0, 0.0, 1.0), 50, -4.0, 0.01),
         None,
     ]
-    chosen = select(tests, Decimal("0.05"))
-    assert chosen is not None and chosen[0] == 1
+    assert select(tests, Decimal("0.05"), 1) == (1,)
+
+
+@pytest.mark.parametrize(("max_pairs", "expected"), [(1, (3,)), (2, (1, 3)), (3, (1, 2, 3))])
+def test_the_top_max_pairs_are_selected_in_candidate_order(
+    max_pairs: int, expected: tuple[int, ...]
+) -> None:
+    """Ranking (p-value, statistic, index): (0.01, -5, 3), (0.01, -4, 1), (0.02, -2, 2),
+    (0.03, -3, 0). The result is in candidate order, not rank order."""
+    tests = [
+        CointegrationTest(LevelFit(1.0, 0.0, 1.0), 50, statistic, p_value)
+        for p_value, statistic in ((0.03, -3.0), (0.01, -4.0), (0.02, -2.0), (0.01, -5.0))
+    ]
+    assert select(tests, Decimal("0.05"), max_pairs) == expected
 
 
 # --- `levels` and `factor_fit` per eligible instrument in the configured order ------------
@@ -648,12 +660,13 @@ REFUSED = {
     "a key missing": (
         {"kind": "engle_granger", "eligible": ["ZZ", "AA"], "max_p_value": "0.05"},
         "pair_selection: parameters must be exactly ['eligible', 'kind', 'lags', "
-        "'max_p_value'], got ['eligible', 'kind', 'max_p_value']",
+        "'max_p_value', 'max_pairs'], got ['eligible', 'kind', 'max_p_value']",
     ),
     "a key of the other kind": (
         selection(pair=["ZZ", "AA"]),
         "pair_selection: parameters must be exactly ['eligible', 'kind', 'lags', "
-        "'max_p_value'], got ['eligible', 'kind', 'lags', 'max_p_value', 'pair']",
+        "'max_p_value', 'max_pairs'], got "
+        "['eligible', 'kind', 'lags', 'max_p_value', 'max_pairs', 'pair']",
     ),
     "one eligible instrument": (
         selection(eligible=["ZZ"]),
@@ -684,6 +697,20 @@ REFUSED = {
     "max_p_value a float": (
         selection(max_p_value=0.05),
         "pair_selection: max_p_value must be a Decimal or a str, got 0.05",
+    ),
+    "max_pairs missing": (
+        {k: v for k, v in selection().items() if k != "max_pairs"},
+        "pair_selection: parameters must be exactly ['eligible', 'kind', 'lags', "
+        "'max_p_value', 'max_pairs'], got ['eligible', 'kind', 'lags', 'max_p_value']",
+    ),
+    "max_pairs 0": (selection(max_pairs=0), "pair_selection: max_pairs must be >= 1, got 0"),
+    "max_pairs 1.5": (
+        selection(max_pairs=1.5),
+        "pair_selection: max_pairs must be an int, got 1.5",
+    ),
+    "max_pairs true": (
+        selection(max_pairs=True),
+        "pair_selection: max_pairs must be an int, got True",
     ),
     "a fixed pair of one": (
         {"kind": "fixed", "pair": ["ZZ"]},
@@ -736,6 +763,7 @@ def test_the_normalized_group_keeps_the_order_of_eligible_and_so_do_the_run_conf
         "eligible": ("ZZ", "AA", "MM"),
         "lags": 1,
         "max_p_value": Decimal("0.05"),
+        "max_pairs": 1,
     }
     sorted_ids = normalize_run_config(
         config("a" * 64, params(pair_selection=selection(eligible=["AA", "MM", "ZZ"])))
@@ -849,6 +877,7 @@ def test_the_constructed_pair_is_selected_at_most_refits(tmp_path: Path) -> None
             "eligible": ("d3", "n4", "k8", "c9"),
             "lags": 1,
             "max_p_value": "0.05",
+            "max_pairs": 1,
         },
         "factor_model": {
             "kind": "wls",

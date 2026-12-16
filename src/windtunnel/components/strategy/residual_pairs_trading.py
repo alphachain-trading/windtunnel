@@ -559,7 +559,7 @@ class ResidualPairsTrading:
                     (),
                     0,
                 )
-            case EngleGrangerPairSelection(lags=lags, max_p_value=max_p_value):
+            case EngleGrangerPairSelection(lags=lags, max_p_value=max_p_value, max_pairs=max_pairs):
                 tests = tuple(
                     engle_granger(
                         window_cumulative[:, list(columns)],
@@ -572,11 +572,14 @@ class ResidualPairsTrading:
                 # No testable pair: not adopted, the previous fitted state stays (D8 on #318).
                 if all(test is None for test in tests):
                     return None
-                chosen = select(tests, max_p_value)
-                if chosen is None:
+                chosen = select(tests, max_p_value, max_pairs)
+                if not chosen:
                     # The empty selection is adopted (D8 on #318).
                     return _Refit(factor_state, None, tests, None)
-                selected, test = chosen
+                # Interim: one pair is traded until the pair signal holds one per pair.
+                selected = chosen[0]
+                test = tests[selected]
+                assert test is not None
                 fitted = self._fitted_state(
                     factor_state, refit_session, self._candidates[selected], test.level_fit
                 )
