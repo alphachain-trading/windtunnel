@@ -37,10 +37,20 @@ backend is `pdf` and must be unchanged after each run (#186), and every
 An entry of `REPORT_DEMOS` also names the demo's trace selection (D24 on #220). For a demo
 with one, each selected kind is written on the first run and reused, equal, on the second,
 as its run log states; the demo plots at least one figure; and the run shows what the
-explained demo's cells need: an `open`, a signal blocked by the cooldown, an invalid fit,
-a `z_score_exit` and a `time_stop`, and a level that equals the log close before the first
-dividend and differs from it after. An entry may also name the demo whose run it explains,
-and its run then has that demo's run config ID (D4 on #236).
+demo's cells need, which each entry's cell check states. The M2 explained demos need an
+`open`, a signal blocked by the cooldown, an invalid fit, a `z_score_exit` and a `time_stop`,
+and a level that equals the log close before the first dividend and differs from it after.
+The sector notebook (#321) has its own check and needs:
+
+- several pairs selected at a refit;
+- two intents active at once;
+- a gross-cap veto behind an earlier candidate pair's passed `open`;
+- both exit reasons;
+- a `z_reversal` failure at a `z_threshold` pass, and a `cost_filter` failure at an unsizable
+  estimate.
+
+An entry may also name the demo whose run it explains, and its run then has that demo's run
+config ID (D4 on #236).
 
 `factor_model_explained` neither runs nor reports. Its own in-process test, offline for the
 same reason, compares the figures and tables of the notebook with its model (#281).
@@ -56,10 +66,11 @@ import os
 import runpy
 import subprocess
 import sys
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import date
-from itertools import pairwise
+from itertools import combinations, pairwise
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Final
@@ -263,6 +274,186 @@ def _build_from_responses(
     return read_snapshot(scratch_store, snapshot_id).instruments
 
 
+# The sector notebook's fixture (#321): ten financial tickers and two factors. Five planted
+# pairs (`_SECTOR_PAIRS`) have a stationary spread (AR(1), half-life 2 sessions); the other
+# pairs share only the factors. Every planted spread gets a scheduled common jump, at session
+# 400 and every 63 sessions after it, alternating in sign and growing along the pairs, so
+# that several planted pairs pass the entry conditions together and the gross cap binds on
+# every seed checked (0 to 9). BRK-B starts at 20000, so a leg of it rounds to zero shares
+# and the cost filter's unsizable failure occurs by construction.
+_SECTOR_PAIRS: Final = (("BRK-B", "JPM"), ("V", "MA"), ("BAC", "WFC"), ("GS", "MS"), ("C", "AXP"))
+_SECTOR_BETA: Final = 1.5
+_SECTOR_PHI: Final = 0.5 ** (1 / 2)
+_SECTOR_INNOVATION_SD: Final = 0.003
+_SECTOR_STEP_SD: Final = 0.02
+_SECTOR_JUMP_START, _SECTOR_JUMP_EVERY = 400, 63
+_SECTOR_JUMPS: Final = (4.0, 4.5, 5.0, 5.5, 6.0)  # in stationary standard deviations, per pair
+_SECTOR_BASE: Final = {"BRK-B": 20000.0}  # every other ticker starts at 100
+
+
+def _sector_closes(count: int, seed: int = 0) -> dict[str, NDArray[np.float64]]:
+    """The closes of the twelve tickers of `demos/financials_snapshot.py` over `count`
+    sessions. The draw order is fixed (the market, the sector, one unused innovation, then per
+    planted pair its level steps and its innovations): the thresholds of
+    `_assert_the_sector_run_shows_the_cells` were checked for seeds 0 to 9 with it."""
+    rng = np.random.default_rng(seed)
+    market = 0.0004 + 0.010 * rng.standard_normal(count - 1)
+    sector = 0.8 * market + 0.0002 + 0.006 * rng.standard_normal(count - 1)
+    rng.standard_normal(count)  # unused, kept for the draw order
+    returns = {"SPY": market, "XLF": sector}
+    stationary_sd = _SECTOR_INNOVATION_SD / np.sqrt(1 - _SECTOR_PHI**2)
+    for k, (first, second) in enumerate(_SECTOR_PAIRS):
+        level = np.r_[0, np.cumsum(_SECTOR_STEP_SD * rng.standard_normal(count - 1))]
+        innovations = _SECTOR_INNOVATION_SD * rng.standard_normal(count)
+        spread = np.empty(count)
+        spread[0] = innovations[0] / np.sqrt(1 - _SECTOR_PHI**2)
+        for t in range(1, count):
+            spread[t] = _SECTOR_PHI * spread[t - 1] + innovations[t]
+            if t >= _SECTOR_JUMP_START and (t - _SECTOR_JUMP_START) % _SECTOR_JUMP_EVERY == 0:
+                sign = 1 if ((t - _SECTOR_JUMP_START) // _SECTOR_JUMP_EVERY) % 2 == 0 else -1
+                spread[t] += sign * _SECTOR_JUMPS[k] * stationary_sd
+        second_level = (level - spread) / _SECTOR_BETA
+        for j, (name, lv) in enumerate(((first, level), (second, second_level))):
+            on_market, on_sector = 0.6 + 0.1 * k, 0.8 - 0.1 * j
+            returns[name] = on_market * market + on_sector * sector + np.diff(lv)
+    return {
+        name: np.round(_SECTOR_BASE.get(name, 100.0) * np.exp(np.r_[0, np.cumsum(r)]), 6)
+        for name, r in returns.items()
+    }
+
+
+def _prepare_sector_snapshot(
+    _demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> pa.Table:
+    """Fill the download cache of `demos/residual_pairs_trading_sector_explained.py` with the
+    closes of `_sector_closes`, for the request of `demos/financials_snapshot.py`, the M5
+    snapshot, which the notebook restates. A drift makes the notebook build another snapshot,
+    which the refused network and the instruments check of the test catch."""
+    request = _load(REPO_ROOT / "demos" / "financials_snapshot.py").snapshot_request()
+    return _build_from_responses(
+        request,
+        data_root,
+        monkeypatch,
+        lambda ticker, dates: yr.response_from_closes(_sector_closes(len(dates))[ticker], dates),
+    )
+
+
+# At least this many sessions with a passed and a vetoed `open` whose lowest candidate index
+# is the passed one: a fixture known answer (12 on seed 0, at least 3 on seeds 0 to 9), not a
+# rule of the code. The probes that remove the veto or reverse the order give 0.
+_MIN_ORDER_SESSIONS: Final = 2
+
+
+def _assert_the_sector_run_shows_the_cells(run_dir: Path, namespace: dict[str, Any]) -> None:
+    """What the sector notebook's cells need (#321), recomputed from the stored run: the
+    candidate index from the stored run config's `eligible`, the pair of an `open` from its
+    audit legs, the entry-condition records joined on (session, first leg, second leg)."""
+    strategy_id = _strategy_id(run_dir)
+    result = read_run_result(run_dir)
+    config: Any = result.run_config
+    eligible: tuple[str, ...] = tuple(
+        config["strategies"][0]["strategy"]["params"]["pair_selection"]["eligible"]
+    )
+    index = {pair: k for k, pair in enumerate(combinations(eligible, 2))}
+
+    # a: several pairs selected at one refit.
+    selected = Counter(
+        r["fit_id"] for r in read_trace(run_dir, strategy_id, "cointegration").rows if r["selected"]
+    )
+    assert max(selected.values()) >= 2
+
+    tables = result.tables
+    records = [r for r in tables.audit_records if r.strategy_id == strategy_id]
+    legs: dict[tuple[str, Session], list[str]] = defaultdict(list)
+    for leg in tables.audit_legs:
+        if leg.strategy_id == strategy_id and leg.weight is not None:
+            legs[(leg.intent_id, leg.session)].append(leg.instrument)
+    opens = [r for r in records if r.lifecycle.value == "open"]
+    pair_of: dict[tuple[str, Session], tuple[str, str]] = {}
+    for r in opens:
+        first, second = sorted(legs[(r.intent_id, r.session)], key=eligible.index)
+        pair_of[(r.intent_id, r.session)] = (first, second)
+    candidate = {key: index[pair] for key, pair in pair_of.items()}
+    first_close: dict[str, Session] = {}
+    for r in records:
+        if r.lifecycle.value == "close":
+            first_close[r.intent_id] = min(r.session, first_close.get(r.intent_id, r.session))
+
+    # b: two intents active at once, from a passed `open` up to its first `close`.
+    signal_rows: Any = read_trace(run_dir, strategy_id, "signal").rows
+    sessions = sorted({r["session"] for r in signal_rows})
+    passed = [r for r in opens if r.fate.value == "passed"]
+    most_active = max(
+        sum(1 for r in passed if r.session <= s < first_close.get(r.intent_id, date.max))
+        for s in sessions
+    )
+    assert most_active >= 2
+
+    # c: the veto order holds at enough mixed sessions (a fixture known answer).
+    by_session: dict[Session, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
+    for r in opens:
+        gross_veto = (
+            r.fate.value == "vetoed"
+            and r.reason is not None
+            and r.reason.startswith("gross exposure")
+            and "max_gross_exposure" in r.reason
+        )
+        if r.fate.value == "passed" or gross_veto:
+            by_session[r.session][r.fate.value].append(candidate[(r.intent_id, r.session)])
+    ordered = [
+        s
+        for s, fates in by_session.items()
+        if fates["passed"] and fates["vetoed"] and min(fates["passed"]) < min(fates["vetoed"])
+    ]
+    assert len(ordered) >= _MIN_ORDER_SESSIONS
+
+    # d: the notebook's veto table is the audit trail's vetoed `open`s, legs in `eligible` order.
+    vetoed = sorted(
+        (r.session, *pair_of[(r.intent_id, r.session)], candidate[(r.intent_id, r.session)])
+        for r in opens
+        if r.fate.value == "vetoed"
+    )
+    assert vetoed
+    table = namespace["vetoes"]
+    shown = sorted(
+        zip(
+            table["session"],
+            table["first_leg"],
+            table["second_leg"],
+            table["candidate"],
+            strict=True,
+        )
+    )
+    assert shown == vetoed
+
+    # e: both exit reasons occur.
+    assert {"z_score_exit", "time_stop"} <= {r.exit_reason for r in records}
+
+    # f-i: the entry conditions, joined on the decision, not on row position.
+    by_kind: dict[str, dict[tuple[Any, Any, Any], Any]] = {}
+    for kind in ("z_threshold", "z_reversal", "cost_filter"):
+        rows = read_trace(run_dir, strategy_id, kind).rows
+        by_kind[kind] = {(r["session"], r["first_leg"], r["second_leg"]): r for r in rows}
+        assert len(by_kind[kind]) == len(rows), kind
+    keys = by_kind["z_threshold"].keys()
+    assert all(by_kind[kind].keys() == keys for kind in by_kind)  # g: the same decisions
+    gated = [k for k in keys if by_kind["z_threshold"][k]["passed"]]
+    reversal_failed = sum(1 for k in gated if not by_kind["z_reversal"][k]["passed"])
+    cost_failed = sum(1 for k in gated if not by_kind["cost_filter"][k]["passed"])
+    assert reversal_failed > 0  # f
+    assert any(  # h
+        by_kind["z_reversal"][k]["passed"]
+        and not by_kind["cost_filter"][k]["passed"]
+        and by_kind["cost_filter"][k]["unsizable_reason"] is not None
+        for k in gated
+    )
+    assert cost_failed > 0
+    assert namespace["failed_at_threshold"].to_dict() == {  # i
+        "z_reversal": reversal_failed,
+        "cost_filter": cost_failed,
+    }
+
+
 PREPARATIONS: dict[str, Callable[[Path, Path, pytest.MonkeyPatch], pa.Table]] = {
     "yfinance_snapshot": _prepare_yfinance_snapshot,
     "financials_snapshot": _prepare_yfinance_snapshot,
@@ -283,6 +474,9 @@ class ReportDemo:
     level_field: str = "level"
     # The demo whose run config this demo's run has (D4 on #236): the same run config ID.
     same_run_as: str | None = None
+    # The cell check of the demo's run, called with the run directory and the demo's namespace;
+    # `None` for the M2 check, `_assert_the_trace_shows_the_cells` (#321).
+    cells_check: Callable[[Path, dict[str, Any]], None] | None = None
 
 
 # The demos with their own in-process test below.
@@ -298,6 +492,23 @@ REPORT_DEMOS: dict[str, ReportDemo] = {
         same_run_as="residual_pairs_trading_report",
     ),
     "residual_pairs_trading_report": ReportDemo(_prepare_factor_pair_snapshot, frozenset()),
+    "residual_pairs_trading_sector_explained": ReportDemo(
+        _prepare_sector_snapshot,
+        frozenset(
+            {
+                "levels",
+                "fit",
+                "factor_fit",
+                "signal",
+                "cointegration",
+                "z_threshold",
+                "z_reversal",
+                "cost_filter",
+            }
+        ),
+        level_field="log_total_return_index",
+        cells_check=_assert_the_sector_run_shows_the_cells,
+    ),
 }
 
 
@@ -537,7 +748,9 @@ def test_a_report_demo_writes_its_report(
     assert not (runs / ".mismatch").exists()
     # The report is built from trades, not from a run that stayed flat.
     assert read_run_result(run_dir).tables.fills
-    if spec.trace:
+    if spec.cells_check is not None:
+        spec.cells_check(run_dir, namespace)
+    elif spec.trace:
         _assert_the_trace_shows_the_cells(snapshot_store, snapshot_id, run_dir, spec.level_field)
     if spec.same_run_as is not None:
         reference = _load(REPO_ROOT / "demos" / f"{spec.same_run_as}.py")
