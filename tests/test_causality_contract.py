@@ -26,6 +26,7 @@ from tests.test_fill_conventions import CONVENTION_IDS, CONVENTIONS
 from windtunnel.kernel import (
     AuditRecordRow,
     ComponentConfig,
+    FateKind,
     FillConvention,
     InitialCapital,
     Instrument,
@@ -136,7 +137,12 @@ def _scaled(bar: Bar) -> Bar:
     return replace(bar, **values)
 
 
-def run_config(snapshot_id: str, convention: FillConvention) -> RunConfig:
+PASS_THROUGH: Final = ComponentConfig("windtunnel.components.risk_manager:PassThrough", {})
+
+
+def run_config(
+    snapshot_id: str, convention: FillConvention, risk_manager: ComponentConfig = PASS_THROUGH
+) -> RunConfig:
     return RunConfig(
         config_schema_version=1,
         snapshot_id=snapshot_id,
@@ -163,7 +169,7 @@ def run_config(snapshot_id: str, convention: FillConvention) -> RunConfig:
             "windtunnel.components.portfolio_construction:EqualSize",
             {"gross_notional": "1000000"},
         ),
-        risk_manager=ComponentConfig("windtunnel.components.risk_manager:PassThrough", {}),
+        risk_manager=risk_manager,
         # Non-zero costs, so cost lines (borrow included) are guarded too (D9 on #66).
         commission=commission(
             per_share="0.005",
@@ -179,11 +185,16 @@ def run_config(snapshot_id: str, convention: FillConvention) -> RunConfig:
     )
 
 
-def run_on(data_root: Path, data: SnapshotData, convention: FillConvention) -> ResultTables:
+def run_on(
+    data_root: Path,
+    data: SnapshotData,
+    convention: FillConvention,
+    risk_manager: ComponentConfig = PASS_THROUGH,
+) -> ResultTables:
     snapshot_id = build_snapshot(
         data_root / "snapshots", CALENDAR, data.bars, data.dividends, data.splits
     )
-    completed = run(run_config(snapshot_id, convention), data_root=data_root)
+    completed = run(run_config(snapshot_id, convention, risk_manager), data_root=data_root)
     return read_run_result(completed.run_dir).tables
 
 
@@ -274,6 +285,47 @@ def test_data_after_t_changes_no_result_up_to_t(
     assert [r.session for r in baseline.audit_records] == list(P)
     for t in P:
         other = run_on(data_root, perturbed(t, tuple(Perturbation)), convention)
+        assert_unchanged_up_to(t, baseline, other)
+        if t != P[-1]:
+            assert_reaches_the_probe(t, baseline, other)
+
+
+# The gross exposure cap binds on the baseline's targets (gross notional 999879.3 to
+# 999975.4 at the decision close), so the Risk manager's reads of the data view decide
+# compared rows (ADR 0007, Obligation). P0 must pass: a vetoed `open` of the Probe
+# strategy would fail its next `update`. The intent cap never binds (EqualSize N = 1000000).
+EXPOSURE_LIMITS: Final = ComponentConfig(
+    "windtunnel.components.risk_manager:ExposureLimits",
+    {"max_intent_gross_notional": "1000000", "max_gross_exposure": "999920"},
+)
+EXPECTED_FATES: Final = (
+    FateKind.PASSED,
+    FateKind.PASSED,
+    FateKind.VETOED,
+    FateKind.VETOED,
+    FateKind.PASSED,
+    FateKind.VETOED,
+    FateKind.PASSED,
+    FateKind.PASSED,
+    FateKind.PASSED,
+    FateKind.VETOED,
+)
+
+
+@pytest.mark.parametrize("convention", CONVENTIONS, ids=CONVENTION_IDS)
+def test_exposure_limits_pass_the_causality_contract_with_a_binding_cap(
+    data_root: Path, convention: FillConvention
+) -> None:
+    baseline = run_on(data_root, BASELINE, convention, EXPOSURE_LIMITS)
+    assert [r.session for r in baseline.audit_records] == list(P)
+    assert tuple(r.fate for r in baseline.audit_records) == EXPECTED_FATES
+    assert all(
+        r.reason is not None and r.reason.startswith("gross exposure ")
+        for r in baseline.audit_records
+        if r.fate is FateKind.VETOED
+    )
+    for t in P:
+        other = run_on(data_root, perturbed(t, tuple(Perturbation)), convention, EXPOSURE_LIMITS)
         assert_unchanged_up_to(t, baseline, other)
         if t != P[-1]:
             assert_reaches_the_probe(t, baseline, other)
