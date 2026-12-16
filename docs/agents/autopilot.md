@@ -124,7 +124,10 @@ step 10 or with an early stop's `end` line, since git refuses to delete a branch
 uses; never with `--force`: if git refuses (uncommitted or untracked work), the worktree
 stays and the report says why. A resumed run adds it again from the branch
 (`git worktree add .autopilot/<n>/worktree <branch>`, without `-b`, then
-`uv sync --python 3.14`). Until the worktree exists (the planner,
+`uv sync --python 3.14`). A resumed run that cannot reach an earlier role dispatches a
+fresh one of the same model with that role's files (implementer: `plan.md`,
+`report.md`, `pr.md`, the branch); this is not a failed resume.
+Until the worktree exists (the planner,
 pass A step 1), roles read `main` itself (`git show main:<path>` or a scratch worktree of
 `main`), not the main checkout's working tree.
 
@@ -332,7 +335,7 @@ never merge.
 - **Effects outside the PR**: every GitHub write, with links.
 - **Reviewer**: findings of passes A and B and what happened to each.
 - **Retro due**: yes or no, with the reason. Due on a trigger of CONTRIBUTING.md#quality,
-  and also if a dispatch or resume failed (even if its effect took place), the controller
+  and also if a dispatch or resume within one session failed (even if its effect took place), the controller
   fixed something itself, or a fix loop reached its cap with findings open. A check that
   sends work back to its author (pre-commit hook, gate, fix rounds within the cap) is the
   process working. The owner starts `/mattpocock-skills:retro`; more than one fix round
