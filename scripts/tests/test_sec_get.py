@@ -86,7 +86,7 @@ def test_unset_user_agent_fails_before_any_request(
     assert not target.exists()
 
 
-@pytest.mark.parametrize("url", [ARCHIVES_URL, API_URL])
+@pytest.mark.parametrize("url", [ARCHIVES_URL, API_URL, "https://WWW.SEC.GOV:443/Archives/x.txt"])
 def test_the_declared_user_agent_is_sent(
     opener: Recorder, declared: None, capsysbinary: pytest.CaptureFixture[bytes], url: str
 ) -> None:
@@ -98,6 +98,27 @@ def test_the_declared_user_agent_is_sent(
     assert request.full_url == url
     assert request.header_items() == [("User-agent", USER_AGENT)]
     assert timeout == sec_get.TIMEOUT
+
+
+def test_surrounding_whitespace_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch, opener: Recorder, capsysbinary: pytest.CaptureFixture[bytes]
+) -> None:
+    monkeypatch.setenv("SEC_USER_AGENT", f"  {USER_AGENT}\n")
+    assert sec_get.main([ARCHIVES_URL]) == 0
+    [(request, _)] = opener.calls
+    assert request.header_items() == [("User-agent", USER_AGENT)]
+
+
+def test_a_line_break_in_the_user_agent_exits_2(
+    monkeypatch: pytest.MonkeyPatch, capsysbinary: pytest.CaptureFixture[bytes]
+) -> None:
+    # The real urlopen: http.client refuses the header before any socket is used.
+    monkeypatch.setenv("SEC_USER_AGENT", "a\nb")
+    assert sec_get.main([ARCHIVES_URL]) == 2
+    out, lines = captured(capsysbinary)
+    error = ValueError("Invalid header value b'a\\nb'")
+    assert out == b""
+    assert lines == [f"sec_get: request failed for {ARCHIVES_URL}: {error!r}"]
 
 
 @pytest.mark.parametrize(

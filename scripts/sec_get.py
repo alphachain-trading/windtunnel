@@ -11,8 +11,9 @@ Only `https` URLs on a host ending in `.sec.gov` are fetched, so the contact in
 
 Exit codes: 0 the body is written; 2 wrong usage, `SEC_USER_AGENT` unset or blank, a URL that
 is not `https` on `*.sec.gov`, an HTTP error status, or a request that failed or whose body
-was cut off, or an output file that cannot be written. When the fetch fails nothing is
-written to stdout or to the output file; a failed write may leave a partial file.
+was cut off, a User-Agent that is not a valid header value, or an output file that cannot
+be written. When the fetch fails nothing is written to stdout or to the output file; a failed
+write may leave a partial file.
 
 Usage: SEC_USER_AGENT="<your name> <your email>" python scripts/sec_get.py <url>
        [-o <file, relative to the project root or absolute>]
@@ -65,7 +66,7 @@ def fetch(url: str) -> bytes:
             body: bytes = response.read()
     except urllib.error.HTTPError as exc:  # before OSError, which it subclasses
         raise FetchError(f"HTTP {exc.code} {exc.reason} for {url}") from exc
-    except (OSError, http.client.HTTPException) as exc:
+    except (OSError, http.client.HTTPException, ValueError) as exc:  # ValueError: bad header
         raise FetchError(f"request failed for {url}: {exc!r}") from exc
     return body
 
@@ -73,7 +74,9 @@ def fetch(url: str) -> bytes:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("url", help="an https URL on *.sec.gov")
-    parser.add_argument("-o", "--output", help="write the body here, relative to the project root")
+    parser.add_argument(
+        "-o", "--output", help="write the body here, relative to the project root or absolute"
+    )
     args = parser.parse_args(argv)
     try:
         body = fetch(args.url)
