@@ -295,16 +295,15 @@ class _FittedState:
 
 @dataclass(frozen=True, slots=True)
 class _Refit:
-    """An adopted refit: the factor state, the fitted state of each selected pair (none for
-    the empty selection), per candidate pair its test (None without a valid level fit; under
-    `"fixed"` there is none) and the indices of the selected candidate pairs, in candidate-pair
-    order, one per fitted state: among the tests under `"engle_granger"`, `(0,)` under
-    `"fixed"` (its one candidate pair, untested), `()` for the empty selection."""
+    """An adopted refit: the factor state, the fitted state of each selected pair by the index
+    of its candidate pair, in candidate-pair order (among the tests under `"engle_granger"`,
+    `{0: ...}` under `"fixed"`, its one candidate pair, untested; empty for the empty
+    selection), and per candidate pair its test (None without a valid level fit; under
+    `"fixed"` there is none)."""
 
     factor_state: _FactorState
-    fitted: tuple[_FittedState, ...]
+    fitted: Mapping[int, _FittedState]
     tests: tuple[CointegrationTest | None, ...]
-    selected: tuple[int, ...]
 
 
 def _pair_selection_fit_id(refit_session: Session) -> str:
@@ -482,7 +481,7 @@ class ResidualPairsTrading:
         if refit is None:
             return
         self._factor_state = refit.factor_state
-        self._signal.refit(refit.fitted)
+        self._signal.refit(tuple(refit.fitted.values()))
 
     def _fit_records(self, refit: _Refit | None) -> list[dict[str, TraceScalar | None]]:
         """The values of the `fit` records of a refit call, one per candidate pair in
@@ -492,8 +491,8 @@ class ResidualPairsTrading:
         for c, (first, second) in enumerate(self._candidates):
             pair = (self._eligible[first], self._eligible[second])
             hedge = None
-            if refit is not None and c in refit.selected:
-                hedge = refit.fitted[refit.selected.index(c)].hedge
+            if refit is not None and c in refit.fitted:
+                hedge = refit.fitted[c].hedge
             records.append(fit_record(pair, hedge, refit is not None))
         return records
 
@@ -535,7 +534,7 @@ class ResidualPairsTrading:
                     "observations": None if test is None else test.observations,
                     "statistic": None if test is None else test.statistic,
                     "p_value": None if test is None else test.p_value,
-                    "selected": refit is not None and c in refit.selected,
+                    "selected": refit is not None and c in refit.fitted,
                 }
             )
         return records
@@ -583,9 +582,8 @@ class ResidualPairsTrading:
                     return None
                 return _Refit(
                     factor_state,
-                    (self._fitted_state(factor_state, refit_session, (0, 1), level_fit),),
+                    {0: self._fitted_state(factor_state, refit_session, (0, 1), level_fit)},
                     (),
-                    (0,),
                 )
             case EngleGrangerPairSelection(lags=lags, max_p_value=max_p_value, max_pairs=max_pairs):
                 tests = tuple(
@@ -600,17 +598,17 @@ class ResidualPairsTrading:
                 # No testable pair: not adopted, the previous fitted state stays (D8 on #318).
                 if all(test is None for test in tests):
                     return None
-                chosen = select(tests, max_p_value, max_pairs)
                 # One fitted state per selected pair, all on this refit's factor state; an empty
                 # selection is adopted (D8 on #318).
-                fitted = tuple(
-                    self._fitted_state(
+                fitted: dict[int, _FittedState] = {}
+                for k in select(tests, max_p_value, max_pairs):
+                    test = tests[k]
+                    # `select` passes only pairs with a test.
+                    assert test is not None
+                    fitted[k] = self._fitted_state(
                         factor_state, refit_session, self._candidates[k], test.level_fit
                     )
-                    for k in chosen
-                    if (test := tests[k]) is not None
-                )
-                return _Refit(factor_state, fitted, tests, chosen)
+                return _Refit(factor_state, fitted, tests)
             case _:
                 assert_never(self._selection)
 
