@@ -118,7 +118,7 @@ def test_closes_and_reducing_updates_count_before_the_records_that_need_a_decisi
     tables = run_tables(
         data_root,
         schedule(
-            (S1, (X_UNIT,)),
+            (S1, (X,)),
             (S2, (open_("y", ("CCC", 1.0)), update("x", ("AAA", 1.0)))),
             (S3, (open_("z", ("AAA", 1.0)), close("x"))),
         ),
@@ -131,14 +131,11 @@ def test_closes_and_reducing_updates_count_before_the_records_that_need_a_decisi
     assert positions(tables, S4) == {AAA: 1, CCC: 1}
 
 
-X_UNIT = open_("x", ("AAA", 1.0), ("BBB", -1.0))
-
-
 # --- T4 ---------------------------------------------------------------------------------
 
 
 def no_close(instruments: str) -> str:
-    return f"no close at decision time for {instruments}"
+    return f"no close for {instruments} at decision time"
 
 
 @pytest.mark.parametrize(
@@ -184,7 +181,7 @@ def test_a_missing_close_vetoes_only_where_the_check_needs_it(
 ) -> None:
     tables = run_tables(
         data_root,
-        schedule((S1, (X_UNIT,)), (S3, entries)),
+        schedule((S1, (X,)), (S3, entries)),
         missing=missing,
         portfolio_construction=ONE_SHARE,
         risk_manager=limits("1000", "1000"),
@@ -308,7 +305,7 @@ def test_the_intent_check_uses_the_target_not_the_change(data_root: Path) -> Non
     tables = run_tables(
         data_root,
         schedule(
-            (S1, (X_UNIT,)),
+            (S1, (X,)),
             (S2, (update("x", ("AAA", 1.0), ("BBB", -1.0), ("CCC", 1.0)),)),
         ),
         portfolio_construction=ONE_SHARE,

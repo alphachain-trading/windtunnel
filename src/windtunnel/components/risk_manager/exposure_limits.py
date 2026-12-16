@@ -100,50 +100,31 @@ class ExposureLimits:
                 continue
             key = (proposed.strategy_id, proposed.intent.intent_id)
             assert proposed.target is not None  # only a close has no target
-            veto = self._intent_veto(proposed.target.quantities, prices)
+            veto = _cap_veto(
+                proposed.target.quantities,
+                prices,
+                self._max_intent_gross_notional,
+                "intent gross notional {value} exceeds max_intent_gross_notional {cap}",
+            )
             if veto is None:
                 candidate = dict(positions)
                 _add(candidate, proposed.quantities)
-                veto = self._gross_veto(candidate, prices)
+                veto = _cap_veto(
+                    candidate,
+                    prices,
+                    self._max_gross_exposure,
+                    "gross exposure {value} after this intent exceeds max_gross_exposure {cap}",
+                )
                 if veto is None:
                     positions = candidate
             fates[key] = Passed() if veto is None else veto
         return fates
 
-    def _intent_veto(
-        self, target: Mapping[Instrument, int], prices: Mapping[Instrument, Decimal]
-    ) -> Vetoed | None:
-        held = {i: q for i, q in target.items() if q != 0}
-        if missing := _missing(held, prices):
-            return missing
-        notional = _gross(held, prices)
-        if notional > self._max_intent_gross_notional:
-            return Vetoed(
-                f"intent gross notional {notional} exceeds "
-                f"max_intent_gross_notional {self._max_intent_gross_notional}"
-            )
-        return None
-
-    def _gross_veto(
-        self, candidate: Mapping[Instrument, int], prices: Mapping[Instrument, Decimal]
-    ) -> Vetoed | None:
-        held = {i: q for i, q in candidate.items() if q != 0}
-        if missing := _missing(held, prices):
-            return missing
-        exposure = _gross(held, prices)
-        if exposure > self._max_gross_exposure:
-            return Vetoed(
-                f"gross exposure {exposure} after this intent exceeds "
-                f"max_gross_exposure {self._max_gross_exposure}"
-            )
-        return None
-
 
 def _decision_closes(data_view: DataView) -> dict[Instrument, Decimal]:
     """The close of the data view's last session per instrument; none where it is NaN."""
+    # A decision happens at a session's close, so the view holds at least that session.
     closes = data_view.bars(BarField.CLOSE, lookback=1)
-    if closes.shape[0] == 0:
-        return {}
     return {
         instrument: price_from_float(float(close))
         for instrument, close in zip(data_view.instruments, closes[-1], strict=True)
@@ -156,12 +137,21 @@ def _add(positions: dict[Instrument, int], quantities: Mapping[Instrument, int])
         positions[instrument] = positions.get(instrument, 0) + quantity
 
 
-def _missing(
-    quantities: Mapping[Instrument, int], prices: Mapping[Instrument, Decimal]
+def _cap_veto(
+    quantities: Mapping[Instrument, int],
+    prices: Mapping[Instrument, Decimal],
+    cap: Decimal,
+    reason: str,
 ) -> Vetoed | None:
-    absent = sorted(i for i in quantities if i not in prices)
+    """A veto if the gross value of the nonzero `quantities` exceeds `cap`, or if an
+    instrument has no close. `reason` has the placeholders `{value}` and `{cap}`."""
+    held = {i: q for i, q in quantities.items() if q != 0}
+    absent = sorted(i for i in held if i not in prices)
     if absent:
-        return Vetoed(f"no close at decision time for {', '.join(absent)}")
+        return Vetoed(f"no close for {', '.join(absent)} at decision time")
+    value = _gross(held, prices)
+    if value > cap:
+        return Vetoed(reason.format(value=value, cap=cap))
     return None
 
 
