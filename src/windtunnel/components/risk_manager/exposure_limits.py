@@ -51,9 +51,13 @@ class ExposureLimits:
     records follow candidate-pair order (D9 on #319), the order of `eligible` in the run
     config therefore decides which pair is vetoed, not the strength of its signal.
 
-    The caps hold only at decision-time closes: an expired close can leave gross
-    exposure above the cap until the next decision, and fills at the fill slot's price
-    and later price moves can take it above the cap between decisions.
+    The caps are not guaranteed even at decision-time closes. A close or a reducing
+    update is never reviewed; when it nets against another intent's position in the same
+    instrument, it can raise gross exposure above the cap at the decision itself. Gross
+    exposure then stays above the cap until a close or a price move brings it down, and
+    every open or non-reducing update that would leave it above the cap is vetoed
+    meanwhile. An expired close can do the same, and fills at the fill slot's price and
+    later price moves can take gross exposure above the cap between decisions.
 
     Closes are those of the data view's last session. A record is vetoed with a reason
     if an instrument its check needs has no close there: the legs with a nonzero target
