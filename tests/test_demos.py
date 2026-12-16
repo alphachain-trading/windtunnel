@@ -82,7 +82,7 @@ from tests.report_guards import (
     pdf_backend,  # noqa: F401  # a fixture, requested by name
     refuse_network,
 )
-from tests.synthetic_factor_pair import synthetic_factor_pair_bars
+from tests.synthetic_factor_pair import LOADINGS, synthetic_factor_pair_bars
 from windtunnel.importers import build_yfinance_snapshot
 from windtunnel.kernel import Instrument, Session
 from windtunnel.persistence import read_run_result, read_trace, trace_kind_dir
@@ -139,17 +139,26 @@ def _factor_pair_responder(
     return respond
 
 
+def _factor_pair_roles(demo: Path) -> tuple[Instrument, Instrument, Instrument, Instrument]:
+    """The roles of `_factor_pair_responder` for a factor-pair demo, from its run config: the
+    strategy's fixed pair, first leg first, then its factors, market first. Not the snapshot
+    request's instruments, which `SnapshotRequest` sorts (#276)."""
+    (entry,) = _load(demo).run_config("0" * 64).strategies
+    first, second = entry.params["pair_selection"]["pair"]
+    market, sector = entry.params["factor_model"]["factors"]
+    return Instrument(first), Instrument(second), Instrument(market), Instrument(sector)
+
+
 def _prepare_factor_pair_snapshot(
     demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> pa.Table:
-    """Fill the demo's download cache from the responses of `_factor_pair_responder`, without
-    a gap."""
-    request = _load(demo).snapshot_request()
-    # The roles are the request's instruments in order, which `SnapshotRequest` sorts (#276);
-    # kept as they were so this fixture does not change.
-    first, second, market, sector = request.instruments
+    """Fill the demo's download cache from the responses of `_factor_pair_responder`, for the
+    roles of its run config, without a gap."""
     return _build_from_responses(
-        request, data_root, monkeypatch, _factor_pair_responder(first, second, market, sector, None)
+        _load(demo).snapshot_request(),
+        data_root,
+        monkeypatch,
+        _factor_pair_responder(*_factor_pair_roles(demo), None),
     )
 
 
@@ -217,15 +226,13 @@ def _prepare_explained_factor_pair_snapshot(
     The request is that of `demos/residual_pairs_trading_report.py`, the notebook's run being
     the report demo's. The notebook's own request is top-level code and is not compared with
     this one here; a drift makes the notebook build another snapshot, which the instruments
-    check of the test catches. The roles are passed explicitly, since the request's
-    instruments are sorted (#276)."""
-    request = _load(REPO_ROOT / "demos" / "residual_pairs_trading_report.py").snapshot_request()
-    first, second, market, sector = (Instrument(i) for i in ("V", "MA", "SPY", "XLF"))
+    check of the test catches. The roles are those of the report demo's run config."""
+    report_demo = REPO_ROOT / "demos" / "residual_pairs_trading_report.py"
     return _build_from_responses(
-        request,
+        _load(report_demo).snapshot_request(),
         data_root,
         monkeypatch,
-        _factor_pair_responder(first, second, market, sector, _PAIR_GAP),
+        _factor_pair_responder(*_factor_pair_roles(report_demo), _PAIR_GAP),
     )
 
 
@@ -806,3 +813,26 @@ def _assert_the_years(shown: dict[str, Any]) -> None:
         assert this_year.tolist() == table.iloc[:-1].T.to_numpy().ravel().tolist()
         assert next_year.tolist() == table.iloc[1:].T.to_numpy().ravel().tolist()
         assert _slope(fitted) == pytest.approx(np.polyfit(this_year, next_year, 1)[0], rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    "name", ["residual_pairs_trading_explained", "residual_pairs_trading_report"]
+)
+def test_the_factor_pair_fixture_drives_each_leg_by_its_factors(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each leg of the prepared snapshot loads on SPY and XLF as `synthetic_factor_pair_bars`
+    builds the first and the second leg (#276): an OLS fit of its log returns, with a
+    constant, recovers its loadings."""
+    demo = REPO_ROOT / "demos" / f"{name}.py"
+    REPORT_DEMOS[name].prepare(demo, tmp_path, monkeypatch)
+    # The tickers are literals on purpose, not `_factor_pair_roles`: a fault there must not pass.
+    store = tmp_path / "scratch-snapshots"
+    (snapshot_id,) = (p.name for p in store.iterdir())
+    bars = read_snapshot(store, snapshot_id).bars.to_pandas()
+    closes = bars.pivot(index="session", columns="instrument", values="close")
+    returns = closes.astype(float).map(math.log).diff().dropna()
+    factors = np.column_stack([np.ones(len(returns)), returns["SPY"], returns["XLF"]])
+    for leg, loadings in zip(("V", "MA"), LOADINGS, strict=True):
+        fitted = np.linalg.lstsq(factors, returns[leg].to_numpy(), rcond=None)[0][1:]
+        assert fitted == pytest.approx(loadings, abs=0.25), leg
