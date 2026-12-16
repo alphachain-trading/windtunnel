@@ -33,7 +33,7 @@ from tests.pair_selection_support import (
     frozen_z_score,
     levels_at,
     model_refit,
-    selected_pair,
+    selected_pairs,
 )
 from tests.synthetic_factor_pair import synthetic_factor_pair_bars
 from tests.synthetic_pair import weekdays
@@ -43,6 +43,8 @@ from windtunnel.components.strategy import ResidualPairsTrading
 from windtunnel.components.strategy.features import CointegrationTest, LevelFit
 from windtunnel.components.strategy.pair_selection import select
 from windtunnel.kernel import (
+    AllocationKind,
+    AllocationOutcome,
     ComponentConfig,
     FillConvention,
     InitialCapital,
@@ -90,6 +92,7 @@ def selection(**changes: Any) -> dict[str, Any]:
         "eligible": list(ELIGIBLE),
         "lags": 1,
         "max_p_value": "0.05",
+        "max_pairs": 1,
     } | changes
 
 
@@ -179,6 +182,16 @@ def refit_rows(traced: Traced) -> dict[Session, list[dict[str, Any]]]:
     return by_session
 
 
+def signals(traced: Traced) -> dict[tuple[Session, tuple[str, str]], dict[str, Any]]:
+    """The `signal` records by decision session and candidate pair."""
+    by_key: dict[tuple[Session, tuple[str, str]], dict[str, Any]] = {}
+    for row in traced.trace["signal"]:
+        key = (row["session"], (row["first_leg"], row["second_leg"]))
+        assert key not in by_key
+        by_key[key] = row
+    return by_key
+
+
 def model_of(closes: Mapping[str, NDArray[np.float64]], session: Session) -> ModelRefit | None:
     return model_refit(closes, SESSIONS.index(session), MODEL)
 
@@ -198,24 +211,28 @@ def assert_run_follows_the_model(
     closes: Mapping[str, NDArray[np.float64]],
     model_params: ModelParams,
     max_p_value: float,
+    max_pairs: int = 1,
 ) -> dict[str, int]:
     """Every refit call's `cointegration`, `fit` and `factor_fit` records and every decision's
     `signal` and `levels` records equal the independent model's, including the fitted state
     each rule rests on. Returns the counts of what the run held: adopted refits, empty
     selections, refits not adopted, and decisions with a z-score."""
     by_session = refit_rows(traced)
-    fits = {r["session"]: r for r in traced.trace["fit"]}
+    fits: dict[Session, list[dict[str, Any]]] = {}
+    for fit_row in traced.trace["fit"]:
+        fits.setdefault(fit_row["session"], []).append(fit_row)
     factor_fits: dict[Any, list[dict[str, Any]]] = {}
     for row in traced.trace["factor_fit"]:
         factor_fits.setdefault(row["session"], []).append(row)
     models = {s: model_refit(closes, SESSIONS.index(s), model_params) for s in by_session}
     counts = {"adopted": 0, "empty": 0, "not_adopted": 0, "z_scores": 0}
-    # The refits in order: (session, model, selected pair) of the adopted ones.
-    states: list[tuple[Session, ModelRefit, int | None]] = []
+    # The refits in order: (session, model, selected pairs) of the adopted ones.
+    states: list[tuple[Session, ModelRefit, tuple[int, ...]]] = []
     for session, rows in by_session.items():
         model = models[session]
         assert [(r["first_leg"], r["second_leg"]) for r in rows] == list(PAIRS)
-        fit = fits[session]
+        fit_rows = fits[session]
+        assert [(r["first_leg"], r["second_leg"]) for r in fit_rows] == list(PAIRS)
         records = factor_fits[session]
         assert [(r["instrument"], r["factor"]) for r in records] == [(e, FACTOR) for e in ELIGIBLE]
         if model is None or not adopted(model):
@@ -226,16 +243,20 @@ def assert_run_follows_the_model(
                 for r in rows
                 for k in ("hedge_ratio", "observations", "statistic", "p_value")
             )
-            assert fit["valid"] is False
-            assert all(fit[k] is None for k in ("hedge_ratio", "mean", "standard_deviation"))
+            assert all(fit["valid"] is False for fit in fit_rows)
+            assert all(
+                fit[k] is None
+                for fit in fit_rows
+                for k in ("hedge_ratio", "mean", "standard_deviation")
+            )
             assert all(r["constant"] is None and r["loading"] is None for r in records)
             continue
-        selected = selected_pair(model.tests, max_p_value)
+        selected = selected_pairs(model.tests, max_p_value, max_pairs)
         states.append((session, model, selected))
         counts["adopted"] += 1
-        counts["empty"] += selected is None
+        counts["empty"] += not selected
         assert {r["fit_id"] for r in rows} == {f"pair_selection-{session.isoformat()}"}
-        assert [r["selected"] for r in rows] == [k == selected for k in range(3)]
+        assert [r["selected"] for r in rows] == [k in selected for k in range(3)]
         for row, test in zip(rows, model.tests, strict=True):
             if test is None:
                 assert all(
@@ -246,11 +267,14 @@ def assert_run_follows_the_model(
             assert row["hedge_ratio"] == approx(test.hedge_ratio)
             assert row["statistic"] == approx(test.statistic)
             assert row["p_value"] == approx(test.p_value)
-        assert fit["valid"] is True
-        if selected is None:
-            assert all(fit[k] is None for k in ("hedge_ratio", "mean", "standard_deviation"))
-        else:
-            test, moments = model.tests[selected], model.moments[selected]
+        # An adopted refit: `valid` on every pair's record, the level fit's values on the
+        # selected pairs' records only (D9 on #318).
+        assert all(fit["valid"] is True for fit in fit_rows)
+        for k, fit in enumerate(fit_rows):
+            if k not in selected:
+                assert all(fit[x] is None for x in ("hedge_ratio", "mean", "standard_deviation"))
+                continue
+            test, moments = model.tests[k], model.moments[k]
             assert test is not None and moments is not None
             assert fit["hedge_ratio"] == approx(test.hedge_ratio)
             assert fit["mean"] == approx(moments[0])
@@ -260,14 +284,14 @@ def assert_run_follows_the_model(
     levels: dict[Any, list[dict[str, Any]]] = {}
     for row in traced.trace["levels"]:
         levels.setdefault(row["session"], []).append(row)
-    for row in traced.trace["signal"]:
-        session = row["session"]
+    signal_rows = signals(traced)
+    decisions = sorted({session for session, _ in signal_rows})
+    assert len(signal_rows) == len(decisions) * len(PAIRS)
+    for session in decisions:
         current = [state for state in states if state[0] <= session]
         pair_state = current[-1] if current else None
         d = SESSIONS.index(session)
         valid_session = all(np.isfinite(closes[n][d]) for n in (*ELIGIBLE, FACTOR))
-        selected_session = None if pair_state is None or pair_state[2] is None else pair_state[0]
-        assert row["fit_session"] == selected_session
         decision_levels = levels[session]
         assert [r["instrument"] for r in decision_levels] == list(ELIGIBLE)
         if pair_state is None or not valid_session:
@@ -277,13 +301,17 @@ def assert_run_follows_the_model(
             assert [r["cumulative_residual_return"] for r in decision_levels] == [
                 approx(v) for v in expected
             ]
-        if selected_session is None or not valid_session:
-            assert row["z_score"] is None
-            continue
-        assert pair_state is not None and pair_state[2] is not None
-        counts["z_scores"] += 1
-        z = frozen_z_score(closes, pair_state[1], model_params, pair_state[2], d)
-        assert row["z_score"] == approx(z)
+        for k, pair in enumerate(PAIRS):
+            row = signal_rows[(session, pair)]
+            is_selected = pair_state is not None and k in pair_state[2]
+            assert row["fit_session"] == (pair_state[0] if is_selected and pair_state else None)
+            if not is_selected or not valid_session:
+                assert row["z_score"] is None
+                continue
+            assert pair_state is not None
+            counts["z_scores"] += 1
+            z = frozen_z_score(closes, pair_state[1], model_params, k, d)
+            assert row["z_score"] == approx(z)
     return counts
 
 
@@ -301,6 +329,18 @@ def run_05(tmp_path_factory: pytest.TempPathFactory) -> Traced:
 def run_02(tmp_path_factory: pytest.TempPathFactory) -> Traced:
     strategy_params = params(pair_selection=selection(max_p_value="0.02"))
     return traced_run(tmp_path_factory.mktemp("selection_02") / "data", CLOSES, strategy_params)
+
+
+@pytest.fixture(scope="module")
+def run_n2(tmp_path_factory: pytest.TempPathFactory) -> Traced:
+    strategy_params = params(pair_selection=selection(max_pairs=2))
+    return traced_run(tmp_path_factory.mktemp("selection_n2") / "data", CLOSES, strategy_params)
+
+
+@pytest.fixture(scope="module")
+def run_n3(tmp_path_factory: pytest.TempPathFactory) -> Traced:
+    strategy_params = params(pair_selection=selection(max_pairs=3))
+    return traced_run(tmp_path_factory.mktemp("selection_n3") / "data", CLOSES, strategy_params)
 
 
 def pair_of_open(traced: Traced, intent_id: str) -> int:
@@ -346,8 +386,7 @@ def test_an_open_carries_the_legs_and_hedge_ratio_of_the_selected_pair(run_05: T
         refit = row["fit_session"]
         model = model_of(CLOSES, refit)
         assert model is not None
-        selected = selected_pair(model.tests, 0.05)
-        assert selected is not None
+        (selected,) = selected_pairs(model.tests, 0.05, 1)
         pairs_seen.add(selected)
         assert pair_of_open(run_05, intent_id) == selected
         test = model.tests[selected]
@@ -383,8 +422,8 @@ def test_an_open_carries_the_legs_and_hedge_ratio_of_the_selected_pair(run_05: T
 def test_a_refit_that_selects_no_pair_is_adopted_and_clears_the_selection(run_02: Traced) -> None:
     counts = assert_run_follows_the_model(run_02, CLOSES, MODEL, 0.02)
     assert counts["empty"] >= 5 and counts["adopted"] > counts["empty"]
-    signal = {r["session"]: r for r in run_02.trace["signal"]}
-    assert signal[date_of("2026-05-29")]["fit_session"] is None
+    signal = signals(run_02)
+    assert all(signal[(date_of("2026-05-29"), pair)]["fit_session"] is None for pair in PAIRS)
     # Opens only under a selected pair.
     assert all(
         r["fit_session"] is not None for r in run_02.trace["signal"] if r["action"] == "open"
@@ -394,12 +433,33 @@ def test_a_refit_that_selects_no_pair_is_adopted_and_clears_the_selection(run_02
 def test_an_intent_exits_under_its_own_fitted_state_across_an_empty_selection(
     run_02: Traced,
 ) -> None:
+    signal = signals(run_02)
+    # The sessions at which no candidate pair is selected: an empty selection or no refit yet.
+    unselected = {
+        session
+        for session in {s for s, _ in signal}
+        if all(signal[(session, pair)]["fit_session"] is None for pair in PAIRS)
+    }
     held = [
         r
         for r in run_02.trace["signal"]
-        if r["fit_session"] is None and r["exit_z_score"] is not None
+        if r["session"] in unselected and r["exit_z_score"] is not None
     ]
     assert {str(r["intent_id"]) for r in held} >= {"pair-4", "pair-6"}
+    # The refits of 2026-05-29 and 06-12 select no pair, across which pair-4 and pair-6 are
+    # held: every candidate pair's decision has no fit session, and every `fit` record of the
+    # call is adopted (`valid` True) with no values, so the test pins D8(b) on #318, not
+    # merely a deselected pair.
+    fit_records = [r for r in run_02.trace["fit"] if r["session"] in EMPTY_REFITS]
+    assert len(fit_records) == len(EMPTY_REFITS) * len(PAIRS)
+    assert all(
+        r["valid"] is True
+        and all(r[k] is None for k in ("hedge_ratio", "mean", "standard_deviation"))
+        for r in fit_records
+    )
+    assert all(
+        signal[(session, pair)]["fit_session"] is None for session in EMPTY_REFITS for pair in PAIRS
+    )
     # pair-6's exit z-score on 2026-06-15 is the model's under its own refit (2026-06-05).
     row = next(r for r in held if r["session"] == date_of("2026-06-15"))
     own = model_of(CLOSES, date_of("2026-06-05"))
@@ -416,68 +476,68 @@ def date_of(text: str) -> Session:
     return Session(date.fromisoformat(text))
 
 
+EMPTY_REFITS: Final = (date_of("2026-05-29"), date_of("2026-06-12"))
+
+
 # --- an open position across a refit that selects another pair (owner requirement) --------
 #
 # pair-8 opens on 2026-07-06 on (ZZ, MM) under the refit of 07-03. The refit of 07-10 selects
-# (AA, MM), the only pair that passes (p 0.0252 against 0.1176 and 0.1606). While pair-8 is
-# active, the entry signal of (AA, MM) fires on 07-14 and is recorded blocked by the active
-# intent with no open; pair-8's exit z-score is the model's under the (ZZ, MM) fit of 07-03,
-# and its close closes ZZ and MM. The next open, pair-9 on 07-29, is on (AA, MM) with its hedge
-# ratio. Exits under the current fitted state, an open on the new pair while pair-8 is
-# active, and legs from another pair each change one of these.
+# (AA, MM), the only pair that passes (p 0.0252 against 0.1176 and 0.1606). pair-8 keeps its
+# own fitted state and exits under it (its exit z-score is the model's under the (ZZ, MM) fit
+# of 07-03, the (ZZ, MM) decision record has no fit session), but it blocks only its own pair
+# (#319; D2 on #318 changed): (AA, MM) opens on 07-14 as pair-9 (long, z -1.4113 under the fit
+# of 07-10) while pair-8 is active. pair-8 closes its own legs on 07-16 (time stop), pair-9
+# on 07-24 (time stop), and the next open, pair-10 on 07-29, is on (AA, MM) with its hedge
+# ratio. The old strategy-wide block (no open on 07-14), exits under the current fitted
+# state, and a held pair's fit session set to the current refit each change one of these.
 
 
-def test_an_intent_keeps_the_pair_of_its_entry_when_a_refit_selects_another(
-    run_05: Traced,
-) -> None:
-    by_session = refit_rows(run_05)
-    selected = {
-        s: [(r["first_leg"], r["second_leg"]) for r in rows if r["selected"]]
-        for s, rows in by_session.items()
-    }
-    crossing = [
-        r
-        for r in run_05.trace["signal"]
-        if r["blocked"] == "active_intent"
-        and r["fit_session"] is not None
-        and selected[r["fit_session"]] != [PAIRS[pair_of_open(run_05, str(r["intent_id"]))]]
-    ]
-    assert [(r["session"], r["intent_id"]) for r in crossing] == [(date_of("2026-07-14"), "pair-8")]
-    row = crossing[0]
+def test_an_intent_on_a_dropped_pair_does_not_block_a_selected_pair(run_05: Traced) -> None:
+    signal = signals(run_05)
+    day = date_of("2026-07-14")
     # pair-8 is (ZZ, MM) under the refit of 07-03; the current fitted state selects (AA, MM).
     assert pair_of_open(run_05, "pair-8") == 1
-    assert selected[row["fit_session"]] == [("AA", "MM")]
-    assert row["fit_session"] == date_of("2026-07-10")
+    held = signal[(day, ("ZZ", "MM"))]
+    assert held["intent_id"] == "pair-8" and held["fit_session"] is None
+    assert held["z_score"] is None and held["side"] is None and held["action"] == "none"
     own = model_of(CLOSES, date_of("2026-07-03"))
     assert own is not None
-    d = SESSIONS.index(row["session"])
-    assert row["exit_z_score"] == approx(frozen_z_score(CLOSES, own, MODEL, 1, d))
-    # The entry signal fired and nothing opened or closed that session.
-    assert row["side"] is not None and row["action"] == "none"
-    sessions = [r.session for r in run_05.tables.audit_records if r.session == row["session"]]
-    assert sessions == []
-    # pair-8 closes its own legs; the next open is on the new pair with its hedge ratio.
-    close_session = next(
-        r.session
-        for r in run_05.tables.audit_records
-        if r.intent_id == "pair-8" and r.lifecycle.value == "close"
-    )
-    assert close_session == date_of("2026-07-16")
+    d = SESSIONS.index(day)
+    assert held["exit_z_score"] == approx(frozen_z_score(CLOSES, own, MODEL, 1, d))
+    # (AA, MM) opens as pair-9 under the refit of 07-10, long, while pair-8 is active.
+    new = signal[(day, ("AA", "MM"))]
+    assert new["fit_session"] == date_of("2026-07-10")
+    assert new["intent_id"] == "pair-9" and new["action"] == "open"
+    assert new["side"] == "long" and new["blocked"] is None
+    assert round(new["z_score"], 4) == -1.4113
+    assert open_record(run_05.tables, "pair-9").session == day
+    assert pair_of_open(run_05, "pair-9") == 2
+
+    def close_of(intent_id: str) -> Session:
+        return next(
+            r.session
+            for r in run_05.tables.audit_records
+            if r.intent_id == intent_id and r.lifecycle.value == "close"
+        )
+
+    assert close_of("pair-8") == date_of("2026-07-16")
+    assert close_of("pair-9") == date_of("2026-07-24")
     legs = {
         str(leg.instrument)
         for leg in run_05.tables.audit_legs
-        if leg.intent_id == "pair-8" and leg.session == close_session
+        if leg.intent_id == "pair-8" and leg.session == close_of("pair-8")
     }
     assert legs == {"ZZ", "MM"}
-    next_open = open_record(run_05.tables, "pair-9")
-    assert next_open.session == date_of("2026-07-29")
-    assert pair_of_open(run_05, "pair-9") == 2
-    new = model_of(CLOSES, date_of("2026-07-24"))
-    assert new is not None and new.tests[2] is not None
-    weights = open_weights(run_05.tables, "pair-9")
+    # pair-10 opens on (AA, MM) on 07-29 with its hedge ratio under the fit of 07-24.
+    assert open_record(run_05.tables, "pair-10").session == date_of("2026-07-29")
+    assert pair_of_open(run_05, "pair-10") == 2
+    last = model_of(CLOSES, date_of("2026-07-24"))
+    assert last is not None and last.tests[2] is not None
+    weights = open_weights(run_05.tables, "pair-10")
     first = weights[Instrument("AA")]
     assert first is not None
-    assert weights[Instrument("MM")] == approx(-first * new.tests[2].hedge_ratio)
+    assert weights[Instrument("MM")] == approx(-first * last.tests[2].hedge_ratio)
+    assert round(signal[(date_of("2026-07-29"), ("AA", "MM"))]["z_score"], 4) == 1.0868
 
 
 # --- a refit that is not adopted keeps the previous fitted state --------------------------
@@ -507,15 +567,16 @@ def test_a_refit_without_a_testable_pair_is_not_adopted_and_keeps_the_previous_s
 def assert_not_adopted_refits_change_nothing(traced: Traced) -> None:
     """The decision on the session of a refit that is not adopted has the fit session of the
     session before; at least one of them has a fitted state to keep."""
-    signal = {r["session"]: r["fit_session"] for r in traced.trace["signal"]}
-    sessions = sorted(signal)
+    signal = {key: r["fit_session"] for key, r in signals(traced).items()}
+    sessions = sorted({session for session, _ in signal})
     kept = []
     for session, rows in refit_rows(traced).items():
         if any(r["fit_id"] is not None for r in rows):
             continue
         before = sessions[sessions.index(session) - 1]
-        assert signal[session] == signal[before]
-        kept.append(signal[before])
+        for pair in PAIRS:
+            assert signal[(session, pair)] == signal[(before, pair)]
+            kept.append(signal[(before, pair)])
     assert any(fit_session is not None for fit_session in kept)
 
 
@@ -582,7 +643,9 @@ def test_a_gap_in_an_unselected_eligible_instrument_invalidates_the_session_for_
     gap_decisions = [
         r
         for r in traced.trace["signal"]
-        if np.isnan(closes["ZZ"][SESSIONS.index(r["session"])]) and r["fit_session"] is not None
+        if np.isnan(closes["ZZ"][SESSIONS.index(r["session"])])
+        and (r["first_leg"], r["second_leg"]) == ("AA", "MM")
+        and r["fit_session"] is not None
     ]
     others = [
         r
@@ -602,14 +665,13 @@ def test_a_gap_in_an_unselected_eligible_instrument_invalidates_the_session_for_
 
 @pytest.mark.parametrize(
     ("p_value", "max_p_value", "expected"),
-    [(0.25, "0.25", 0), (1.0, "1", 0), (0.2500001, "0.25", None)],
+    [(0.25, "0.25", (0,)), (1.0, "1", (0,)), (0.2500001, "0.25", ())],
 )
 def test_a_pair_passes_with_a_p_value_equal_to_the_threshold(
-    p_value: float, max_p_value: str, expected: int | None
+    p_value: float, max_p_value: str, expected: tuple[int, ...]
 ) -> None:
     tests = [CointegrationTest(LevelFit(1.0, 0.0, 1.0), 50, 1.0, p_value)]
-    chosen = select(tests, Decimal(max_p_value))
-    assert (None if chosen is None else chosen[0]) == expected
+    assert select(tests, Decimal(max_p_value), 1) == expected
 
 
 def test_ties_in_the_p_value_go_to_the_lower_statistic_then_the_earlier_pair() -> None:
@@ -619,8 +681,20 @@ def test_ties_in_the_p_value_go_to_the_lower_statistic_then_the_earlier_pair() -
         CointegrationTest(LevelFit(1.0, 0.0, 1.0), 50, -4.0, 0.01),
         None,
     ]
-    chosen = select(tests, Decimal("0.05"))
-    assert chosen is not None and chosen[0] == 1
+    assert select(tests, Decimal("0.05"), 1) == (1,)
+
+
+@pytest.mark.parametrize(("max_pairs", "expected"), [(1, (3,)), (2, (1, 3)), (3, (1, 2, 3))])
+def test_the_top_max_pairs_are_selected_in_candidate_order(
+    max_pairs: int, expected: tuple[int, ...]
+) -> None:
+    """Ranking (p-value, statistic, index): (0.01, -5, 3), (0.01, -4, 1), (0.02, -2, 2),
+    (0.03, -3, 0). The result is in candidate order, not rank order."""
+    tests = [
+        CointegrationTest(LevelFit(1.0, 0.0, 1.0), 50, statistic, p_value)
+        for p_value, statistic in ((0.03, -3.0), (0.01, -4.0), (0.02, -2.0), (0.01, -5.0))
+    ]
+    assert select(tests, Decimal("0.05"), max_pairs) == expected
 
 
 # --- `levels` and `factor_fit` per eligible instrument in the configured order ------------
@@ -648,12 +722,13 @@ REFUSED = {
     "a key missing": (
         {"kind": "engle_granger", "eligible": ["ZZ", "AA"], "max_p_value": "0.05"},
         "pair_selection: parameters must be exactly ['eligible', 'kind', 'lags', "
-        "'max_p_value'], got ['eligible', 'kind', 'max_p_value']",
+        "'max_p_value', 'max_pairs'], got ['eligible', 'kind', 'max_p_value']",
     ),
     "a key of the other kind": (
         selection(pair=["ZZ", "AA"]),
         "pair_selection: parameters must be exactly ['eligible', 'kind', 'lags', "
-        "'max_p_value'], got ['eligible', 'kind', 'lags', 'max_p_value', 'pair']",
+        "'max_p_value', 'max_pairs'], got "
+        "['eligible', 'kind', 'lags', 'max_p_value', 'max_pairs', 'pair']",
     ),
     "one eligible instrument": (
         selection(eligible=["ZZ"]),
@@ -684,6 +759,20 @@ REFUSED = {
     "max_p_value a float": (
         selection(max_p_value=0.05),
         "pair_selection: max_p_value must be a Decimal or a str, got 0.05",
+    ),
+    "max_pairs missing": (
+        {k: v for k, v in selection().items() if k != "max_pairs"},
+        "pair_selection: parameters must be exactly ['eligible', 'kind', 'lags', "
+        "'max_p_value', 'max_pairs'], got ['eligible', 'kind', 'lags', 'max_p_value']",
+    ),
+    "max_pairs 0": (selection(max_pairs=0), "pair_selection: max_pairs must be >= 1, got 0"),
+    "max_pairs 1.5": (
+        selection(max_pairs=1.5),
+        "pair_selection: max_pairs must be an int, got 1.5",
+    ),
+    "max_pairs true": (
+        selection(max_pairs=True),
+        "pair_selection: max_pairs must be an int, got True",
     ),
     "a fixed pair of one": (
         {"kind": "fixed", "pair": ["ZZ"]},
@@ -736,6 +825,7 @@ def test_the_normalized_group_keeps_the_order_of_eligible_and_so_do_the_run_conf
         "eligible": ("ZZ", "AA", "MM"),
         "lags": 1,
         "max_p_value": Decimal("0.05"),
+        "max_pairs": 1,
     }
     sorted_ids = normalize_run_config(
         config("a" * 64, params(pair_selection=selection(eligible=["AA", "MM", "ZZ"])))
@@ -849,6 +939,7 @@ def test_the_constructed_pair_is_selected_at_most_refits(tmp_path: Path) -> None
             "eligible": ("d3", "n4", "k8", "c9"),
             "lags": 1,
             "max_p_value": "0.05",
+            "max_pairs": 1,
         },
         "factor_model": {
             "kind": "wls",
@@ -882,3 +973,204 @@ def test_the_constructed_pair_is_selected_at_most_refits(tmp_path: Path) -> None
         for rs in refits.values()
     )
     assert hits >= 40
+
+
+# --- several spread positions at once (#319) ----------------------------------------------
+#
+# Expected values come from the independent scratch simulation of the PR description (the
+# model of `tests.pair_selection_support`; one active intent per pair).
+
+
+def test_each_refit_selects_the_top_max_pairs_passing_pairs(run_n2: Traced) -> None:
+    counts = assert_run_follows_the_model(run_n2, CLOSES, MODEL, 0.05, 2)
+    assert counts["adopted"] == 24 and counts["z_scores"] > 50
+    # Non-vacuous: on 2026-07-03 all three pairs pass and the two lowest p-values, (ZZ, AA)
+    # 0.0139 and (ZZ, MM) 0.0027, are selected, not (AA, MM) 0.0234.
+    rows = refit_rows(run_n2)[date_of("2026-07-03")]
+    assert [r["selected"] for r in rows] == [True, True, False]
+    assert [round(r["p_value"], 4) for r in rows] == [0.0139, 0.0027, 0.0234]
+
+
+def test_three_selected_pairs_open_on_one_decision_each_at_the_gross_notional(
+    run_n3: Traced,
+) -> None:
+    day, next_day = date_of("2026-07-06"), date_of("2026-07-07")
+    ids = ("pair-8", "pair-9", "pair-10")
+    tables = run_n3.tables
+    assert [r.intent_id for r in tables.audit_records if r.session == day] == list(ids)
+    signal = signals(run_n3)
+    for pair, intent_id in zip(PAIRS, ids, strict=True):
+        row = signal[(day, pair)]
+        assert (row["intent_id"], row["side"], row["action"]) == (intent_id, "short", "open")
+    # Equal gross notional 10000 per pair, the legs of each pair's own hedge ratio.
+    targets = {
+        (leg.intent_id, str(leg.instrument)): leg.target
+        for leg in tables.audit_legs
+        if leg.session == day
+    }
+    assert targets == {
+        ("pair-8", "ZZ"): -80,
+        ("pair-8", "AA"): 90,
+        ("pair-9", "ZZ"): -70,
+        ("pair-9", "MM"): 93,
+        ("pair-10", "AA"): -73,
+        ("pair-10", "MM"): 86,
+    }
+    net: dict[str, int] = {}
+    for order in tables.orders:
+        if order.decision_session == day:
+            net[str(order.instrument)] = net.get(str(order.instrument), 0) + order.quantity
+    assert net == {"ZZ": -150, "AA": 17, "MM": 179}
+    # AA is crossed by 73 between pair-8's +90 and pair-10's -73.
+    crossed = {
+        (a.intent_id, str(a.instrument), a.quantity)
+        for a in tables.allocations
+        if a.kind is AllocationKind.CROSSED and a.session == day
+    }
+    assert crossed == {("pair-8", "AA", 73), ("pair-10", "AA", -73)}
+    # Every allocation of the decision is filled on the next session, a crossed one too.
+    on_day = [a for a in tables.allocations if a.session == day]
+    assert on_day and all(
+        a.outcome is AllocationOutcome.FILLED and a.fill_session == next_day for a in on_day
+    )
+    # The decision of the next session sees the targets as filled: the intents are held, not
+    # unwound, and nothing is closed or opened.
+    assert {str(a.instrument): a.quantity for a in on_day if a.intent_id == "pair-10"} == {
+        "AA": -73,
+        "MM": 86,
+    }
+    assert [r for r in tables.audit_records if r.session == next_day] == []
+    for pair, intent_id in zip(PAIRS, ids, strict=True):
+        row = signal[(next_day, pair)]
+        assert (row["intent_id"], row["action"]) == (intent_id, "none")
+        assert row["blocked"] in (None, "active_intent")
+
+
+def test_more_intents_than_max_pairs_can_be_active_after_a_refit(run_n2: Traced) -> None:
+    opens = {
+        r.intent_id: r.session
+        for r in run_n2.tables.audit_records
+        if r.lifecycle.value == "open" and r.intent_id in ("pair-8", "pair-9", "pair-10")
+    }
+    closes = {
+        r.intent_id: r.session
+        for r in run_n2.tables.audit_records
+        if r.lifecycle.value == "close" and r.intent_id in ("pair-8", "pair-9", "pair-10")
+    }
+    assert opens == {
+        "pair-8": date_of("2026-07-06"),
+        "pair-9": date_of("2026-07-06"),
+        "pair-10": date_of("2026-07-14"),
+    }
+    assert closes == {
+        "pair-8": date_of("2026-07-16"),
+        "pair-9": date_of("2026-07-16"),
+        "pair-10": date_of("2026-07-24"),
+    }
+    # With `max_pairs` 2, three intents are active on 2026-07-15: pair-10 on (AA, MM) was
+    # selected by the refit of 07-10 while pair-8 and pair-9 were held from the refit of 07-03.
+    signal = signals(run_n2)
+    day = date_of("2026-07-15")
+    assert [signal[(day, pair)]["intent_id"] for pair in PAIRS] == ["pair-8", "pair-9", "pair-10"]
+
+
+def test_a_time_stop_cooldown_blocks_only_its_own_pair(tmp_path: Path) -> None:
+    exits = [{"kind": "time_stop", "sessions": 8, "cooldown": "until_refit"}]
+    strategy_params = params(pair_selection=selection(max_pairs=2), exits=exits)
+    traced = traced_run(tmp_path / "data", CLOSES, strategy_params)
+    signal = signals(traced)
+    # (ZZ, AA) is stopped on 2026-09-21 with the cooldown; (AA, MM) opens on 09-23 under
+    # the refit of 09-18, long, not blocked.
+    assert signal[(date_of("2026-09-21"), ("ZZ", "AA"))]["action"] == "close"
+    row = signal[(date_of("2026-09-23"), ("AA", "MM"))]
+    assert (row["action"], row["side"], row["blocked"]) == ("open", "long", None)
+    assert row["fit_session"] == date_of("2026-09-18")
+    assert round(row["z_score"], 3) == -1.053
+    # Positive control: (AA, MM)'s own time stop on 07-24 blocks its entry on 07-29 and 07-30.
+    assert signal[(date_of("2026-07-24"), ("AA", "MM"))]["action"] == "close"
+    for day in ("2026-07-29", "2026-07-30"):
+        blocked = signal[(date_of(day), ("AA", "MM"))]
+        assert (blocked["side"], blocked["blocked"], blocked["action"]) == (
+            "short",
+            "cooldown",
+            "none",
+        )
+
+
+def test_a_held_pair_selected_again_does_not_open_a_second_intent(run_05: Traced) -> None:
+    """pair-1 opens on (AA, MM) under the fit of 2026-04-27; the refit of 05-01 selects
+    (AA, MM) again with a new `hedge` fit, and the entry fires on 05-04 to 05-06: blocked by
+    the active intent of the pair, not looked up by the current fit."""
+    reference = json.loads(open_record(run_05.tables, "pair-1").strategy_reference or "")
+    assert reference["refit_session"] == "2026-04-27" and pair_of_open(run_05, "pair-1") == 2
+    signal = signals(run_05)
+    for day, z in (("2026-05-04", 2.1312), ("2026-05-05", 1.4141), ("2026-05-06", 2.5154)):
+        row = signal[(date_of(day), ("AA", "MM"))]
+        assert row["fit_session"] == date_of("2026-05-01")
+        assert round(row["z_score"], 4) == z
+        assert (row["side"], row["blocked"], row["intent_id"], row["action"]) == (
+            "short",
+            "active_intent",
+            "pair-1",
+            "none",
+        )
+    assert not [
+        r
+        for r in run_05.tables.audit_records
+        if date_of("2026-05-04") <= r.session <= date_of("2026-05-06")
+    ]
+
+
+def test_an_unwound_intent_blocks_only_its_own_pair(tmp_path: Path) -> None:
+    """pair-20 opens on (ZZ, MM) on 2026-10-05; ZZ's open on 10-06 is missing, so its ZZ
+    allocation expires and pair-20 is unwound on 10-06, while (ZZ, AA) and (AA, MM) open."""
+    day = date_of("2026-10-06")
+    bars = [
+        Bar(b.instrument, b.session, None, b.high, b.low, b.close, b.volume)
+        if (b.instrument, b.session) == (Instrument("ZZ"), day)
+        else b
+        for b in bars_of(SESSIONS, CLOSES)
+    ]
+    data_root = tmp_path / "data"
+    snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, bars)
+    strategy_params = params(pair_selection=selection(max_pairs=3))
+    run_dir = run(config(snapshot_id, strategy_params), data_root=data_root, trace=TRACE).run_dir
+    tables = read_run_result(run_dir).tables
+    rows = read_trace(run_dir, "selection", "signal").rows
+    on_day = [
+        (r.intent_id, r.lifecycle.value, r.exit_reason)
+        for r in tables.audit_records
+        if r.session == day
+    ]
+    # In candidate-pair order: pair-21 on (ZZ, AA), the unwind of pair-20 on (ZZ, MM), pair-22
+    # on (AA, MM).
+    assert on_day == [
+        ("pair-21", "open", None),
+        ("pair-20", "close", "unwind"),
+        ("pair-22", "open", None),
+    ]
+    # Positive control: the entry on (ZZ, MM) fires (short, z 2.1478) and is blocked by the
+    # unwind of its own pair.
+    (row,) = [
+        r for r in rows if r["session"] == day and (r["first_leg"], r["second_leg"]) == ("ZZ", "MM")
+    ]
+    assert (row["side"], row["blocked"]) == ("short", "unwind")
+    assert row["z_score"] == pytest.approx(2.1478, abs=5e-5)
+
+
+def test_the_entry_condition_records_carry_the_legs_of_their_pair(tmp_path: Path) -> None:
+    """Each `z_threshold` record has the legs of the pair whose `signal` record of the same
+    decision holds the same entry z-score (#319)."""
+    traced = traced_run(
+        tmp_path / "data",
+        CLOSES,
+        params(pair_selection=selection(max_pairs=3)),
+        kinds=TRACE | {"z_threshold"},
+    )
+    signal = signals(traced)
+    rows = traced.trace["z_threshold"]
+    assert len(rows) > 100
+    assert {(r["first_leg"], r["second_leg"]) for r in rows} == set(PAIRS)
+    for row in rows:
+        key = (row["session"], (row["first_leg"], row["second_leg"]))
+        assert row["z_score"] == signal[key]["z_score"]

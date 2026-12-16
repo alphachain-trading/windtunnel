@@ -1734,6 +1734,20 @@ def test_an_unwind_blocks_an_entry(traced_runs: dict[str, Traced]) -> None:
     assert row["intent_id"] == P1
 
 
+def test_the_pair_kinds_carry_the_legs_of_the_configured_pair(data_root: Path) -> None:
+    """`fit`, `signal` and the entry-condition kind carry `first_leg` and `second_leg` (#319),
+    the configured pair in its order, and there is still one `signal` record per decision."""
+    snapshot_id = snapshot(data_root, PATH_A)
+    kinds = frozenset({"fit", "signal", "z_threshold"})
+    result = traced(data_root, config(snapshot_id, day(2), day(5), day(16), params()), kinds)
+    for kind in kinds:
+        rows = result.trace[kind]
+        assert rows
+        assert {(r["first_leg"], r["second_leg"]) for r in rows} == {("BBB", "AAA")}
+    sessions = [r["session"] for r in result.trace["signal"]]
+    assert len(sessions) == len(set(sessions))
+
+
 def test_a_fit_record_per_refit_call_valid_or_not(traced_runs: dict[str, Traced]) -> None:
     # Path B: refit calls at the first session of the period (03-05) and the last session
     # of each ISO week (03-06, 03-13; 03-20 is the calendar's last session, never picked).
