@@ -41,6 +41,10 @@ Amended: 2026-12-15 ([#113](https://github.com/alphachain-trading/windtunnel/iss
 the Risk manager also sees the intent books of the run's strategies, by strategy ID,
 at decision time.
 
+Amended: 2026-12-16 ([#320](https://github.com/alphachain-trading/windtunnel/issues/320)):
+a gross exposure cap and a per-intent cap are decided (Risk manager ExposureLimits) and
+leave the open points; net exposure and position count caps stay open.
+
 ## Context
 
 [#7](https://github.com/alphachain-trading/windtunnel/issues/7) asks where sizing,
@@ -271,7 +275,9 @@ the blotter and the audit trail are also Stage 1.
 - Rules out: strategies sending orders or quantities, a Risk manager that
   enlarges or reshapes an intent, partial vetoes of an intent's legs, and the Engine
   knowing intents.
-- Open points, not decided here: gross and net exposure caps; per-instrument limits
+- Open points, not decided here: net exposure caps (a gross exposure cap and a per-intent
+  cap: ExposureLimits, [#320](https://github.com/alphachain-trading/windtunnel/issues/320));
+  per-instrument limits
   with real leg weights; position count caps; group or sector exposure; correlation and
   dependency checks; a drawdown kill switch, which needs a Risk manager that creates
   exits ([#38](https://github.com/alphachain-trading/windtunnel/issues/38)); volatility
