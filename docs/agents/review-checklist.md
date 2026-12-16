@@ -94,8 +94,12 @@ items marked I; reviewer pass B checks sections B and C and all windtunnel items
 4. Golden references are regenerated only by the owner (ADR 0007); afterwards check that
    `local_modules[].commit` is a branch commit and that only the files expected for the
    reason changed (#67, #213, #224).
-5. [I] Mutation probes through `scripts/mutation_probe.py` (#144: stale bytecode after an
-   in-place probe).
+5. [I] Mutation probes in a worktree with its own environment (an autopilot run's worktree
+   is one, #316), from a committed state: edit one place, then `git diff`,
+   `PYTHONDONTWRITEBYTECODE=1 python -m pytest -q --tb=line -rfE <targets>` and
+   `git restore <file>`; `git status` is clean afterwards. The diff and pytest's output go
+   into the PR unchanged (#356 D1). Bytecode stays off: a same-size change restored within
+   the same second left its bytecode behind (#144).
 6. [I] The gate runs under bash with `set -o pipefail`; `git rebase --exec` runs `sh`, so
    wrap it in `bash -c '…'` (#41, #221).
 7. [P] Known answers on random paths: check that the case separates the fault variants

@@ -11,9 +11,12 @@
 
 ## Evidence
 <!-- Tests that pin the new behaviour; mutation probes with the observed failures
-     (run each with `python scripts/mutation_probe.py <file> <old> <new> <target>...`
-     and paste its output); every test added for a fix or guard, shown to fail with the
-     fix reverted (observed failure here); fingerprint of demos/first_run before and
+     (run each in a worktree with its own environment, from a committed state: edit one
+     place, then `git diff`,
+     `PYTHONDONTWRITEBYTECODE=1 python -m pytest -q --tb=line -rfE <targets>` and
+     `git restore <file>`, with `git status` clean afterwards; paste the diff and
+     pytest's output unchanged); every test added for a fix or guard, shown to fail with
+     the fix reverted (observed failure here); fingerprint of demos/first_run before and
      after, both values as printed. -->
 
 ## Merge danger
