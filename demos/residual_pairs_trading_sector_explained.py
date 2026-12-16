@@ -158,7 +158,8 @@ DECISION = ["session", "first_leg", "second_leg"]
 # `EC` (equity common) at 2025-12-31, SPY as the market and XLF as the sector factor, on
 # the XNYS calendar, from 2014-10-01 to 2025-12-31. `demos/financials_snapshot.py` builds it
 # and states the selection rule; this request equals its request, so the snapshot is
-# found and reused. The history holds 317 sessions up to and including the period start,
+# found and reused. The history holds 317 sessions up to and including the period start
+# (printed below),
 # counted as in ADR 0005 and the glossary's Minimum history, and the strategy's minimum
 # history is max(200 + 1, 100, 100) = 201, so the first refit of the period can be valid
 # (D3 on #317).
@@ -198,6 +199,8 @@ if snapshot_id is None:
 snapshot = read_snapshot(data_root.snapshot_store, snapshot_id)
 closes = snapshot.bars.to_pandas().pivot(index="session", columns="instrument", values="close")
 print(f"snapshot ID: {snapshot_id}")
+history_sessions = int((closes.index <= PERIOD_START).sum())
+print(f"history sessions up to and including the period start: {history_sessions}")
 
 fig_closes = Figure(figsize=(10, 5), layout="constrained")
 ax = fig_closes.subplots()
@@ -347,6 +350,7 @@ print(f"run directory: {run_dir}")
 # shows how often the test passes in this data. #210 evaluates these values.
 
 # %%
+selected_tests = cointegration[cointegration["selected"].eq(True)]
 tested = cointegration[cointegration["p_value"].notna()]
 passes = tested[tested["p_value"] <= float(MAX_P_VALUE)]
 per_refit = (
@@ -354,7 +358,7 @@ per_refit = (
         {
             "tested": tested.groupby("session").size(),
             "passing": passes.groupby("session").size(),
-            "selected": cointegration[cointegration["selected"].eq(True)].groupby("session").size(),
+            "selected": selected_tests.groupby("session").size(),
         }
     )
     .reindex(cointegration["session"].unique(), fill_value=0)
@@ -374,10 +378,7 @@ print(
 
 times_selected = np.full((len(ELIGIBLE), len(ELIGIBLE)), np.nan)
 selected_counts = (
-    cointegration[cointegration["selected"].eq(True)]
-    .groupby(["first_leg", "second_leg"])
-    .size()
-    .reset_index(name="count")
+    selected_tests.groupby(["first_leg", "second_leg"]).size().reset_index(name="count")
 )
 for first, second, count in zip(
     selected_counts["first_leg"],
@@ -423,9 +424,10 @@ fig_selection  # noqa: B018  # the cell's output in Jupyter
 #   and its reason is recorded as `unsizable_reason`.
 #
 # A priori, for an intent of 10000 gross notional: commission 4 x 1.00 minimum, slippage
-# 2 bps x 20000 traded = 4.00, borrow 0.003 x 5000 x 30/360 = 1.25, so about 9.25 in all;
-# with `min_gain_cost_ratio` 2 the filter passes if the gain exceeds about 18.50. Whether
-# the filter binds through the ratio or through sizing is read off the counts below.
+# 2 bps x 20000 traded = 4.00, borrow 0.003 x 5000 x 30/360 = 1.25 (a short leg of 5000, that
+# is at |β| = 1), so about 9.25 in all; with `min_gain_cost_ratio` 2 the filter passes if
+# the gain exceeds about 18.50. Whether the filter binds through the ratio or through sizing
+# is read off the counts below.
 #
 # The records of the three kinds are joined on (`session`, `first_leg`, `second_leg`), never by
 # row position. The values were set up front; #210 sweeps them.
@@ -434,22 +436,23 @@ fig_selection  # noqa: B018  # the cell's output in Jupyter
 conditions = {kind: trace(kind) for kind in ("z_threshold", "z_reversal", "cost_filter")}
 for kind, table in conditions.items():
     assert not table.duplicated(DECISION).any(), kind
-passed = pd.concat(
-    {kind: table.set_index(DECISION)["passed"].astype(bool) for kind, table in conditions.items()},
+indexed = {kind: table.set_index(DECISION) for kind, table in conditions.items()}
+condition_passed = pd.concat(
+    {kind: table["passed"].astype(bool) for kind, table in indexed.items()},
     axis=1,
 )
-assert not passed.isna().any().any(), "every kind has the same decisions"
-gate = passed[passed["z_threshold"]]
+assert not condition_passed.isna().any().any(), "every kind has the same decisions"
+gate = condition_passed[condition_passed["z_threshold"]]
 failed_at_threshold = (
     (~gate[["z_reversal", "cost_filter"]]).sum().rename("failed at a z_threshold pass")
 )
-summary = pd.DataFrame({"evaluations": passed.count(), "passes": passed.sum()}).assign(
-    failed_at_threshold=failed_at_threshold
-)
+summary = pd.DataFrame(
+    {"evaluations": condition_passed.count(), "passes": condition_passed.sum()}
+).assign(failed_at_threshold=failed_at_threshold)
 print(summary.to_string())
-print(f"all three passed: {int(passed.all(axis=1).sum())}")
+print(f"all three passed: {int(condition_passed.all(axis=1).sum())}")
 
-cost_filter = conditions["cost_filter"].set_index(DECISION)
+cost_filter = indexed["cost_filter"]
 unsizable = cost_filter.loc[gate.index, "unsizable_reason"].dropna()
 print(
     f"cost_filter failed at a z_threshold pass: {int((~gate['cost_filter']).sum())}, "
@@ -459,7 +462,7 @@ print("unsizable_reason:", unsizable.value_counts().to_dict())
 
 at_gate = pd.DataFrame(
     {
-        "decline": conditions["z_reversal"].set_index(DECISION).loc[gate.index, "decline"],
+        "decline": indexed["z_reversal"].loc[gate.index, "decline"],
         "gain_cost_ratio": cost_filter.loc[gate.index, "gain_cost_ratio"],
     }
 )
@@ -526,14 +529,15 @@ opens = audit[audit["lifecycle"] == "open"].merge(leg_pairs, on=["intent_id", "s
 opens["first_leg"] = [pair[0] for pair in opens["pair"]]
 opens["second_leg"] = [pair[1] for pair in opens["pair"]]
 opens["candidate"] = [CANDIDATE_INDEX[pair] for pair in opens["pair"]]
-first_close = audit[audit["lifecycle"] == "close"].groupby("intent_id")["session"].min()
+close_rows = audit[audit["lifecycle"] == "close"]
+first_close_session = close_rows.groupby("intent_id")["session"].min()
 passed_opens = opens[opens["fate"] == "passed"]
 print("fates of the opens:", opens["fate"].value_counts().to_dict())
 
 decisions = pd.Index(sorted(signal["session"].unique()))
 active = pd.Series(0, index=decisions)
 for intent_id, opened in zip(passed_opens["intent_id"], passed_opens["session"], strict=True):
-    ended = first_close.get(intent_id)
+    ended = first_close_session.get(intent_id)
     active += (decisions >= opened) & (True if ended is None else decisions < ended)
 positions = pd.DataFrame(
     [
@@ -574,6 +578,11 @@ fig_active  # noqa: B018  # the cell's output in Jupyter
 # > everything passed before it. Under a binding `ExposureLimits` cap, the order of
 # > `eligible` in the run config decides which pair is vetoed, not the signal strength:
 # > the pairs of a decision are processed in candidate-pair order (D9 on #319).
+#
+# In detail (`ExposureLimits.review`): the closes and reductions of the decision, which need
+# no decision, are applied to the positions first, whatever their order; only the records
+# that need a decision, the `open`s here, are checked one after the other in processing
+# order, each against the positions so far plus every record passed before it.
 #
 # The first table lists every vetoed `open`: session, pair, candidate index, |z| at the
 # decision (trace `signal`) and the reason. The second holds the sessions where an `open`
@@ -655,8 +664,8 @@ fig_veto  # noqa: B018  # the cell's output in Jupyter
 # here is tuned on them.
 
 # %%
-first_closes = audit[audit["lifecycle"] == "close"].groupby("intent_id", sort=False).first()
-print("exit reasons per intent:", first_closes["exit_reason"].value_counts().to_dict())
+first_close_rows = close_rows.groupby("intent_id", sort=False).first()
+print("exit reasons per intent:", first_close_rows["exit_reason"].value_counts().to_dict())
 
 pnl = pd.DataFrame(
     [
@@ -758,7 +767,7 @@ print(f"z-score consistent at {len(checked)} opens, largest relative difference 
 # or the period change. A new parameter gives a new run ID and a new run; the snapshot is
 # reused unless the instruments or the period change. Ideas:
 #
-# - `MAX_P_VALUE = Decimal("0.0011")` (and the same in `PAIR_SELECTION`), the Bonferroni
+# - `MAX_P_VALUE = Decimal("0.0011")`, the Bonferroni
 #   threshold 0.05/45: far fewer pairs pass, so far fewer opens and vetoes (cell 3).
 # - `MAX_GROSS_EXPOSURE = "50000"`: the cap admits all five pairs at once; look at cell 6.
 # - `ELIGIBLE` in another order: the first leg of a pair and the veto order change (D2 on

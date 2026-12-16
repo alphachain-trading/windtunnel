@@ -286,7 +286,8 @@ _SECTOR_BETA: Final = 1.5
 _SECTOR_PHI: Final = 0.5 ** (1 / 2)
 _SECTOR_INNOVATION_SD: Final = 0.003
 _SECTOR_STEP_SD: Final = 0.02
-_SECTOR_JUMP_START, _SECTOR_JUMP_EVERY = 400, 63
+_SECTOR_JUMP_START: Final = 400
+_SECTOR_JUMP_EVERY: Final = 63
 _SECTOR_JUMPS: Final = (4.0, 4.5, 5.0, 5.5, 6.0)  # in stationary standard deviations, per pair
 _SECTOR_BASE: Final = {"BRK-B": 20000.0}  # every other ticker starts at 100
 
