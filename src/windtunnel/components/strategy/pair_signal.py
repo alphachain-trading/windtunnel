@@ -583,6 +583,9 @@ class PairSignal[F: FittedState]:
         for e in ctx.intent_book.values():
             if e.status is IntentStatus.ACTIVE:
                 active.setdefault(self._opened[e.intent_id].fitted.pair, []).append(e)
+        # Every active intent is on a candidate pair; otherwise no pair would exit, unwind or
+        # be blocked by it.
+        assert active.keys() <= set(self._pairs)
         intents: list[Intent] = []
         for pair in self._pairs:
             intents.extend(self._decide_pair(ctx, pair, active.get(pair, ()), levels_of))
