@@ -363,6 +363,11 @@ vetoes each intent as a whole, with a recorded reason. It never increases a targ
 flips a direction, changes legs or touches a `close` or a reducing `update`.
 _Avoid_: risk engine, risk model
 
+**Gross exposure**:
+The sum over instruments of the absolute market value of the portfolio's net position,
+|position| × price: the long market value plus the absolute short market value.
+One intent's Σ |quantity| × price over its legs is its gross notional, not its gross exposure.
+
 **Netting**:
 The fixed step that turns, per approved intent and leg, the end state minus the
 intent's filled quantity (for a `close`, minus the filled quantity) into allocations,
