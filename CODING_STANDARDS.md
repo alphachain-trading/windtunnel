@@ -20,8 +20,8 @@ removed.
    instead of relying on which method a caller invokes first.
 5. Queries have no side effects; derived state (status, book, feedback) is recomputed from
    recorded facts.
-6. No defaults in run config or components (ADR 0004); an optional component parameter
-   becomes a subclass with a required parameter.
+6. No defaults in run config or components (ADR 0004); a variant of a component's
+   behaviour is a `kind` with its own required parameters, not an optional parameter.
 7. No code for a case that is not shown to be reachable. If a decision depends on "if X
    happens", show in the code that X can happen; otherwise drop the decision.
 8. No optimisation without a measurement. Estimate the order of magnitude per run and per
