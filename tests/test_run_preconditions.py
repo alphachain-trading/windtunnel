@@ -35,10 +35,9 @@ from tests.test_walking_skeleton import (
     make_config,
     visible_entries,
 )
-from windtunnel.kernel import Instrument, RunConfig, Session, StrategyEntry
+from windtunnel.kernel import Instrument, RunConfig, Session, StrategyEntry, canonical_json
 from windtunnel.run import RunError, run
 from windtunnel.snapshot import Bar, SnapshotError
-from windtunnel.snapshot.manifest import canonical_bytes
 from windtunnel.snapshot.schema import SNAPSHOT_SCHEMA_VERSION
 
 SUNDAY = Session(date(2026, 3, 1))  # before S0
@@ -148,7 +147,7 @@ def reid_with_changed_manifest(
     source = snapshot_dir(data_root, snapshot_id)
     raw: dict[str, Any] = json.loads((source / "manifest.json").read_bytes())
     change(raw)
-    data = canonical_bytes(raw)
+    data = canonical_json(raw)
     new_id = hashlib.sha256(data).hexdigest()
     target = source.parent / new_id
     target.mkdir()

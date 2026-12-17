@@ -3,6 +3,7 @@
 See docs/adr/0008-architecture.md
 """
 
+from windtunnel.kernel.canonical_json import JsonValue, canonical_json
 from windtunnel.kernel.fill import Fill
 from windtunnel.kernel.fill_convention import FillConvention, FillSlot, PriceField
 from windtunnel.kernel.instrument import Instrument
@@ -27,7 +28,6 @@ from windtunnel.kernel.run_config import (
     CONFIG_SCHEMA_VERSION,
     ComponentConfig,
     InitialCapital,
-    JsonValue,
     ParamValue,
     RefitSchedule,
     RunConfig,
@@ -117,6 +117,7 @@ __all__ = [
     "StrategyEntry",
     "TraceFieldType",
     "TraceSchema",
+    "canonical_json",
     "canonical_run_config",
     "check_param_keys",
     "check_trace_kinds",

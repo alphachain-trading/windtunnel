@@ -15,9 +15,8 @@ from typing import Any
 
 import pyarrow as pa
 
-from windtunnel.kernel import Instrument, Session
+from windtunnel.kernel import Instrument, JsonValue, Session
 from windtunnel.snapshot import schema
-from windtunnel.snapshot.manifest import JsonValue
 
 type _Row = Mapping[str, Any]
 

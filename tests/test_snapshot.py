@@ -28,7 +28,7 @@ from tests.schema_pins import (
     pin_message,
 )
 from tests.synthetic_paths import constant, gap
-from windtunnel.kernel import Instrument, Session
+from windtunnel.kernel import Instrument, Session, canonical_json
 from windtunnel.snapshot import (
     Bar,
     CalendarParameters,
@@ -52,7 +52,6 @@ from windtunnel.snapshot import (
     write_snapshot,
 )
 from windtunnel.snapshot import writer as snapshot_writer
-from windtunnel.snapshot.manifest import canonical_bytes
 
 # Friday before, and Monday to Wednesday after the start of US daylight saving time
 # (2026-03-08), so the UTC close moves from 21:00 to 20:00.
@@ -258,7 +257,7 @@ def test_id_is_recomputable_from_the_stored_manifest(store: Path) -> None:
     data = (store / snapshot_id / "manifest.json").read_bytes()
 
     assert hashlib.sha256(data).hexdigest() == snapshot_id
-    assert canonical_bytes(json.loads(data)) == data
+    assert canonical_json(json.loads(data)) == data
     manifest = read_snapshot(store, snapshot_id).manifest
     assert isinstance(manifest.creation_nonce, UUID)
     for name, digest in manifest.file_hashes.items():
@@ -345,7 +344,7 @@ def _rewrite_manifest(
     source = store / snapshot_id
     raw = json.loads((source / "manifest.json").read_bytes())
     change(raw)
-    data = canonical_bytes(raw)
+    data = canonical_json(raw)
     new_id = hashlib.sha256(data).hexdigest()
     target = store / new_id
     target.mkdir()

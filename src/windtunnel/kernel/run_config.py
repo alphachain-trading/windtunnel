@@ -8,7 +8,6 @@ component's own `normalize_params` before it computes the canonical form (decisi
 
 from __future__ import annotations
 
-import json
 import math
 import re
 from collections.abc import Mapping
@@ -19,6 +18,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Final
 
+from windtunnel.kernel.canonical_json import JsonValue, canonical_json
 from windtunnel.kernel.fill_convention import FillConvention
 from windtunnel.kernel.instrument import Instrument
 from windtunnel.kernel.price import CASH_QUANTUM
@@ -37,9 +37,6 @@ _STRATEGY_ID = re.compile(r"[a-z][a-z0-9_]*")
 type ParamValue = (
     bool | int | float | Decimal | str | date | tuple[ParamValue, ...] | Mapping[str, ParamValue]
 )
-
-# A JSON value as the canonical form writes it.
-type JsonValue = bool | int | float | str | list[JsonValue] | dict[str, JsonValue] | None
 
 
 class RunConfigError(ValueError):
@@ -322,10 +319,4 @@ def canonical_run_config(config: RunConfig) -> bytes:
     Expects component parameters already normalized by Run. The run config ID is its
     SHA-256; `run_config.json` holds exactly these bytes.
     """
-    return json.dumps(
-        _run_config_json(config),
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    ).encode("utf-8")
+    return canonical_json(_run_config_json(config))
