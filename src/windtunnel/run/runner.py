@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import json
 import logging
 import platform
 import socket
@@ -32,6 +31,7 @@ from windtunnel.decision_pipeline import DecisionPipeline, PortfolioConstruction
 from windtunnel.kernel import (
     ComponentConfig,
     Instrument,
+    JsonValue,
     LedgerCashRow,
     Provenance,
     ResultTables,
@@ -40,7 +40,7 @@ from windtunnel.kernel import (
     RunOutcome,
     RunResult,
     StrategyEntry,
-    canonical_run_config,
+    canonical_json,
 )
 from windtunnel.order_management import InMemoryOrderManagement
 from windtunnel.persistence import (
@@ -56,7 +56,7 @@ from windtunnel.run.backend_registry import BACKENDS, BackendClass
 from windtunnel.run.data_root import ResolvedDataRoot, resolve_data_root
 from windtunnel.run.errors import RunError
 from windtunnel.run.logs import run_logging
-from windtunnel.run.normalization import normalize_run_config, resolve_component
+from windtunnel.run.normalization import normalize_run_config, resolve_component, run_config_id
 from windtunnel.run.preconditions import check_preconditions
 from windtunnel.run.provenance import local_modules_loaded_since, record_provenance
 from windtunnel.snapshot import Snapshot, read_snapshot
@@ -111,24 +111,18 @@ class CompletedRun:
     outcome: RunOutcome
 
 
-def _sha256_json(value: object) -> str:
-    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
 def _run_id(run_config_id: str, provenance: Provenance) -> str:
     """SHA-256 of the canonical (run config ID, code identity, environment) (ADR 0004).
 
     The environment is encoded as in `provenance.json`, so the run ID can be recomputed
     from a stored run result; retrieval metadata is not part of it.
     """
-    return _sha256_json(
-        {
-            "run_config_id": run_config_id,
-            "code_identity": provenance.code_identity,
-            "environment": dataclasses.asdict(provenance.environment),
-        }
-    )
+    value: JsonValue = {
+        "run_config_id": run_config_id,
+        "code_identity": provenance.code_identity,
+        "environment": dataclasses.asdict(provenance.environment),
+    }
+    return hashlib.sha256(canonical_json(value)).hexdigest()
 
 
 def _component_modules(config: RunConfig) -> list[str]:
@@ -210,12 +204,12 @@ def run(
     """
     _check_trace_option(trace, on_existing_run)
     resolved = resolve_data_root(data_root)
+    config_id = run_config_id(config)
     config = normalize_run_config(config)
     # normalize_run_config checked the backend, so the lookup cannot fail.
     backend = BACKENDS[config.backend]
-    run_config_id = hashlib.sha256(canonical_run_config(config)).hexdigest()
     provenance, loaded_at_start = record_provenance(_component_modules(config))
-    run_id = _run_id(run_config_id, provenance)
+    run_id = _run_id(config_id, provenance)
     started_at = datetime.now(UTC).strftime(STARTED_AT_FORMAT)
     started = time.monotonic()
     log_path = resolved.logs_dir / f"{run_id}-{started_at}.log" if log_file else None
@@ -223,7 +217,7 @@ def run(
         _logger.info(
             "run started: run ID %s, run config ID %s, snapshot ID %s",
             run_id,
-            run_config_id,
+            config_id,
             config.snapshot_id,
         )
         _logger.info("data root %s", resolved)
@@ -237,7 +231,7 @@ def run(
                 config,
                 resolved,
                 backend,
-                run_config_id,
+                config_id,
                 run_id,
                 provenance,
                 loaded_at_start,

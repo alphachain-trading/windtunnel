@@ -25,12 +25,12 @@ from typing import Any, Final
 
 import pyarrow as pa
 
-from windtunnel.persistence.canonical_json import canonical_json
+from windtunnel.kernel import JsonValue, canonical_json
 from windtunnel.persistence.errors import DuplicateKeyError, PersistenceError
 
 _MAX_EXAMPLES: Final = 5
 
-type _Encoder = Callable[[Any], object]
+type _Encoder = Callable[[Any], JsonValue]
 
 
 def _decimal_encoder(scale: int) -> _Encoder:
@@ -84,7 +84,7 @@ def table_digest(name: str, table: pa.Table, key: Sequence[str]) -> str:
     ordered = sorted(zip(keys, rows, strict=True), key=lambda pair: _sort_key(pair[0]))
     digest = hashlib.sha256()
     for _, row in ordered:
-        line = [
+        line: list[JsonValue] = [
             None if row[field.name] is None else encode(row[field.name])
             for field, encode in zip(table.schema, encoders, strict=True)
         ]

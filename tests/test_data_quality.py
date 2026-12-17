@@ -17,7 +17,7 @@ import pytest
 from tests.synthetic_paths import constant, gap
 from tests.synthetic_snapshots import build_snapshot
 from tests.test_snapshot import make_request
-from windtunnel.kernel import Instrument, Session
+from windtunnel.kernel import Instrument, Session, canonical_json
 from windtunnel.snapshot import (
     Bar,
     Category,
@@ -31,7 +31,6 @@ from windtunnel.snapshot import (
     synthetic,
     write_snapshot,
 )
-from windtunnel.snapshot.manifest import canonical_bytes
 
 AAA = Instrument("AAA")
 BBB = Instrument("BBB")
@@ -279,7 +278,7 @@ def test_a_tampered_report_fails_the_hash_check(store: Path) -> None:
     # Still a valid report.
     raw["instruments"]["AAA"]["gaps"]["count"] = 1
     path.chmod(path.stat().st_mode | stat.S_IWUSR)
-    path.write_bytes(canonical_bytes(raw))
+    path.write_bytes(canonical_json(raw))
 
     with pytest.raises(
         SnapshotError, match=r"data_quality\.json does not match its hash in the manifest"

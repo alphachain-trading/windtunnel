@@ -53,9 +53,9 @@ from windtunnel.kernel import (
     RunOutcome,
     RunResult,
     Session,
+    canonical_json,
     canonical_run_config,
 )
-from windtunnel.persistence.canonical_json import canonical_json
 from windtunnel.persistence.errors import (
     FingerprintMismatchError,
     OffScaleDecimalError,

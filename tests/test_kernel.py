@@ -28,6 +28,7 @@ from windtunnel.kernel import (
     RunMetadata,
     Session,
     StrategyEntry,
+    canonical_json,
     canonical_run_config,
     price_from_float,
 )
@@ -86,6 +87,14 @@ class TestPriceFromFloat:
     def test_non_finite_is_an_error(self, value: float) -> None:
         with pytest.raises(ValueError, match="finite"):
             price_from_float(value)
+
+
+class TestCanonicalJson:
+    def test_canonical_json_sorts_keys_compacts_and_writes_utf8_unescaped(self) -> None:
+        # "é" is U+00E9: raw UTF-8 bytes C3 A9, not the escape \u00e9 and not Latin-1 E9.
+        assert (
+            canonical_json({"b": "é", "a": [1, 0.5, None]}) == b'{"a":[1,0.5,null],"b":"\xc3\xa9"}'
+        )
 
 
 class TestCanonicalForm:

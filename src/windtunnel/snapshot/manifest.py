@@ -17,7 +17,7 @@ from types import MappingProxyType
 from typing import Any
 from uuid import UUID
 
-from windtunnel.kernel import Instrument, Session
+from windtunnel.kernel import Instrument, JsonValue, Session, canonical_json
 from windtunnel.snapshot import schema
 from windtunnel.snapshot.errors import SnapshotError
 from windtunnel.snapshot.request import (
@@ -31,8 +31,6 @@ from windtunnel.snapshot.request import (
     SyntheticParameters,
     YfinanceParameters,
 )
-
-type JsonValue = bool | int | float | str | list[JsonValue] | dict[str, JsonValue] | None
 
 
 @dataclass(frozen=True)
@@ -63,13 +61,6 @@ class Manifest:
         object.__setattr__(self, "created_at", self.created_at.astimezone(UTC))
 
 
-def canonical_bytes(value: JsonValue) -> bytes:
-    """Encode a JSON value in the canonical form."""
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
-    ).encode("utf-8")
-
-
 def snapshot_id_of(manifest_bytes: bytes) -> str:
     """The snapshot ID: the SHA-256 of the canonical manifest bytes."""
     return hashlib.sha256(manifest_bytes).hexdigest()
@@ -77,7 +68,7 @@ def snapshot_id_of(manifest_bytes: bytes) -> str:
 
 def manifest_bytes(manifest: Manifest) -> bytes:
     """The canonical bytes of a manifest, exactly as stored in `manifest.json`."""
-    return canonical_bytes(_manifest_to_json(manifest))
+    return canonical_json(_manifest_to_json(manifest))
 
 
 def has_current_schema_version(data: bytes) -> bool:

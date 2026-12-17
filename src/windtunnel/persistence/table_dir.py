@@ -16,12 +16,12 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from windtunnel.persistence.canonical_json import canonical_json
+from windtunnel.kernel import JsonValue, canonical_json
 from windtunnel.persistence.errors import PersistenceError
 
 MANIFEST_FILE: Final = "manifest.json"
@@ -58,7 +58,7 @@ def write_table_dir(
         # created under the umask like the rest of the run directory.
         temporary.chmod(final.parent.stat().st_mode & 0o777)
         pq.write_table(table, temporary / DATA_FILE)
-        (temporary / MANIFEST_FILE).write_bytes(canonical_json(dict(manifest)))
+        (temporary / MANIFEST_FILE).write_bytes(canonical_json(cast(JsonValue, dict(manifest))))
         try:
             temporary.rename(final)
         except OSError as error:
