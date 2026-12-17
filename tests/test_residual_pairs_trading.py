@@ -1118,7 +1118,7 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
         ),
         (
             {"factor_model": factor_model(factors=["MKT", "BBB"])},
-            "factor_model: factors must not hold a leg of the pair ('BBB', 'AAA'), "
+            "factor_model: factors must not hold any of the eligible instruments ('BBB', 'AAA'), "
             "got ('MKT', 'BBB')",
         ),
         (
@@ -1187,7 +1187,7 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
         ),
         (
             {"factor_model": ols_factor_model(factors=["MKT", "BBB"])},
-            "factor_model: factors must not hold a leg of the pair ('BBB', 'AAA'), "
+            "factor_model: factors must not hold any of the eligible instruments ('BBB', 'AAA'), "
             "got ('MKT', 'BBB')",
         ),
         # Two wrong values of "wls": the message of `half_life`, as before #286.

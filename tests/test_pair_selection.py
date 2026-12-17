@@ -740,7 +740,8 @@ REFUSED = {
     ),
     "a factor": (
         selection(eligible=["ZZ", "MKT"]),
-        "factor_model: factors must not hold a leg of the pair ('ZZ', 'MKT'), got ('MKT',)",
+        "factor_model: factors must not hold any of the eligible instruments ('ZZ', 'MKT'), "
+        "got ('MKT',)",
     ),
     "not an array": (
         selection(eligible="ZZ"),
