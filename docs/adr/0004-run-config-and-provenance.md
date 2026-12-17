@@ -243,7 +243,8 @@ trade: a buy fills at reference price · (1 + bps / 10⁴), a sell at reference 
 
 **File format.** A run config is written in TOML (comments; no null, which fits "no
 defaults"; read by the standard library's `tomllib`). Python code as a run config is
-excluded, because it cannot be serialized canonically. A complete example, run by a test, is the [run config of the golden run `stage2`](/tests/fixtures/golden/stage2/run_config.toml).
+excluded, because it cannot be serialized canonically. A complete example, run by a test,
+is the [run config of the golden run `stage2`](/tests/fixtures/golden/stage2/run_config.toml).
 
 **Canonical form.** The run config ID is computed from the validated, normalized model,
 not from the file's bytes: JSON with sorted keys, no whitespace, UTF-8; `Decimal` as a
