@@ -1,4 +1,4 @@
-"""The canonical JSON encoding: one encoder for everything windtunnel stores or hashes.
+"""The canonical JSON encoding of the stored manifests, run config, provenance, fingerprint and IDs.
 
 Sorted keys, no whitespace, UTF-8, floats in their shortest round-trip form, NaN and
 infinity refused (ADR 0004, Canonical form; ADR 0002, Identity; ADR 0006, Layout and
