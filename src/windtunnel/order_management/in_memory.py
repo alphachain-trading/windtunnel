@@ -1,11 +1,11 @@
 """The in-memory Order management of one run (ADR 0003, Order management).
 
-One complete fill per order; partial fills are #42. Filled quantities and statuses are derived
-here from allocation outcomes, crossed and market, and the audit trail (decision 2 on
-#59, D11 on #61), so the pipeline and the intent book share one count. The commission
-lines of each fill come from Portfolio accounting through the Engine (D1 on #60, D2 on
-#61); the Engine triggers the settlement of internal crosses and supplies the reference
-price (D1 on #61).
+One complete fill per order; partial fills are open (#42). Filled quantities and
+statuses are derived here from allocation outcomes, crossed and market, and the audit
+trail (decision 2 on #59, D11 on #61), so the pipeline and the intent book share one
+count. The commission lines of each fill come from Portfolio accounting through the
+Engine (D1 on #60, D2 on #61); the Engine triggers the settlement of internal crosses
+and supplies the reference price (D1 on #61).
 """
 
 from __future__ import annotations

@@ -203,9 +203,8 @@ class SnapshotRequest:
 
     `period_start` and `period_end` are the first and last session the data covers, a
     run's history before its period start included. They are not the run's period
-    (glossary: Period); #368 renames them. `source_parameters` holds the source's own
-    typed parameters; its type is the tag that gives `source`. Instruments are stored
-    sorted.
+    (glossary: Period); see #368. `source_parameters` holds the source's own typed
+    parameters; its type is the tag that gives `source`. Instruments are stored sorted.
     """
 
     instruments: tuple[Instrument, ...]
