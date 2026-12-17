@@ -8,6 +8,7 @@ from decimal import Decimal
 from types import MappingProxyType
 from typing import Final, Protocol
 
+from windtunnel.decision_pipeline.gross import gross_notional
 from windtunnel.decision_pipeline.portfolio_construction import PortfolioConstruction, Target
 from windtunnel.decision_pipeline.sizing_checks import check_sized
 from windtunnel.kernel import Instrument, PortfolioView
@@ -93,12 +94,6 @@ class PipelineCostEstimate:
         for instrument in instruments:
             if instrument not in prices:
                 return RejectedUnsizable(f"no close for {instrument} at decision time")
-        gross = sum(
-            (
-                abs(quantity) * prices[instrument]
-                for instrument, quantity in result.quantities.items()
-            ),
-            Decimal(0),
-        )
+        gross = gross_notional(result.quantities, prices)
         cost = self._round_trip_cost(result.quantities, prices, holding_days)
         return RoundTripEstimate(cost=cost, gross_notional=gross)

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 
-from windtunnel.decision_pipeline import ProposedOrder
+from windtunnel.decision_pipeline import ProposedOrder, gross_exposure, gross_notional
 from windtunnel.kernel import (
     Instrument,
     ParamValue,
@@ -106,6 +106,7 @@ class ExposureLimits:
                 proposed.target.quantities,
                 prices,
                 self._max_intent_gross_notional,
+                gross_notional,
                 "intent gross notional {value} exceeds max_intent_gross_notional {cap}",
             )
             if veto is None:
@@ -115,6 +116,7 @@ class ExposureLimits:
                     candidate,
                     prices,
                     self._max_gross_exposure,
+                    gross_exposure,
                     "gross exposure {value} after this intent exceeds max_gross_exposure {cap}",
                 )
                 if veto is None:
@@ -132,19 +134,16 @@ def _cap_veto(
     quantities: Mapping[Instrument, int],
     prices: Mapping[Instrument, Decimal],
     cap: Decimal,
+    gross: Callable[[Mapping[Instrument, int], Mapping[Instrument, Decimal]], Decimal],
     reason: str,
 ) -> Vetoed | None:
-    """A veto if the gross value of the nonzero `quantities` exceeds `cap`, or if an
-    instrument has no close. `reason` has the placeholders `{value}` and `{cap}`."""
+    """A veto if `gross` of the nonzero `quantities` exceeds `cap`, or if an instrument
+    has no close. `reason` has the placeholders `{value}` and `{cap}`."""
     held = {i: q for i, q in quantities.items() if q != 0}
     absent = sorted(i for i in held if i not in prices)
     if absent:
         return Vetoed(f"no close for {', '.join(absent)} at decision time")
-    value = _gross(held, prices)
+    value = gross(held, prices)
     if value > cap:
         return Vetoed(reason.format(value=value, cap=cap))
     return None
-
-
-def _gross(quantities: Mapping[Instrument, int], prices: Mapping[Instrument, Decimal]) -> Decimal:
-    return sum((abs(q) * prices[i] for i, q in quantities.items()), start=Decimal(0))
