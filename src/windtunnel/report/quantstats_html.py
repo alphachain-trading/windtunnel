@@ -34,7 +34,7 @@ import matplotlib.dates  # registers matplotlib's converters before the snapshot
 import matplotlib.units
 import pandas as pd
 
-from windtunnel.analysis import EquityCurveRow, initial_capital, read_equity_curve
+from windtunnel.analysis import EquityCurveRow, read_equity_curve
 from windtunnel.persistence import read_run_result
 from windtunnel.report.errors import ReportError
 
@@ -131,7 +131,7 @@ def write_report(run_dir: Path) -> Path:
     """
     rows = read_equity_curve(run_dir)
     stored = read_run_result(run_dir)
-    returns = _checked_returns(run_dir, rows, initial_capital(stored, run_dir))
+    returns = _checked_returns(run_dir, rows)
     reports = run_dir / REPORTS_DIR
     reports.mkdir(exist_ok=True)
     target = reports / REPORT_FILE
@@ -158,19 +158,16 @@ def write_report(run_dir: Path) -> Path:
     return target
 
 
-def _checked_returns(
-    run_dir: Path, rows: tuple[EquityCurveRow, ...], capital: Decimal
-) -> tuple[Decimal, ...]:
+def _checked_returns(run_dir: Path, rows: tuple[EquityCurveRow, ...]) -> tuple[Decimal, ...]:
     """The daily returns of `rows`; fails on the first session whose return is null or -1
     or less (D3 on #177)."""
     refusal = f"{run_dir}: the report refuses a run whose equity falls to or below zero"
     returns: list[Decimal] = []
     for row in rows:
-        if row.daily_return is None:
-            # Only the first session can hold the first refused return as a null one: a
-            # later null follows a session whose equity is <= 0, which is already refused.
-            raise ReportError(f"{refusal}: session {row.session}, initial capital {capital}")
-        if row.daily_return <= -1:
+        # A null return follows a session whose equity is <= 0; with a positive initial
+        # capital that session's return is already -1 or less and refused, so a null return
+        # is never the first refused one.
+        if row.daily_return is None or row.daily_return <= -1:
             raise ReportError(f"{refusal}: session {row.session}, equity {row.equity}")
         returns.append(row.daily_return)
     return tuple(returns)
