@@ -56,3 +56,23 @@ removed.
     belong in their ADR, not only in docstrings.
 16. Every stored format (snapshot, run config, run result, each artifact kind) has a test that
     pins its layout to its version number, like `test_the_result_schema_is_pinned_to_its_version`.
+
+## Notebooks and demos
+
+17. An explained notebook is a tutorial for a user learning the strategy, not a research
+    log: it shows how to run the strategy and how to read its results.
+18. No references to milestones, issues, PRs, commits, ADRs or decision numbers in
+    notebooks or other demo code; those stay on GitHub. Glossary terms are fine.
+19. One idea per sentence; short sentences, plain words.
+20. Each markdown cell says in 2–5 sentences what the next code cell does and what to look
+    for in its output, in varied wording. A sequence of steps is a numbered list, parallel
+    items a bullet list; key terms are bold at first use.
+21. Each parameter gets its function and the reason for its value, without repeating the
+    value.
+22. Supporting numbers go in a table or plot, not in prose.
+23. Caveats (survivorship bias, look-ahead bias, limits of the data or model) go in one
+    short section at the end.
+24. A notebook's markdown names parameters, not their values. Values, and numbers that
+    follow from parameters or the run, are printed by a code cell as formatted output. A
+    number kept in markdown for a good reason must match the code; this is checked before
+    the PR.
