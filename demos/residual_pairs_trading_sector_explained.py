@@ -1,35 +1,24 @@
 # %%
-"""Residual pairs trading on one sector: the first realistic run of `ResidualPairsTrading`,
-explained step by step. Ten large financial stocks and two factors, Engle-Granger pair
-selection at every refit, up to five pairs at once, three entry conditions, a gross exposure
-cap that binds, all eight trace kinds, and the QuantStats report.
+"""Residual pairs trading on one sector, step by step.
 
-Open it as a notebook in Jupyter with jupytext (`# %%` cells), or run it as a script
-(`python demos/residual_pairs_trading_sector_explained.py`) or cell by cell in an IDE. The
-figures appear in Jupyter; a script run or an IDE console shows the printed output only.
-Change the parameters in the first code cell and run the cells after it again.
+The notebook runs `ResidualPairsTrading` on large financial stocks with two factors. At
+every refit the strategy selects several pairs with the Engle-Granger test. Three
+entry conditions decide each entry. A gross exposure cap limits how many intents are open
+at once. The notebook reads the strategy's trace kinds back and writes the QuantStats report.
+
+Open it in Jupyter with jupytext (`# %%` cells), run it as a script
+(`python demos/residual_pairs_trading_sector_explained.py`), or run it cell by cell in an
+IDE. The figures appear only in Jupyter; a script run or an IDE console shows the printed
+output. To experiment, change a parameter in cell 0 and run the cells after it again.
 
 It needs the extras `windtunnel[yfinance]` and `windtunnel[report]`, and network on the
-first start. It uses the M5 snapshot of `demos/financials_snapshot.py` (#317): its request
-is restated in cell 1 and must stay equal to that demo's, so the snapshot is found, not
-built again. It runs the strategy once with the trace kinds `levels`, `fit`, `factor_fit`,
-`signal`, `cointegration`, `z_threshold`, `z_reversal` and `cost_filter`, reads them back,
-and writes the QuantStats HTML report under `<run dir>/reports/`.
+first start. It uses the snapshot of `demos/financials_snapshot.py`. Cell 1 repeats that
+demo's snapshot request, so the snapshot is found, not built again.
 
-The results are not a basis for decisions and not evidence that the strategy works. The
-demo explains how the strategy picks, enters, sizes and limits several pairs at once, not
-whether it is good. Every parameter is set in cell 0 before any result and is not tuned
-(D1 on #198); the evaluation of the values belongs to #210. Tuning parameters on the
-outcome of one run overfits. A first draft for the owner's fine-tuning.
-
-Everything here uses the snapshot's ten stocks; the survivorship bias and the look-ahead of
-their selection are stated in cell 1, and they make the results biased, typically upward.
-
-The demo uses the normal data root (ADR 0002, Data root). Its snapshot and its download
-cache are kept; Yahoo data stays local and is for personal use only, so do not share the
-snapshot or the report. Running it again with unchanged code is a repeat run (ADR 0006,
-Repeat runs): it reports `reproduced` and the stored trace kinds are reused. Everything
-here uses only the public windtunnel API.
+The notebook uses the normal data root and keeps its snapshot and download cache. Yahoo
+data is for personal use only: do not share the snapshot or the report. A second start with
+unchanged code is a repeat run: it reports `reproduced` and reuses the stored trace kinds.
+The results are not a basis for decisions; section 10 lists the caveats.
 """
 
 # %%
@@ -47,6 +36,8 @@ from itertools import combinations
 
 import numpy as np
 import pandas as pd
+from matplotlib.axes import Axes
+from matplotlib.colors import to_rgb
 from matplotlib.figure import Figure
 
 from windtunnel.analysis import read_equity_curve, read_per_intent_pnl
@@ -71,63 +62,107 @@ from windtunnel.snapshot import SnapshotRequest, YfinanceParameters, find_snapsh
 # %% [markdown]
 # ## 0. Parameters
 #
-# The one cell to change. All values are set up front and stated, not tuned. Their reasons:
-#
-# - `ELIGIBLE` is the ten stocks of the snapshot in the rank order of its selection rule
-#   (D2 on #317). The order fixes each candidate pair's first leg and, under a binding gross
-#   cap, which pair is vetoed (cell 6), so it is a stated data choice, not an arbitrary one.
-# - `HEDGE` `lookback` 126 and `PAIR_SELECTION` `max_p_value` 0.05: cell 3 gives the reasons
-#   (the constraint of #318).
-# - `MAX_GROSS_EXPOSURE` 30000 admits three intents of at most `GROSS_NOTIONAL` 10000 each,
-#   fewer than the five pairs `max_pairs` allows, so the cap can bind. `MAX_INTENT_GROSS_NOTIONAL`
-#   equals `GROSS_NOTIONAL`: a guard that never binds (cell 6).
-# - `min_decline` 0 of `z_reversal` asks only for a move toward the mean, the one value with
-#   no free threshold. `cost_filter` asks the first-order expected gain to cover the
-#   estimated round-trip cost twice (`min_gain_cost_ratio` 2) for a holding period of 30
-#   calendar days, about the 21-session time stop.
-# - The factor model, the z-score, `ENTRY_Z`, `EXIT_Z` and the exits are those of
-#   `demos/residual_pairs_trading_explained.py`, fixed before any result.
+# This cell holds the strategy's parameters; the initial capital and the cost model are in
+# the run config of cell 2. The comment above each parameter says what it does and why it is
+# set as it is. Change a value and run the cells after it again to see the effect.
 
 # %%
+# ---- Universe ----------------------------------------------------------------------------
+# The stocks the strategy may pair, in the snapshot's rank order by share of XLF's net
+# assets. The order fixes each pair's first leg and which pair a binding cap vetoes (cell 6).
 ELIGIBLE = ("BRK-B", "JPM", "V", "MA", "BAC", "WFC", "GS", "MS", "C", "AXP")
+# The market and the sector. They explain the stocks' returns and are never traded.
 FACTORS = ("SPY", "XLF")
+
+# ---- Period ------------------------------------------------------------------------------
+# The dates of the snapshot. The history before the period start must cover the strategy's
+# minimum history (cell 1).
 HISTORY_START = Session(date(2014, 10, 1))
 PERIOD_START = Session(date(2016, 1, 4))
 PERIOD_END = Session(date(2025, 12, 31))
+
+# ---- Factor model ------------------------------------------------------------------------
+# Each stock's returns regressed on the factors' returns; the residual returns are what the
+# pairs trade. Kind, window and weights are those of
+# `demos/residual_pairs_trading_explained.py`.
 FACTOR_MODEL: dict[str, ParamValue] = {
+    # Weighted least squares: recent returns weigh more.
     "kind": "wls",
     "factors": FACTORS,
     "return_type": "log",
+    # One year of returns per fit.
     "lookback": 252,
-    "min_observations": 200,
+    # A refit is valid only if nearly the whole window has returns.
+    "min_observations": 250,
+    # A return's weight halves every `half_life` sessions back.
     "half_life": 126,
 }
+
+# ---- Pair selection and hedge ------------------------------------------------------------
+# The largest Engle-Granger p-value a pair may have: the test's conventional level, and the
+# level at which its power (cell 3) and size (section 10) are measured.
 MAX_P_VALUE = Decimal("0.05")
 PAIR_SELECTION: dict[str, ParamValue] = {
     "kind": "engle_granger",
     "eligible": ELIGIBLE,
+    # The lagged differences in the test; the setting at which its power is measured.
     "lags": 1,
     "max_p_value": MAX_P_VALUE,
+    # More pairs than the gross exposure cap admits at once, so the cap can bind (cell 6).
     "max_pairs": 5,
 }
-HEDGE: dict[str, ParamValue] = {"kind": "ols", "lookback": 126, "min_observations": 100}
+# The window of the hedge fit and of the test: long enough that the test reliably finds a
+# spread that reverts within a few days (power table in cell 3). A fit needs nearly the
+# whole window.
+HEDGE: dict[str, ParamValue] = {"kind": "ols", "lookback": 126, "min_observations": 125}
+
+# ---- Signal, entries and exits -----------------------------------------------------------
+# The z-score of the spread, from an exponentially weighted mean and standard deviation, as
+# in `demos/residual_pairs_trading_explained.py`.
 Z_SCORE: dict[str, ParamValue] = {
     "kind": "ewm",
     "lookback": 126,
     "min_observations": 100,
     "half_life": 63,
 }
+# Enter when |z| reaches `ENTRY_Z`; exit when z reaches `EXIT_Z`. Both as in
+# `demos/residual_pairs_trading_explained.py`.
 ENTRY_Z = Decimal("2")
-ENTRY_CONDITIONS: tuple[ParamValue, ...] = (
-    {"kind": "z_threshold", "entry_z": ENTRY_Z},
-    {"kind": "z_reversal", "min_decline": Decimal("0")},
-    {"kind": "cost_filter", "min_gain_cost_ratio": Decimal("2"), "expected_holding_days": 30},
-)
 EXIT_Z = Decimal("0")
+# The lowest allowed `min_decline` of `z_reversal`: any move back toward the mean counts.
+MIN_DECLINE = Decimal("0")
+# The `min_gain_cost_ratio` of `cost_filter`. The expected gain assumes the spread reverts
+# fully to its mean; requiring the cost twice leaves a margin for partial reversion.
+MIN_GAIN_COST_RATIO = Decimal("2")
+# An entry needs all three conditions (cell 4).
+ENTRY_CONDITIONS: tuple[ParamValue, ...] = (
+    # |z| is at least `entry_z`.
+    {"kind": "z_threshold", "entry_z": ENTRY_Z},
+    # z moved back toward the mean by more than `min_decline`.
+    {"kind": "z_reversal", "min_decline": MIN_DECLINE},
+    # The expected gain covers the estimated round-trip cost `min_gain_cost_ratio` times. The
+    # holding period for the borrow cost is a conservative estimate, well above the time stop.
+    {
+        "kind": "cost_filter",
+        "min_gain_cost_ratio": MIN_GAIN_COST_RATIO,
+        "expected_holding_days": 100,
+    },
+)
+# Close an intent after about a month of sessions at the latest; then no new entry on the
+# pair until the next refit.
 EXITS: tuple[ParamValue, ...] = ({"kind": "time_stop", "sessions": 21, "cooldown": "until_refit"},)
+
+# ---- Sizing and risk ---------------------------------------------------------------------
+# The gross notional of one intent: a tenth of the initial capital (cell 2).
 GROSS_NOTIONAL = "10000"
+# The gross exposure cap of the portfolio: fewer intents than `max_pairs` fit under it, so it
+# can bind (cell 6).
 MAX_GROSS_EXPOSURE = "30000"
-MAX_INTENT_GROSS_NOTIONAL = "10000"
+# The cap per intent: equal to `GROSS_NOTIONAL`, a guard that never binds.
+MAX_INTENT_GROSS_NOTIONAL = GROSS_NOTIONAL
+
+# ---- Run records -------------------------------------------------------------------------
+# The trace kinds the run stores; the cells below read them.
 TRACE = frozenset(
     {
         "levels",
@@ -142,10 +177,11 @@ TRACE = frozenset(
 )
 STRATEGY_ID = "sector_pairs"
 
+# ---- Derived from the values above; not to change ----------------------------------------
 SERIES = (*ELIGIBLE, *FACTORS)
 INSTRUMENTS = tuple(Instrument(name) for name in SERIES)
 # The candidate pairs in the order of the strategy's records: lexicographic in `ELIGIBLE`
-# order, the earlier instrument the first leg (D4 on #318, D9 on #319).
+# order, the earlier instrument the first leg.
 CANDIDATES = list(combinations(ELIGIBLE, 2))
 CANDIDATE_INDEX = {pair: index for index, pair in enumerate(CANDIDATES)}
 # The key of a decision of one candidate pair, in every trace kind of the pair.
@@ -154,32 +190,20 @@ DECISION = ["session", "first_leg", "second_leg"]
 # %% [markdown]
 # ## 1. Snapshot
 #
-# The M5 snapshot of #317: the ten largest holdings of XLF with the filing's asset category
-# `EC` (equity common) at 2025-12-31, SPY as the market and XLF as the sector factor, on
-# the XNYS calendar, from 2014-10-01 to 2025-12-31. `demos/financials_snapshot.py` builds it
-# and states the selection rule; this request equals its request, so the snapshot is
-# found and reused. The history holds 317 sessions up to and including the period start
-# (printed below),
-# counted as in ADR 0005 and the glossary's Minimum history, and the strategy's minimum
-# history is max(200 + 1, 100, 100) = 201, so the first refit of the period can be valid
-# (D3 on #317).
+# The cell loads the snapshot and plots the normalised closes.
 #
-# Two selection biases, accepted for M5, make the results biased, typically upward (Brown,
-# Goetzmann, Ibbotson and Ross (1992), "Survivorship bias in performance studies", Review
-# of Financial Studies 5(4)):
+# - **Snapshot**: the one that `demos/financials_snapshot.py` builds; the cell builds it if
+#   it is missing.
+# - **Instruments**: the largest common-stock holdings of XLF at the end of 2025, plus SPY
+#   and XLF as **factors**, on the XNYS calendar.
+# - **Minimum history**: the sessions up to and including the period start that the strategy
+#   needs before its first refit; a run with less fails before its first step.
 #
-# - Survivorship: only companies still listed at the period end can be chosen. Financials
-#   that failed or were acquired during the period cannot be in a list drawn at the end
-#   (an open point of ADR 0002).
-# - Look-ahead in the selection: ranking by size at the period end picks the companies that
-#   grew most over the period, which was not known at its start (D5 on #317).
-#
-# XLF as the sector factor has limits for these stocks: they are its ten largest holdings, so
-# a large part of the factor is the stocks themselves and their XLF loadings are inflated;
-# its composition changes within the period (real estate left in 2016, V and MA joined with
-# the 2023 GICS change); and Yahoo records its real-estate distribution as a split. The
-# listing and the calendar are as in `demos/financials_snapshot.py` (D7 on #198, D1 and D4
-# on #185). The factors are required instruments of the strategy and are never traded.
+# The printed history count shows how much the snapshot holds before the period. In the
+# plot, the stocks are thin dotted lines and the factors thick solid lines. The next cell plots each
+# instrument's daily log return against XLF's, in the same colours; newer returns are
+# darker. Each line is the instrument's least-squares fit on XLF alone over the whole
+# snapshot, not the strategy's factor model.
 
 # %%
 data_root = resolve_data_root()
@@ -209,25 +233,59 @@ for name in SERIES:
     ax.plot(
         normalised.index,
         normalised,
-        linewidth=0.8,
-        linestyle="--" if name in FACTORS else "-",
+        linewidth=2.0 if name in FACTORS else 1.0,
+        linestyle="-" if name in FACTORS else ":",
+        alpha=1.0 if name in FACTORS else 0.67,
         label=name,
     )
 ax.set_yscale("log")
 ax.set_ylabel("close / first close (log scale)")
 ax.legend(loc="upper left", ncols=3, fontsize="small")
-fig_closes.suptitle("Normalised closes (split-adjusted); the factors (dashed) are not traded")
+fig_closes.suptitle("Normalised closes (split-adjusted); the factors (fat) are not traded")
 fig_closes  # noqa: B018  # the cell's output in Jupyter
+
+# %%
+sector_factor = FACTORS[1]
+log_returns = closes.apply(np.log).diff().iloc[1:]
+# Alpha by age: 0.5 for the oldest return, 1.0 for the newest.
+alpha_by_age = np.linspace(0.5, 1.0, len(log_returns))
+fig_returns = Figure(figsize=(7, 7), layout="constrained")
+ax = fig_returns.subplots()
+for number, name in enumerate(SERIES):
+    if name == sector_factor:
+        continue
+    both = log_returns[[sector_factor, name]].dropna()
+    alphas = alpha_by_age[log_returns.index.get_indexer(both.index)]
+    ax.scatter(
+        both[sector_factor],
+        both[name],
+        s=1,
+        linewidths=0,
+        # The colour of the instrument in the closes plot, its alpha by the return's age.
+        color=[(*to_rgb(f"C{number % 10}"), alpha) for alpha in alphas],
+        label=name,
+    )
+    # A discreet least-squares line per instrument, over the whole snapshot.
+    slope, intercept = np.polyfit(both[sector_factor], both[name], 1)
+    span = np.array([both[sector_factor].min(), both[sector_factor].max()])
+    ax.plot(span, intercept + slope * span, color=f"C{number % 10}", linewidth=0.8, alpha=0.8)
+ax.set_xlabel(f"{sector_factor} daily log return")
+ax.set_ylabel("instrument daily log return")
+ax.legend(loc="upper left", ncols=3, fontsize="small", markerscale=3)
+fig_returns.suptitle(f"Daily log returns (split-adjusted) against {sector_factor}; newer is darker")
+fig_returns  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
 # ## 2. Run
 #
-# One run of `ResidualPairsTrading` with the trace selection of cell 0. At the last session
-# of every ISO week the strategy refits: the factor model of every eligible instrument, then
-# the pair selection and the hedge of every selected pair. A second start with unchanged
-# code reports `reproduced` and reuses the stored trace kinds.
+# The cell runs the strategy once and reads its trace kinds back. At the last session of
+# every ISO week the strategy **refits** in two steps:
 #
-# The run takes some tens of seconds: every refit tests all candidate pairs.
+# 1. **Factor model**: one fit per stock.
+# 2. **Pairs**: the pair selection, then the hedge of each selected pair.
+#
+# The run takes some tens of seconds, because every refit tests every candidate pair. On a
+# second start with unchanged code, the printed run outcome reads `reproduced`.
 
 
 # %%
@@ -318,37 +376,25 @@ print(f"run directory: {run_dir}")
 # %% [markdown]
 # ## 3. Pair selection
 #
-# At every refit the strategy tests all candidate pairs: C(10, 2) = 45, in lexicographic
-# order of `ELIGIBLE`, the earlier instrument the first leg (trace `cointegration`, one
-# record per refit and candidate pair). A pair passes if the Engle-Granger p-value of the
-# test on its levels (`lags` 1) is at most `max_p_value`; the `max_pairs` passing pairs with
-# the lowest p-values are selected (D1 on #319). Without a selected pair a refit adopts an
-# empty selection: no `open` until a later refit selects a pair, while active intents still
-# exit.
+# The cell counts per refit the candidate pairs tested, passing and selected, and plots how
+# often each pair is selected. At every refit the strategy works in three steps:
 #
-# What the numbers of the `ResidualPairsTrading` docstring (#318) say about the values
-# chosen here:
+# 1. **Test**: every candidate pair gets the **Engle-Granger test** on its levels.
+# 2. **Pass**: a pair passes if its **p-value** is at most `max_p_value`.
+# 3. **Select**: the up to `max_pairs` passing pairs with the lowest p-values are selected.
 #
-# - Power of the test at `hedge.lookback` (spread half-life 2 sessions, `lags` 1, p ≤ 0.05):
-#   0.53 at 63 levels, 0.98 at 126 and 1.00 at 253. At half-life 10: 0.10, 0.17 and 0.52.
-#   So 63 has little power even for fast reversion, and `lookback` 126 is the shortest
-#   window with high power at half-life 2. 253, the bound of `factor_model.lookback` + 1 (D9
-#   on #212), has more power, but the measured size is highest there, and the level fit,
-#   which the strategy also trades, would span a whole year.
-# - Measured size under the null: 0.059 to 0.075 (OLS factor fit, 63 or 253 levels), up to
-#   0.12 (WLS, half-life 126, 253 levels). The size at 126 levels under WLS, the setting
-#   here, is not measured.
-# - With 45 independent null pairs at 0.05, P(at least one false pass) is about 0.90, and
-#   the expected number of false passes is 2.25 per refit, whatever the dependence between
-#   the tests. At the measured sizes P(at least one) is about 0.935 to 0.997.
-# - A Bonferroni threshold 0.05/45 ≈ 0.0011 would cut false passes, but its size is not
-#   measured, and it would select a pair at few refits, which shows little of "several
-#   pairs at once". It is the first idea of cell 9.
+# A refit without a passing pair opens nothing new; active intents still exit.
 #
-# So a selected pair is no evidence of cointegration: the 0.05 here is the one threshold at
-# which size and power are measured, and the conventional level of the test (Engle and
-# Granger 1987). The share of tests with p ≤ `max_p_value` below, against the nominal 0.05,
-# shows how often the test passes in this data. #210 evaluates these values.
+# Look at the share of tests that pass, and compare it with the nominal `max_p_value`.
+# The printed count of passing pairs per refit can be set against the count expected by
+# chance alone, and the chance of at least one false pass.
+#
+# Power of the **Engle-Granger test** by `hedge.lookback` (`lags` 1, p ≤ 0.05, on synthetic pairs):
+#
+# | spread half-life | 63 levels | 126 levels | 253 levels |
+# |------------------|-----------|------------|------------|
+# | 2 sessions       | 0.53      | 0.98       | 1.00       |
+# | 10 sessions      | 0.10      | 0.17       | 0.52       |
 
 # %%
 selected_tests = cointegration[cointegration["selected"].eq(True)]
@@ -368,8 +414,13 @@ per_refit = (
 )
 print(f"refits: {len(per_refit)}, with a pair tested: {int((per_refit['tested'] > 0).sum())}")
 print(f"candidate pairs: {len(CANDIDATES)}")
-print(f"share of tests with p <= {MAX_P_VALUE}: {len(passes) / len(tested):.3f} (nominal 0.05)")
+print(f"share of tests with p <= {MAX_P_VALUE}: {len(passes) / len(tested):.3f}")
 print(f"passing pairs per refit, mean: {per_refit['passing'].mean():.2f}")
+print(
+    f"with no cointegrated pair, by chance alone: {len(CANDIDATES) * float(MAX_P_VALUE):.2f} "
+    f"passing pairs per refit, P(at least one) "
+    f"{1 - (1 - float(MAX_P_VALUE)) ** len(CANDIDATES):.2f} (independent tests)"
+)
 print(
     f"selected pairs per refit: mean {per_refit['selected'].mean():.2f}, "
     f"max {int(per_refit['selected'].max())} (max_pairs {PAIR_SELECTION['max_pairs']})"
@@ -408,31 +459,25 @@ fig_selection  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 4. Entry conditions
 #
-# The entry decision of a candidate pair without an active intent on it is the AND of three
-# entry conditions, all evaluated at every decision (no short-circuit), each with its own
-# trace kind:
+# The cell joins the records of the three entry conditions per decision and counts their
+# passes. A pair without an active intent enters only if **all three pass**; all three are
+# evaluated at every decision:
 #
-# - `z_threshold`: |z| at or beyond `entry_z`, opening long spread below the mean and short
-#   above it.
-# - `z_reversal`: the z-score moved toward the mean on the side being opened, by more than
-#   `min_decline`, since the previous calendar session. The decline is
-#   `sign(z) · (z_prev - z)` (D11 on #304): a crossing of the mean has a negative decline
-#   and fails, and `min_decline` 0 only asks for a move toward the mean.
-# - `cost_filter` (D3 on #297): the expected gain, the spread's distance from its mean
-#   times the intent's gross notional over (1 + |β|), as if it reverted fully to the mean,
-#   must exceed `min_gain_cost_ratio` times the estimated round-trip cost of the intent
-#   (commission, slippage and borrow for `expected_holding_days`). An estimate that cannot
-#   be sized fails (D10 on #297): `EqualSize` refuses a leg that rounds to zero shares,
-#   and its reason is recorded as `unsizable_reason`.
+# - **`z_threshold`**: |z| is at least `entry_z`. Below the mean (z < 0) the spread is bought
+#   (long); above it (z > 0) it is sold (short).
+# - **`z_reversal`**: z moved toward the mean since the previous session, by more than
+#   `min_decline`. Long: z rose. Short: z fell. A move across the mean fails. No value
+#   switches it off (`min_decline` ≥ 0); remove it instead (cell 9).
+# - **`cost_filter`**: the expected gain, if the spread reverts fully to its mean, exceeds
+#   `min_gain_cost_ratio` times the estimated round-trip cost. `expected_holding_days`
+#   enters only the borrow part of that cost. An intent that cannot be sized fails too, with
+#   its `unsizable_reason`.
 #
-# A priori, for an intent of 10000 gross notional: commission 4 x 1.00 minimum, slippage
-# 2 bps x 20000 traded = 4.00, borrow 0.003 x 5000 x 30/360 = 1.25 (a short leg of 5000, that
-# is at |β| = 1), so about 9.25 in all; with `min_gain_cost_ratio` 2 the filter passes if
-# the gain exceeds about 18.50. Whether the filter binds through the ratio or through sizing
-# is read off the counts below.
-#
-# The records of the three kinds are joined on (`session`, `first_leg`, `second_leg`), never by
-# row position. The values were set up front; #210 sweeps them.
+# Which condition blocks an entry shows in the columns `z_threshold_passes`: they count only
+# the decisions where |z| is far enough out. The statistics below them give the estimated
+# round-trip cost and the expected gain at those decisions. The histograms show |z| at every
+# evaluation, then the decline and the gain-to-cost ratio at the `z_threshold` passes;
+# passed records are green, failed ones red, and the dashed lines mark the thresholds.
 
 # %%
 conditions = {kind: trace(kind) for kind in ("z_threshold", "z_reversal", "cost_filter")}
@@ -445,12 +490,15 @@ condition_passed = pd.concat(
 )
 assert not condition_passed.isna().any().any(), "every kind has the same decisions"
 gate = condition_passed[condition_passed["z_threshold"]]
-failed_at_threshold = (
-    (~gate[["z_reversal", "cost_filter"]]).sum().rename("failed at a z_threshold pass")
-)
 summary = pd.DataFrame(
-    {"evaluations": condition_passed.count(), "passes": condition_passed.sum()}
-).assign(failed_at_threshold=failed_at_threshold)
+    {
+        ("evaluations", "total"): condition_passed.count(),
+        ("evaluations", "passes"): condition_passed.sum(),
+        ("evaluations", "fails"): (~condition_passed).sum(),
+        ("z_threshold_passes", "passes"): gate.sum(),
+        ("z_threshold_passes", "fails"): (~gate).sum(),
+    }
+)
 print(summary.to_string())
 print(f"all three passed: {int(condition_passed.all(axis=1).sum())}")
 
@@ -465,40 +513,58 @@ print("unsizable_reason:", unsizable.value_counts().to_dict())
 at_gate = pd.DataFrame(
     {
         "decline": indexed["z_reversal"].loc[gate.index, "decline"],
+        "expected_cost": cost_filter.loc[gate.index, "expected_cost"],
+        "expected_gain": cost_filter.loc[gate.index, "expected_gain"],
         "gain_cost_ratio": cost_filter.loc[gate.index, "gain_cost_ratio"],
     }
 )
 print(at_gate.describe().to_string())
 
-fig_conditions = Figure(figsize=(10, 4), layout="constrained")
-ax_decline, ax_ratio = fig_conditions.subplots(1, 2)
-ax_decline.hist(at_gate["decline"].dropna(), bins=50)
-ax_decline.axvline(0.0, color="black", linewidth=0.6, linestyle="--")
+# Each histogram stacks the failed records (red) under the passed ones (green).
+PASS_FAIL_COLORS = ["tab:red", "tab:green"]
+
+
+def pass_fail_hist(ax: Axes, values: pd.Series, passed: pd.Series) -> None:
+    """A histogram of `values`, the records that failed in red, those that passed in green."""
+    bins = np.histogram_bin_edges(values, bins=50).tolist()
+    ax.hist([values[~passed], values[passed]], bins=bins, stacked=True, color=PASS_FAIL_COLORS)
+
+
+abs_z = indexed["z_threshold"]["z_score"].abs()
+has_z = abs_z.notna()
+decline = at_gate["decline"]
+has_decline = decline.notna()
+ratio = at_gate["gain_cost_ratio"]
+positive_ratio = ratio.notna() & (ratio > 0)
+
+fig_conditions = Figure(figsize=(15, 4), layout="constrained")
+ax_z, ax_decline, ax_ratio = fig_conditions.subplots(1, 3)
+pass_fail_hist(ax_z, abs_z[has_z], condition_passed["z_threshold"][has_z])
+ax_z.axvline(float(ENTRY_Z), color="black", linewidth=0.6, linestyle="--")
+ax_z.set_xlabel("|z| at every evaluation")
+pass_fail_hist(ax_decline, decline[has_decline], gate["z_reversal"][has_decline])
+ax_decline.axvline(float(MIN_DECLINE), color="black", linewidth=0.6, linestyle="--")
 ax_decline.set_xlabel("z_reversal decline at a z_threshold pass")
-ratio = at_gate["gain_cost_ratio"].dropna()
-ax_ratio.hist(np.log10(ratio[ratio > 0]), bins=50)
-ax_ratio.axvline(math.log10(2), color="black", linewidth=0.6, linestyle="--")
+pass_fail_hist(ax_ratio, np.log10(ratio[positive_ratio]), gate["cost_filter"][positive_ratio])
+ax_ratio.axvline(math.log10(MIN_GAIN_COST_RATIO), color="black", linewidth=0.6, linestyle="--")
 ax_ratio.set_xlabel("log10 of the cost_filter gain_cost_ratio at a z_threshold pass")
-fig_conditions.suptitle("Entry conditions at the decisions where z_threshold passed")
+fig_conditions.suptitle("Entry conditions: passed (green) and failed (red)")
 fig_conditions  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
 # ## 5. Several intents at once
 #
-# Since D4 on #319 only an active intent on the same pair blocks a new entry on it, so
-# intents on different pairs are open at the same time, and pairs may share an instrument
-# (D10 on #319). The cell reads the audit trail: an intent is active from the session of
-# its passed `open` up to, but not including, the session of its first `close`. The gross
-# exposure per session comes from the ledger's positions: the sum of |quantity| x mark
-# price, against `MAX_GROSS_EXPOSURE`.
+# The cell counts the intents active per session and sums the **gross exposure** of the
+# ledger's positions. Intents on different pairs can be open at the same time, even when two
+# pairs share a stock. The gross exposure can exceed `MAX_GROSS_EXPOSURE` for two reasons:
 #
-# The gross exposure can exceed the cap although the risk manager vetoes, in two ways. The
-# cap checks the `open`s of a decision at that decision's closes, and fills come at the next
-# open, so prices move between the check and the fill and between decisions. And a `close` or
-# reducing update is never reviewed: when it nets against another intent's position in the
-# same instrument, it can raise the gross exposure above the cap at the decision itself, and
-# every `open` that would leave it above the cap is vetoed until a close or a price move
-# brings it down (D3 and D16 on #320).
+# - **Price moves**: the cap is checked at the decision's closes, but the fill comes at the
+#   next open.
+# - **Unchecked closes**: closes are never checked, so a close that nets against another
+#   intent's position can raise the gross exposure.
+#
+# Two printed numbers matter most: the most intents active at once, and the sessions above
+# the cap.
 
 # %%
 audit = pd.DataFrame(
@@ -573,35 +639,18 @@ fig_active  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 6. Risk limits and veto order
 #
-# `ExposureLimits` is the risk manager, with two caps and no other limit: the gross exposure
-# of the whole portfolio after the record (`max_gross_exposure`) and the gross notional of
-# one intent (`max_intent_gross_notional`). A vetoed `open` is recorded with its reason and
-# the strategy gets the feedback; nothing is ordered.
+# The cell lists the vetoed `open`s and the sessions where one `open` passed and another was
+# vetoed. `ExposureLimits` reviews a decision in two steps:
 #
-# > Records are checked greedily in processing order, each against the positions after
-# > everything passed before it. Under a binding `ExposureLimits` cap, the order of
-# > `eligible` in the run config decides which pair is vetoed, not the signal strength:
-# > the pairs of a decision are processed in candidate-pair order (D9 on #319).
+# 1. **Closes**: the decision's closes and reducing updates are applied first.
+# 2. **Opens**: the `open`s are checked one by one in **candidate-pair order**, each against
+#    everything passed before it.
 #
-# In detail (`ExposureLimits.review`): the closes and reductions of the decision, which need
-# no decision, are applied to the positions first, whatever their order; only the records
-# that need a decision, the `open`s here, are checked one after the other in processing
-# order, each against the positions so far plus every record passed before it.
+# So under a binding cap the **order of `ELIGIBLE`** decides which pair is vetoed, not the
+# signal strength. A later, smaller `open` can still pass after a veto.
 #
-# The first table lists every vetoed `open`: session, pair, candidate index, |z| at the
-# decision (trace `signal`) and the reason. The second holds the sessions where an `open`
-# passed and another was vetoed, with the candidate indexes in processing order. The
-# figure draws |z| of each of their records against its candidate index. The tables show
-# |z| next to each row, so a stronger signal later in `ELIGIBLE` order can be the one
-# vetoed.
-#
-# That a pair is vetoed after another passed does not mean every later pair is: intents
-# differ in size, and closes and reducing updates net against other intents' positions,
-# so a later, smaller record can still pass. The counts below are read off this run.
-#
-# `max_intent_gross_notional` equals `gross_notional` and never binds: `EqualSize` rounds
-# toward zero, so an intent's gross notional at decision closes is at most `gross_notional`,
-# and equality passes. It is a guard, not a limit that shapes this run.
+# The telling count is that of vetoed records with a larger |z| than every passed one; the
+# figure shows |z| against the candidate index.
 
 # %%
 decision_z = signal.set_index(DECISION)["z_score"]
@@ -658,14 +707,16 @@ fig_veto  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 7. Outcome
 #
-# The exit reasons of the closed intents (the first `close` row of each), the intent PnL
-# of every closed intent (realized PnL minus commission) coloured by pair, the equity
-# curve, and the QuantStats HTML report of the run (no benchmark, risk-free rate 0).
+# The cell shows the outcome of the run in three parts:
+#
+# - **Exit reasons**: why each closed intent ended.
+# - **Intent PnL**: the PnL of each closed intent, coloured by pair.
+# - **Equity curve**: the equity per session.
+#
+# It also writes the **QuantStats HTML report**, with no benchmark and a risk-free rate of 0.
 # Opening the report fetches the favicon of the QuantStats template from `qtpylib.io`.
 #
-# The results are not a basis for decisions. They come from one run on a biased snapshot
-# with parameters fixed in advance; they do not show that the strategy works, and nothing
-# here is tuned on them.
+# Watch whether the PnL comes from a few pairs or from many.
 
 # %%
 first_close_rows = close_rows.groupby("intent_id", sort=False).first()
@@ -721,14 +772,16 @@ fig_outcome  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 8. Consistency
 #
-# The z-score at every `open`, vetoed ones included, follows from the `open`'s strategy
-# reference in the run result (hedge ratio, mean and standard deviation of its decision)
-# and that session's cumulative residual returns of the intent's two legs in the trace
-# `levels`. The cell recomputes it and compares it with the traced one. The relative
-# tolerance 1e-9 allows another order of the same float operations; a real error (swapped
-# legs, the wrong hedge ratio, a stale mean or standard deviation) moves z by far more
-# (D23 on #220). The cell also compares the constants and loadings of the reference with
-# the trace `factor_fit` of its refit session.
+# The cell checks the stored records against each other in two steps:
+#
+# 1. **z-score**: it recomputes the z-score of every `open` from its strategy reference and
+#    the trace `levels`, and compares it with the traced z-score.
+# 2. **Factor fit**: it compares the reference's factor constants and loadings with the trace
+#    `factor_fit` of its refit.
+#
+# The relative tolerance allows only another order of the same float operations; swapped
+# legs or a stale hedge ratio move z by far more. The printed largest relative difference
+# should stay far below it.
 
 # %%
 references = {
@@ -767,20 +820,37 @@ print(f"z-score consistent at {len(checked)} opens, largest relative difference 
 # %% [markdown]
 # ## 9. Experiment
 #
-# Change a parameter in cell 0 and run cells 2 to 8 again, from cell 1 if the instruments
-# or the period change. A new parameter gives a new run ID and a new run; the snapshot is
-# reused unless the instruments or the period change. Ideas:
+# Change a parameter in cell 0 and run cells 2 to 8 again; start from cell 1 if the
+# instruments or the period change. A changed parameter gives a new run ID. Ideas:
 #
-# - `MAX_P_VALUE = Decimal("0.0011")`, the Bonferroni
-#   threshold 0.05/45: far fewer pairs pass, so far fewer opens and vetoes (cell 3).
-# - `MAX_GROSS_EXPOSURE = "50000"`: the cap admits all five pairs at once; look at cell 6.
-# - `ELIGIBLE` in another order: the first leg of a pair and the veto order change (D2 on
-#   #320). The instruments of the snapshot are unchanged.
+# - `MAX_P_VALUE = Decimal("0.0011")`, about the Bonferroni threshold: `max_p_value` divided
+#   by the number of candidate pairs. Far fewer pairs pass, so there are fewer opens and
+#   vetoes (cell 3). The test's size at that level is not measured.
+# - `MAX_GROSS_EXPOSURE = "50000"`: the cap admits `max_pairs` intents at once (cell 6).
+# - `ELIGIBLE` in another order: the first leg of each pair and the veto order change.
 # - `min_decline` 0.1 in `ENTRY_CONDITIONS`: only a clear move toward the mean passes.
-# - Without the `z_reversal` entry condition: remove it from `ENTRY_CONDITIONS` and from
-#   `TRACE`, and cell 4 then needs its kind removed too.
+# - Without `z_reversal`: remove it from `ENTRY_CONDITIONS`, from `TRACE` and from cell 4.
+
+# %% [markdown]
+# ## 10. Caveats
 #
-# The results are not a basis for decisions; tuning parameters on the outcome overfits.
-# #210 evaluates the values.
+# The results are not a basis for decisions and not evidence that the strategy works. They
+# come from one run with parameters fixed in advance. Tuning them on this outcome overfits.
+#
+# - **Survivorship bias**: only companies still listed at the period end can be chosen.
+#   Financials that failed or were acquired during the period are missing.
+# - **Look-ahead bias**: ranking by size at the period end picks the companies that grew most.
+#   That was not known at the period start.
+# - **Both biases** typically push the results up (Brown, Goetzmann, Ibbotson and Ross 1992,
+#   "Survivorship bias in performance studies").
+# - **XLF overlaps the stocks**: they are its ten largest holdings, so their XLF loadings are
+#   inflated. Its composition changes within the period: real estate left in 2016, and V and
+#   MA joined with the 2023 GICS change. Yahoo records its real-estate distribution as a split.
+# - **False passes**: with every candidate pair tested at `max_p_value`, some pairs pass per
+#   refit by chance alone; cell 3 prints the expected count and the chance of at least one
+#   false pass. The test's size, measured at 63 and 253 levels, is 0.059 to 0.12, above the
+#   nominal 0.05; at other window lengths it is not measured. A selected pair is no proof of
+#   cointegration.
+# - **Costs**: regulatory fees are set to 0.
 
 # %%
