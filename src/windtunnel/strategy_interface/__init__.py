@@ -7,6 +7,7 @@ from windtunnel.kernel import Lifecycle
 from windtunnel.strategy_interface.cost_estimate import CostEstimate, RoundTripEstimate
 from windtunnel.strategy_interface.data_view import BarField, DataView, DividendEvent, SplitEvent
 from windtunnel.strategy_interface.decision_context import DecisionContext
+from windtunnel.strategy_interface.decision_prices import decision_closes
 from windtunnel.strategy_interface.fate import Fate, Passed, RejectedUnsizable, Scaled, Vetoed
 from windtunnel.strategy_interface.feedback import (
     AllocationFeedback,
@@ -72,4 +73,5 @@ __all__ = [
     "TraceSink",
     "UpdateIntent",
     "Vetoed",
+    "decision_closes",
 ]

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 
@@ -13,16 +12,15 @@ from windtunnel.kernel import (
     PortfolioView,
     check_param_keys,
     decimal_param,
-    price_from_float,
 )
 from windtunnel.strategy_interface import (
-    BarField,
     DataView,
     IntentBook,
     IntentKey,
     Passed,
     Scaled,
     Vetoed,
+    decision_closes,
 )
 
 _PARAMETERS = ("max_gross_exposure", "max_intent_gross_notional")
@@ -93,7 +91,7 @@ class ExposureLimits:
         portfolio_view: PortfolioView,
         intent_books: Mapping[str, IntentBook],
     ) -> Mapping[IntentKey, Passed | Scaled | Vetoed]:
-        prices = _decision_closes(data_view)
+        prices = decision_closes(data_view)
         positions = dict(portfolio_view.positions)
         for proposed in proposed_orders:
             if not proposed.needs_decision:
@@ -123,17 +121,6 @@ class ExposureLimits:
                     positions = candidate
             fates[key] = Passed() if veto is None else veto
         return fates
-
-
-def _decision_closes(data_view: DataView) -> dict[Instrument, Decimal]:
-    """The close of the data view's last session per instrument; none where it is NaN."""
-    # A decision happens at a session's close, so the view holds at least that session.
-    closes = data_view.bars(BarField.CLOSE, lookback=1)
-    return {
-        instrument: price_from_float(float(close))
-        for instrument, close in zip(data_view.instruments, closes[-1], strict=True)
-        if not math.isnan(close)
-    }
 
 
 def _add(positions: dict[Instrument, int], quantities: Mapping[Instrument, int]) -> None:

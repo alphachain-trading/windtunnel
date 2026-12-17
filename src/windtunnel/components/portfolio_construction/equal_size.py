@@ -2,27 +2,24 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 from decimal import ROUND_DOWN, Decimal
 
 from windtunnel.decision_pipeline import Target
 from windtunnel.kernel import (
-    Instrument,
     ParamValue,
     PortfolioView,
     check_param_keys,
     decimal_param,
-    price_from_float,
 )
 from windtunnel.strategy_interface import (
-    BarField,
     DataView,
     IntentBook,
     IntentKey,
     OpenIntent,
     RejectedUnsizable,
     UpdateIntent,
+    decision_closes,
 )
 
 
@@ -63,14 +60,10 @@ class EqualSize:
         self, intent: OpenIntent | UpdateIntent, data_view: DataView
     ) -> Target | RejectedUnsizable:
         instruments = [leg.instrument for leg in intent.legs]
-        closes = data_view.bars(BarField.CLOSE, instruments, lookback=1)
-        if closes.shape[0] == 0:
-            return RejectedUnsizable("no session in the data view")
-        prices: dict[Instrument, Decimal] = {}
-        for instrument, close in zip(instruments, closes[-1], strict=True):
-            if math.isnan(close):
+        prices = decision_closes(data_view, instruments)
+        for instrument in instruments:
+            if instrument not in prices:
                 return RejectedUnsizable(f"no close for {instrument} at decision time")
-            prices[instrument] = price_from_float(float(close))
         gross_weight = sum(abs(Decimal(leg.weight)) for leg in intent.legs)
         quantities = {
             leg.instrument: int(
