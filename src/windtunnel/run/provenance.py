@@ -49,6 +49,7 @@ from windtunnel.kernel import (
     PythonBuild,
     ReasonKind,
     SourceKind,
+    canonical_json,
 )
 from windtunnel.run.errors import RunError
 
@@ -467,9 +468,8 @@ def _retrieval(files: Mapping[str, _LocalFile]) -> dict[str, _Retrieval]:
 
 
 def _code_identity(local_modules: Iterable[LocalModule]) -> str:
-    pairs = [[m.module, m.sha256] for m in local_modules]
-    encoded = json.dumps(pairs, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    pairs: JsonValue = [[m.module, m.sha256] for m in local_modules]
+    return hashlib.sha256(canonical_json(pairs)).hexdigest()
 
 
 def record_provenance(component_modules: Iterable[str]) -> tuple[Provenance, frozenset[str]]:
