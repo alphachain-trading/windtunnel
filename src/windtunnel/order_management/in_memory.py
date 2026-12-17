@@ -1,6 +1,6 @@
 """The in-memory Order management of one run (ADR 0003, Order management).
 
-Stage 1 subset: one complete fill per order. Filled quantities and statuses are derived
+One complete fill per order; partial fills are #42. Filled quantities and statuses are derived
 here from allocation outcomes, crossed and market, and the audit trail (decision 2 on
 #59, D11 on #61), so the pipeline and the intent book share one count. The commission
 lines of each fill come from Portfolio accounting through the Engine (D1 on #60, D2 on
@@ -192,7 +192,8 @@ class InMemoryOrderManagement:
                 continue
             status = self.intent_status(key)
             # Active intents, and final ones whose record was in the previous decision:
-            # only the strategy's records change an intent in Stage 1 (D4 on #60).
+            # only the strategy's records change an intent, since no exit by the Risk
+            # manager or the Engine exists (D4 on #60; #38).
             if status is IntentStatus.ACTIVE or records[-1].session == previous:
                 assert status is not None  # the intent has records
                 book[key[1]] = self._entry(key, status, marks)

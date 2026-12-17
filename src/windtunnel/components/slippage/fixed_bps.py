@@ -1,4 +1,4 @@
-"""FixedBpsSlippage, Stage 1's slippage (ADR 0004, Costs)."""
+"""FixedBpsSlippage, a slippage of a fixed number of basis points (ADR 0004, Costs)."""
 
 from __future__ import annotations
 

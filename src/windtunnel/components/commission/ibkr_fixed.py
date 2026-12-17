@@ -1,4 +1,4 @@
-"""IbkrFixed, Stage 1's commission (ADR 0004, Costs): US stocks, IBKR Pro Fixed."""
+"""IbkrFixed, a commission for US stocks, IBKR Pro Fixed (ADR 0004, Costs)."""
 
 from __future__ import annotations
 

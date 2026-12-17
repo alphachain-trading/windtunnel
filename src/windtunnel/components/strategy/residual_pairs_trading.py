@@ -1,4 +1,4 @@
-"""ResidualPairsTrading, the StatArb pair strategy of milestone M2 (#195; epic #191).
+"""ResidualPairsTrading, a StatArb pair strategy on residual returns (#195; epic #191).
 
 Pairs trading on the cumulative residual returns of the eligible instruments against
 required factors (D4, D5, D14 on #19). Its pair selection (module `pair_selection`; glossary:

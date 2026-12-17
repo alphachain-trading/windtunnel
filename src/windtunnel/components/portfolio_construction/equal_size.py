@@ -1,4 +1,4 @@
-"""EqualSize, Stage 1's Portfolio construction (ADR 0003, Stage 1)."""
+"""EqualSize, a Portfolio construction (ADR 0003, Stage 1)."""
 
 from __future__ import annotations
 

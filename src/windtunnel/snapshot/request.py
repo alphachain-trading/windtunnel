@@ -155,7 +155,7 @@ class ExplicitParameters:
 class SyntheticParameters:
     """Request parameters of the source `synthetic` (ADR 0002, Synthetic snapshots).
 
-    Stage 1 knows only the generator `explicit`; any other generator fails when the
+    The only generator is `explicit`; any other generator fails when the
     snapshot is built. `seed` is required although the `explicit` generator draws no
     random numbers.
     """
@@ -182,7 +182,7 @@ class SyntheticParameters:
 class YfinanceParameters:
     """Request parameters of the source `yfinance` (#68).
 
-    Stage 1 has none: the importer fixes daily bars, split-adjusted prices and corporate
+    There are none: the importer fixes daily bars, split-adjusted prices and corporate
     actions. The snapshot request's `exchange` is the exchange's ISO 10383 MIC.
     """
 
@@ -201,8 +201,11 @@ SOURCE_PARAMETER_TYPES: tuple[type[SyntheticParameters] | type[YfinanceParameter
 class SnapshotRequest:
     """The specification a snapshot is built from (glossary: Snapshot request).
 
-    `source_parameters` holds the source's own typed parameters; its type is the tag that
-    gives `source`. Instruments are stored sorted.
+    `period_start` and `period_end` are the first and last session the data covers, a
+    run's history before its period start included. They are not the run's period
+    (glossary: Period); #368 renames them. `source_parameters` holds the source's own
+    typed parameters; its type is the tag that gives `source`. Instruments are stored
+    sorted.
     """
 
     instruments: tuple[Instrument, ...]

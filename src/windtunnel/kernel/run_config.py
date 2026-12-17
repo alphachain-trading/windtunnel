@@ -1,8 +1,9 @@
 """The run config model and its canonical form (ADR 0004, Run config; ADR 0008, kernel row).
 
-Stage 1 subset (#53): one strategy; `backend = "native"` (checked by Run). The model
-checks structure only; Run normalizes component parameters through each component's own
-`normalize_params` before it computes the canonical form (decision 1 on #62).
+Supported subset (#53): exactly one strategy entry; `backend = "native"` (checked by
+Run). The model checks structure only; Run normalizes component parameters through each
+component's own `normalize_params` before it computes the canonical form (decision 1 on
+#62).
 """
 
 from __future__ import annotations
@@ -131,7 +132,7 @@ class StrategyEntry:
 
 @dataclass(frozen=True, slots=True)
 class InitialCapital:
-    """The initial capital: an amount and a currency; Stage 1 accepts only `USD`.
+    """The initial capital: an amount and a currency; only `USD` is supported.
 
     The amount must be exactly representable at the cash scale (2); it is never rounded.
     """

@@ -1,4 +1,4 @@
-"""PassThrough, Stage 1's Risk manager (ADR 0003, Stage 1)."""
+"""PassThrough, a Risk manager that passes every intent (ADR 0003, Stage 1)."""
 
 from __future__ import annotations
 

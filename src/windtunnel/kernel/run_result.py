@@ -1,9 +1,9 @@
 """The run result and its result tables in memory (ADR 0006; decision 2 on #53).
 
 One tuple of frozen row dataclasses per result table; only Persistence knows the Arrow
-schema. Stage 1 subset (#53): `ledger_cash`, `ledger_positions`, `cost_lines`, `orders`,
-`fills`; #59 adds the audit trail: `audit_records`, `audit_legs`, `allocations`; #58
-adds `dividend_lines`.
+schema. The result tables of ADR 0006: `ledger_cash`, `ledger_positions`, `cost_lines`,
+`orders`, `fills` (#53); the audit trail `audit_records`, `audit_legs`, `allocations`
+(#59); `dividend_lines` (#58).
 """
 
 from __future__ import annotations
