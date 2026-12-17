@@ -41,3 +41,22 @@ class ZeroWeightEstimateStrategy(EstimateStrategy):
 
     def legs(self) -> list[Leg]:
         return [Leg(Instrument("AAA"), 1.0), Leg(Instrument("BBB"), 0.0)]
+
+
+class UnsortedEstimateStrategy(EstimateStrategy):
+    """As `EstimateStrategy`, with three legs in an order that is neither ascending nor
+    descending: BBB +1, AAA -1, CCC +1."""
+
+    def legs(self) -> list[Leg]:
+        return [
+            Leg(Instrument("BBB"), 1.0),
+            Leg(Instrument("AAA"), -1.0),
+            Leg(Instrument("CCC"), 1.0),
+        ]
+
+
+class OutsideUniverseEstimateStrategy(EstimateStrategy):
+    """As `EstimateStrategy`, with a short leg in ZZZ, which is not in the universe."""
+
+    def legs(self) -> list[Leg]:
+        return [Leg(Instrument("AAA"), 1.0), Leg(Instrument("ZZZ"), -1.0)]

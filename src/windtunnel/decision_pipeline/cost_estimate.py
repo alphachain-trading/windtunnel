@@ -3,23 +3,23 @@ strategy; glossary: Cost estimate)."""
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Final, Protocol
 
+from windtunnel.decision_pipeline.gross import gross_notional
 from windtunnel.decision_pipeline.portfolio_construction import PortfolioConstruction, Target
 from windtunnel.decision_pipeline.sizing_checks import check_sized
-from windtunnel.kernel import Instrument, PortfolioView, price_from_float
+from windtunnel.kernel import Instrument, PortfolioView
 from windtunnel.strategy_interface import (
-    BarField,
     DataView,
     IntentBook,
     Leg,
     OpenIntent,
     RejectedUnsizable,
     RoundTripEstimate,
+    decision_closes,
 )
 
 # The intent ID of the hypothetical `open` the estimate sizes. It never reaches the audit
@@ -87,24 +87,13 @@ class PipelineCostEstimate:
         if isinstance(result, RejectedUnsizable):
             return result
         assert isinstance(result, Target)  # check_sized: a target or a rejection
-        # The decision-time price EqualSize sizes at: the last close of the data view.
         instruments = list(result.quantities)
-        closes = self._data_view.bars(BarField.CLOSE, instruments, lookback=1)
+        prices = decision_closes(self._data_view, instruments)
         # A target for legs without a close is unsizable here, with EqualSize's reasons
         # (D10 on #297).
-        if closes.shape[0] == 0:
-            return RejectedUnsizable("no session in the data view")
-        prices: dict[Instrument, Decimal] = {}
-        for instrument, close in zip(instruments, closes[-1], strict=True):
-            if math.isnan(close):
+        for instrument in instruments:
+            if instrument not in prices:
                 return RejectedUnsizable(f"no close for {instrument} at decision time")
-            prices[instrument] = price_from_float(float(close))
-        gross = sum(
-            (
-                abs(quantity) * prices[instrument]
-                for instrument, quantity in result.quantities.items()
-            ),
-            Decimal(0),
-        )
+        gross = gross_notional(result.quantities, prices)
         cost = self._round_trip_cost(result.quantities, prices, holding_days)
         return RoundTripEstimate(cost=cost, gross_notional=gross)
