@@ -455,7 +455,8 @@ def _assert_the_sector_run_shows_the_cells(run_dir: Path, namespace: dict[str, A
         for k in gated
     )
     assert cost_failed > 0
-    assert namespace["failed_at_threshold"].to_dict() == {  # i
+    assert namespace["summary"][("z_threshold_passes", "fails")].to_dict() == {  # i
+        "z_threshold": 0,
         "z_reversal": reversal_failed,
         "cost_filter": cost_failed,
     }
