@@ -324,16 +324,17 @@ def test_a_rejected_update_leaves_the_holdings_and_the_intent_active(data_root: 
 def test_an_intent_with_several_legs_without_a_close_names_the_first_in_leg_order(
     data_root: Path,
 ) -> None:
-    # BBB and CCC have no close at S1; the legs are CCC, BBB, AAA, so CCC comes first.
+    # No leg has a close at S1; the legs are BBB, AAA, CCC (neither ascending nor
+    # descending), so BBB comes first.
     tables = run_tables(
         data_root,
         schedule(
-            (S1, (open_("x", ("CCC", 1.0), ("BBB", 1.0), ("AAA", -1.0)),)),
+            (S1, (open_("x", ("BBB", 1.0), ("AAA", -1.0), ("CCC", 1.0)),)),
         ),
-        missing={"BBB": (S1,), "CCC": (S1,)},
+        missing={"AAA": (S1,), "BBB": (S1,), "CCC": (S1,)},
     )
     assert [(r.fate, r.reason) for r in tables.audit_records] == [
-        (FateKind.REJECTED_UNSIZABLE, f"no close for {CCC} at decision time")
+        (FateKind.REJECTED_UNSIZABLE, f"no close for {BBB} at decision time")
     ]
 
 

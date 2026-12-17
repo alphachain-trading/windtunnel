@@ -18,7 +18,7 @@ from tests.cost_configs import borrow, commission, slippage
 from tests.synthetic_paths import constant
 from tests.synthetic_snapshots import build_snapshot
 from tests.test_walking_skeleton import SESSIONS, make_config
-from windtunnel.kernel import ComponentConfig
+from windtunnel.kernel import ComponentConfig, Instrument
 from windtunnel.persistence import read_run_result
 from windtunnel.run import run
 from windtunnel.strategy_interface import RejectedUnsizable, RoundTripEstimate
@@ -155,9 +155,13 @@ def test_the_estimate_prices_at_the_decision_close_through_price_from_float(
 def test_several_legs_without_a_close_are_unsizable_with_the_first_such_leg_in_leg_order(
     data_root: Path,
 ) -> None:
-    # No close after the first session. OneShare sizes without prices; the legs are BBB, AAA
-    # (not sorted), so the first leg without a close is BBB.
-    bars = constant("AAA", SESSIONS[:1], 10.0) + constant("BBB", SESSIONS[:1], 20.0)
+    # No close after the first session. OneShare sizes without prices; the legs are BBB, AAA,
+    # CCC (neither ascending nor descending), so the first leg without a close is BBB.
+    bars = (
+        constant("AAA", SESSIONS[:1], 10.0)
+        + constant("BBB", SESSIONS[:1], 20.0)
+        + constant("CCC", SESSIONS[:1], 25.0)
+    )
     snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, bars)
     estimate_strategy.ANSWERS.clear()
     config = make_config(
@@ -167,9 +171,10 @@ def test_several_legs_without_a_close_are_unsizable_with_the_first_such_leg_in_l
     )
     entry = replace(
         config.strategies[0],
-        component="tests.components.estimate_strategy:ReversedEstimateStrategy",
+        component="tests.components.estimate_strategy:UnsortedEstimateStrategy",
     )
-    run(replace(config, strategies=(entry,)), data_root=data_root)
+    universe = (Instrument("AAA"), Instrument("BBB"), Instrument("CCC"))
+    run(replace(config, instruments=universe, strategies=(entry,)), data_root=data_root)
 
     assert estimate_strategy.ANSWERS
     assert all(
