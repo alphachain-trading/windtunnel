@@ -207,7 +207,7 @@ class RunConfig:
             raise RunConfigError(f"backend must be a non-empty str, got {self.backend!r}")
         strategies = tuple(self.strategies)
         if len(strategies) != 1 or not isinstance(strategies[0], StrategyEntry):
-            raise RunConfigError("Stage 1 runs exactly one strategy entry")
+            raise RunConfigError("exactly one strategy entry is supported")
         object.__setattr__(self, "strategies", strategies)
 
     def _check_instruments(self) -> None:
