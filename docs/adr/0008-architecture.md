@@ -288,5 +288,3 @@ signatures are fixed in code by the walking skeleton
     components of ADR 0004). Trigger: a rule the strategy cannot express inside its
     refit, or a rule that must be swappable independently of the strategy. What such a
     rule may see stays open until then.
-  - When a Proposed ADR becomes Accepted
-    ([#37](https://github.com/alphachain-trading/windtunnel/issues/37)).

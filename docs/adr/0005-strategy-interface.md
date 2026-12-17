@@ -438,5 +438,4 @@ feedback and the intent book outside the backend (ADR 0001, ADR 0008). Nothing i
   intrabar stops, and defaults in strategy parameters.
 - Open points, not decided here: exits initiated by the Risk manager or the Engine
   (#38); serializable strategy state (#39); distinguishing halts from delistings (#40);
-  allocation of partial fills (#42); when a Proposed ADR becomes Accepted
-  ([#37](https://github.com/alphachain-trading/windtunnel/issues/37)).
+  allocation of partial fills (#42).

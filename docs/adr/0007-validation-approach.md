@@ -153,8 +153,8 @@ Each case carries a table of derived expected values in the test.
   one decision; an `update` that changes leg ratios and is scaled by the Risk manager);
   one split event; one dividend event; an order that expires because the price at its
   fill slot is missing, with the allocation outcome and the feedback; a stale mark; the
-  pro-rata commission split with the last allocation taking the rounding difference
-  (ADR 0006); a (0, close) fill booked in the next step with cash identical to booking it
+  pro-rata commission split by the largest-remainder method (ADR 0003, ADR 0006); a (0,
+  close) fill booked in the next step with cash identical to booking it
   immediately (ADR 0001).
 
 ### Causality contract test
@@ -332,11 +332,9 @@ required tests of ADR 0003 and ADR 0004 are referenced there, not restated.
 - Constraints:
   - Stage 1 issues: the test list, the test components with their two constraints, the
     regeneration script and the concrete tolerance values are mapped to issues in epic
-    [#51](https://github.com/alphachain-trading/windtunnel/issues/51) and its
-    [brief](../epics/51-stage-1-tracer-bullet/README.md).
+    [#51](https://github.com/alphachain-trading/windtunnel/issues/51).
   - [#16](https://github.com/alphachain-trading/windtunnel/issues/16) and every later
     backend: pass the causality contract test through Run.
 - Rules out: golden runs as gates on research runs, regeneration by an environment
   switch or from a dirty tree, a reference from an unreproducible run, property-based
   testing in Stage 1, calendar perturbation in the causality test.
-- Open points, not decided here: CI.
