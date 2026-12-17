@@ -107,7 +107,12 @@ items marked I; reviewer pass B checks sections B and C and all windtunnel items
 7. [P] Known answers on random paths: check that the case separates the fault variants
    and produces enough events before fixing the tolerance; the Monte Carlo script goes
    into the PR (#163, #196, ADR 0007).
-8. [P] An instrument's listing in a new demo or fixture is checked against a primary
+8. [P, I] An instrument's listing in a new demo or fixture is checked against a primary
    source for the whole period; Yahoo shows only today's exchange (#198, #220).
-   Fetch SEC EDGAR filings with `python scripts/sec_get.py <url>`; it sends `SEC_USER_AGENT`
-   (your name and email) as its User-Agent and fails if that is unset (#317, #329).
+   Fetch SEC EDGAR filings with this command:
+   ```
+   curl -fsS -L --remove-on-error --proto '=https' --max-time 60 -A "${SEC_USER_AGENT:?set it to your name and email}" -o <file> <url>
+   ```
+   The User-Agent is your name and email from `SEC_USER_AGENT`, never a made-up or
+   placeholder contact; if the variable is unset or empty, the shell stops before curl
+   runs (#317, #329, #356).
