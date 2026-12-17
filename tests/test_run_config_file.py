@@ -304,6 +304,12 @@ class TestLoadFailures:
             ('amount = "100000.00"', 'amount = "abc"', "not a decimal number"),
             ('amount = "100000.00"', 'amount = "NaN"', "finite"),
             ('amount = "100000.00"', 'amount = "100000.001"', "more than 2 decimal places"),
+            ('amount = "100000.00"', 'amount = "0"', "initial capital must be positive, got 0$"),
+            (
+                'amount = "100000.00"',
+                'amount = "-1000"',
+                "initial capital must be positive, got -1000$",
+            ),
             ('currency = "USD"', 'currency = "EUR"', "currency must be 'USD'"),
             (
                 'currency = "USD" }',

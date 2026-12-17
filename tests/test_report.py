@@ -340,30 +340,6 @@ def test_equity_falling_to_zero_in_the_last_session_is_refused(
     assert html_calls == []
 
 
-def test_a_null_return_in_the_first_session_names_the_initial_capital(
-    tmp_path: Path, html_calls: list[HtmlCall]
-) -> None:
-    # Capital 0.00 (accepted until #101), N = 10, 0.01 per share: 1 AAA bought at close
-    # S1 10.00; cash -10.01, equity -0.01. The previous equity of S1 is the initial
-    # capital 0.00, so the return of S1 is null. The run config stores the capital in its
-    # canonical form, 0.
-    _config, run_dir = run_once(
-        tmp_path / "data",
-        {"AAA": (10.0,) * 7},
-        ({"session": S1, "intents": (open_intent("long", "AAA", 1.0),)},),
-        capital="0.00",
-        gross_notional="10",
-        per_share="0.01",
-        period_end=S2,
-    )
-    curve = read_equity_curve(run_dir)
-    assert (curve[0].equity, curve[0].daily_return) == (Decimal("-0.010000"), None)
-    with pytest.raises(ReportError) as refused:
-        write_report(run_dir)
-    assert str(refused.value) == f"{run_dir}: {REFUSAL}: session {S1}, initial capital 0"
-    assert html_calls == []
-
-
 # --- the matplotlib backend (#186) --------------------------------------------------------
 
 

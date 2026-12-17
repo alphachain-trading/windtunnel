@@ -193,11 +193,19 @@ class TestRunConfigValidation:
             (Decimal("100.005"), "USD", "more than 2 decimal places"),
             (Decimal("NaN"), "USD", "finite"),
             (Decimal("100"), "EUR", "USD"),
+            (Decimal("0"), "USD", "must be positive"),
+            (Decimal("0.00"), "USD", "must be positive"),
+            (Decimal("-0"), "USD", "must be positive"),
+            (Decimal("-0.01"), "USD", "must be positive"),
+            (Decimal("-1000"), "USD", "must be positive"),
         ],
     )
     def test_initial_capital(self, amount: Decimal, currency: str, message: str) -> None:
         with pytest.raises(RunConfigError, match=message):
             InitialCapital(amount, currency)
+
+    def test_the_smallest_positive_initial_capital_is_accepted(self) -> None:
+        assert InitialCapital(Decimal("0.01"), "USD").amount == Decimal("0.01")
 
     @pytest.mark.parametrize("strategy_id", ["", "Fast", "1x", "a-b", "_a", "a b", "ä"])
     def test_strategy_id_format(self, strategy_id: str) -> None:
