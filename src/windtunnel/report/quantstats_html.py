@@ -160,7 +160,7 @@ def write_report(run_dir: Path) -> Path:
 
 def _checked_returns(run_dir: Path, rows: tuple[EquityCurveRow, ...]) -> tuple[Decimal, ...]:
     """The daily returns of `rows`; fails on the first session whose return is null or -1
-    or less (D3 on #177)."""
+    or less (D4 on #101, which replaces D3 on #177)."""
     refusal = f"{run_dir}: the report refuses a run whose equity falls to or below zero"
     returns: list[Decimal] = []
     for row in rows:
