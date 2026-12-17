@@ -129,7 +129,7 @@ class StrategyEntry:
 
 @dataclass(frozen=True, slots=True)
 class InitialCapital:
-    """The initial capital: an amount and a currency; only `USD` is supported.
+    """The initial capital: a positive amount and a currency; only `USD` is supported.
 
     The amount must be exactly representable at the cash scale (2); it is never rounded.
     """
@@ -140,6 +140,8 @@ class InitialCapital:
     def __post_init__(self) -> None:
         if not isinstance(self.amount, Decimal) or not self.amount.is_finite():
             raise RunConfigError(f"initial capital must be a finite Decimal, got {self.amount!r}")
+        if self.amount <= 0:
+            raise RunConfigError(f"initial capital must be positive, got {self.amount}")
         # Exact: `quantize` in the default context fails beyond 28 digits.
         if _exponent(_strip_zeros(self.amount)) < _exponent(CASH_QUANTUM):
             raise RunConfigError(f"initial capital {self.amount} has more than 2 decimal places")

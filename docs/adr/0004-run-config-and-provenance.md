@@ -86,6 +86,10 @@ Amended: 2026-12-02 ([#220](https://github.com/alphachain-trading/windtunnel/iss
 the run option trace selection replaces trace mode; it is checked after the run ID; a
 trace selection with `skip` is refused.
 
+Amended: 2026-12-17 ([#101](https://github.com/alphachain-trading/windtunnel/issues/101)):
+the amount of the initial capital is positive; a run config with an amount of zero or less
+is rejected.
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -145,7 +149,7 @@ there are no defaults anywhere, including inside components.
 | `history_start`, `period_start`, `period_end` | sessions, see Period |
 | `fill_convention` | (bar offset, price field) (ADR 0001) |
 | `backend` | the backend that runs the Engine; Stage 1: `native` |
-| `initial_capital` | amount (`Decimal`) and currency; Stage 1 accepts only `USD` |
+| `initial_capital` | positive amount (`Decimal`) and currency; Stage 1 accepts only `USD` |
 | `strategies` | list of strategy entries; exactly one in Stage 1 |
 | `portfolio_construction`, `risk_manager` | components (ADR 0003) |
 | `commission`, `borrow`, `slippage` | components, see Costs |
