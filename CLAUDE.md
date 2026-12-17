@@ -27,9 +27,7 @@ parameter sweeps and optimisation.
 
 ## Glossary
 
-- GLOSSARY.md is a **draft**. Entries imported from ../statarb_sim are
-  lookup material, not binding. Rename or drop them when the new design
-  needs it.
+- GLOSSARY.md is binding.
 - Prefer established industry terms. Check every new glossary entry
   against them and propose better ones where they exist.
 - Never take a term from ../statarb_sim into code or docs without an
