@@ -321,6 +321,38 @@ def test_a_rejected_update_leaves_the_holdings_and_the_intent_active(data_root: 
     ]
 
 
+def test_an_intent_with_several_legs_without_a_close_names_the_first_in_leg_order(
+    data_root: Path,
+) -> None:
+    # BBB and CCC have no close at S1; the legs are CCC, BBB, AAA, so CCC comes first.
+    tables = run_tables(
+        data_root,
+        schedule(
+            (S1, (open_("x", ("CCC", 1.0), ("BBB", 1.0), ("AAA", -1.0)),)),
+        ),
+        missing={"BBB": (S1,), "CCC": (S1,)},
+    )
+    assert [(r.fate, r.reason) for r in tables.audit_records] == [
+        (FateKind.REJECTED_UNSIZABLE, f"no close for {CCC} at decision time")
+    ]
+
+
+def test_a_leg_with_weight_zero_without_a_close_makes_the_intent_unsizable(
+    data_root: Path,
+) -> None:
+    # EqualSize needs the close of every leg, also one with weight 0.
+    tables = run_tables(
+        data_root,
+        schedule(
+            (S1, (open_("x", ("AAA", 1.0), ("CCC", 0.0)),)),
+        ),
+        missing={"CCC": (S1,)},
+    )
+    assert [(r.fate, r.reason) for r in tables.audit_records] == [
+        (FateKind.REJECTED_UNSIZABLE, f"no close for {CCC} at decision time")
+    ]
+
+
 def test_an_active_intent_with_zero_quantity_closes_without_orders(data_root: Path) -> None:
     # S1 open AAA (100 shares). S2 update to CCC only: AAA -100 fills at S3, CCC +40
     # expires (no open at S3). The intent stays active with zero on every leg; the S3

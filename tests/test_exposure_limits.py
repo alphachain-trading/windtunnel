@@ -246,6 +246,32 @@ def test_the_price_is_the_close_of_the_decision_session(
     assert fates(tables, S2) == {"y": (VETOED, reason)}
 
 
+def test_sizing_and_the_caps_price_at_the_decision_close_through_price_from_float(
+    data_root: Path,
+) -> None:
+    # The price of AAA is 10.123456 (the float lies above 10.1234564; half-even to 6 places).
+    # EqualSize: 101.23456 / 10.123456 = 10 shares; the intent's gross notional is
+    # 10 * 10.123456 = 101.234560, over the cap of 101.
+    bars = (
+        constant("AAA", SESSIONS, 10.1234564)
+        + constant("BBB", SESSIONS, 20.0)
+        + constant("CCC", SESSIONS, 25.0)
+    )
+    snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, bars)
+    config = make_config(
+        snapshot_id,
+        schedule((S1, (open_("x", ("AAA", 1.0)),))),
+        portfolio_construction=ComponentConfig(
+            "windtunnel.components.portfolio_construction:EqualSize",
+            {"gross_notional": "101.23456"},
+        ),
+        risk_manager=limits("1000000", "101"),
+    )
+    completed = run(config, data_root=data_root)
+    tables = read_run_result(completed.run_dir).tables
+    assert fates(tables, S1) == {"x": (VETOED, intent_reason("101.234560", "101"))}
+
+
 # --- T7 ---------------------------------------------------------------------------------
 
 

@@ -135,3 +135,72 @@ def test_a_leg_with_a_zero_target_books_no_fill_and_costs_nothing(
     assert estimate_strategy.ANSWERS
     assert all(answer == expected for _, answer in estimate_strategy.ANSWERS)
     assert read_run_result(run_dir).tables.fills == ()
+
+
+def test_the_estimate_prices_at_the_decision_close_through_price_from_float(
+    data_root: Path,
+) -> None:
+    bars = constant("AAA", SESSIONS, 10.1234567) + constant("BBB", SESSIONS, 20.0)
+    snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, bars)
+    estimate_run(data_root, snapshot_id, "1000")
+
+    # The price of AAA is 10.123457 (half-even to 6 places). AAA 500 / 10.123457 = 49.39 -> 49;
+    # BBB -500 / 20 = -25; gross 49 * 10.123457 + 25 * 20 = 996.049393.
+    assert estimate_strategy.ANSWERS
+    for _, answer in estimate_strategy.ANSWERS:
+        assert isinstance(answer, RoundTripEstimate)
+        assert answer.gross_notional == Decimal("996.049393")
+
+
+def test_several_legs_without_a_close_are_unsizable_with_the_first_such_leg_in_leg_order(
+    data_root: Path,
+) -> None:
+    # No close after the first session. OneShare sizes without prices; the legs are BBB, AAA
+    # (not sorted), so the first leg without a close is BBB.
+    bars = constant("AAA", SESSIONS[:1], 10.0) + constant("BBB", SESSIONS[:1], 20.0)
+    snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, bars)
+    estimate_strategy.ANSWERS.clear()
+    config = make_config(
+        snapshot_id,
+        (),
+        portfolio_construction=ComponentConfig("tests.components.one_share:OneShare", {}),
+    )
+    entry = replace(
+        config.strategies[0],
+        component="tests.components.estimate_strategy:ReversedEstimateStrategy",
+    )
+    run(replace(config, strategies=(entry,)), data_root=data_root)
+
+    assert estimate_strategy.ANSWERS
+    assert all(
+        answer == RejectedUnsizable("no close for BBB at decision time")
+        for _, answer in estimate_strategy.ANSWERS
+    )
+
+
+@pytest.mark.parametrize(
+    "portfolio_construction",
+    [
+        pytest.param(
+            ComponentConfig(
+                "windtunnel.components.portfolio_construction:EqualSize",
+                {"gross_notional": "1000"},
+            ),
+            id="equal-size",
+        ),
+        pytest.param(ComponentConfig("tests.components.one_share:OneShare", {}), id="one-share"),
+    ],
+)
+def test_a_leg_outside_the_universe_fails_the_run(
+    data_root: Path, snapshot_id: str, portfolio_construction: ComponentConfig
+) -> None:
+    # Not a silent "no close" rejection: the data view refuses an instrument outside the
+    # universe, in EqualSize's own price lookup and in the cost estimate's.
+    estimate_strategy.ANSWERS.clear()
+    config = make_config(snapshot_id, (), portfolio_construction=portfolio_construction)
+    entry = replace(
+        config.strategies[0],
+        component="tests.components.estimate_strategy:OutsideUniverseEstimateStrategy",
+    )
+    with pytest.raises(KeyError, match="instruments not in the universe"):
+        run(replace(config, strategies=(entry,)), data_root=data_root)
