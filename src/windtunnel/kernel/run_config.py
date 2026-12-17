@@ -25,7 +25,7 @@ from windtunnel.kernel.price import CASH_QUANTUM
 from windtunnel.kernel.session import Session
 
 CONFIG_SCHEMA_VERSION: Final = 1
-STAGE_1_CURRENCY: Final = "USD"
+SUPPORTED_CURRENCY: Final = "USD"
 
 _SNAPSHOT_ID = re.compile(r"[0-9a-f]{64}")
 _IMPORT_PATH = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*")
@@ -146,8 +146,8 @@ class InitialCapital:
         # Exact: `quantize` in the default context fails beyond 28 digits.
         if _exponent(_strip_zeros(self.amount)) < _exponent(CASH_QUANTUM):
             raise RunConfigError(f"initial capital {self.amount} has more than 2 decimal places")
-        if self.currency != STAGE_1_CURRENCY:
-            raise RunConfigError(f"currency must be {STAGE_1_CURRENCY!r}, got {self.currency!r}")
+        if self.currency != SUPPORTED_CURRENCY:
+            raise RunConfigError(f"currency must be {SUPPORTED_CURRENCY!r}, got {self.currency!r}")
 
 
 @dataclass(frozen=True, slots=True)
