@@ -2,9 +2,9 @@
 
 Run it directly (`python demos/first_run.py`, or Ctrl+F5 in PyCharm). It builds a
 synthetic snapshot with moving prices (open != close) once and keeps it, runs a
-strategy defined in this file through the native backend with EqualSize and
-PassThrough and the cost values of ADR 0004's example, and prints the result tables,
-the total net PnL, the run outcome and where the run result and the run log are.
+strategy defined in this file through the native backend with EqualSize,
+PassThrough and the three cost components, and prints the result tables, the total net
+PnL, the run outcome and where the run result and the run log are.
 
 All tickers and prices are invented; the exchange is the fictitious `SYNTH`.
 
@@ -184,9 +184,8 @@ def run_config(snapshot_id: str) -> RunConfig:
             {"gross_notional": "1000"},
         ),
         risk_manager=ComponentConfig("windtunnel.components.risk_manager:PassThrough", {}),
-        # The cost values of the example run config in ADR 0004, Costs (decision 6 on
-        # #57). Regulatory fees are 0 on purpose: versioned fee schedules are an open
-        # point of ADR 0004, so no current rates are written here.
+        # Regulatory fees are 0 on purpose: their rates change over time and there are no
+        # versioned fee schedules yet, so no current rates are written here.
         commission=ComponentConfig(
             "windtunnel.components.commission:IbkrFixed",
             {

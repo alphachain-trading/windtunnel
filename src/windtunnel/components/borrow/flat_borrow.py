@@ -1,4 +1,4 @@
-"""FlatBorrow, Stage 1's borrow (ADR 0004, Costs): one annual rate for every instrument."""
+"""FlatBorrow, a borrow at one annual rate for every instrument (ADR 0004, Costs)."""
 
 from __future__ import annotations
 

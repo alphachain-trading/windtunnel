@@ -38,7 +38,7 @@ def backend_class(config: RunConfig) -> BackendClass:
     """
     backend = BACKENDS.get(config.backend)
     if backend is None:
-        raise RunConfigError(f"unknown backend {config.backend!r}; Stage 1 has {sorted(BACKENDS)}")
+        raise RunConfigError(f"unknown backend {config.backend!r}; available: {sorted(BACKENDS)}")
     if config.fill_convention not in backend.fill_conventions:
         raise RunConfigError(
             f"backend {config.backend!r} does not support fill convention "

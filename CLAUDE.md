@@ -27,9 +27,7 @@ parameter sweeps and optimisation.
 
 ## Glossary
 
-- GLOSSARY.md is a **draft**. Entries imported from ../statarb_sim are
-  lookup material, not binding. Rename or drop them when the new design
-  needs it.
+- GLOSSARY.md is binding.
 - Prefer established industry terms. Check every new glossary entry
   against them and propose better ones where they exist.
 - Never take a term from ../statarb_sim into code or docs without an
@@ -55,7 +53,7 @@ Autopilot runs: `docs/agents/autopilot.md`; review checklist: `docs/agents/revie
 
 ## Claude-specific rules
 - Before working on an issue: read `gh issue view <n>` and, separately, `gh issue view <n> --comments`. GitHub state wins over docs.
-- Findings outside the task: do not fix them. Search open and closed issues first (`gh issue list --state all --search`), by cause and fix (the mechanism), not only by symptom or file; if an issue covers it, add the new evidence there as a comment. File a new issue only if the finding produces a wrong stored result, breaks a documented user path, or blocks the open milestone: `gh issue create` with label `needs-triage`, the origin in the issue body ("Found while working on #n") and a priority suggestion (`p1`–`p3`, milestone if applicable). Otherwise list it in the PR body as an accepted minor. A finding in the project's own tooling (`scripts/`, test infrastructure, drydock) also names a maintained replacement or states that none was found after a search; triage decides replace or fix before any run.
+- Findings outside the task: follow [CONTRIBUTING.md](/CONTRIBUTING.md), Conventions.
 - /drydock:merge-pr, /drydock:post-merge, /drydock:map-graph and /drydock:read-back come from the drydock plugin (alphachain-trading/drydock, 0.3.0 or later). Report defects in them there, not here.
 - Record decisions made with me immediately via `gh issue comment` on the issue they concern (see CONTRIBUTING.md). If no issue holds a decision, create one with label `needs-triage` and the decision in the body. At the end of a session, list decisions not yet recorded and propose where each goes.
 - When creating an issue that belongs to a map, set its parent relation to that map, or to the epic the map delegates to, at creation (native GitHub sub-issue).

@@ -11,20 +11,17 @@
 
 ## Evidence
 <!-- Tests that pin the new behaviour; mutation probes with the observed failures
-     (run each in a worktree with its own environment, from a committed state: edit one
-     place, then `git diff`,
-     `PYTHONDONTWRITEBYTECODE=1 python -m pytest -q --tb=line -rfE <targets>` and
-     `git restore <file>`, with `git status` clean afterwards; paste the diff and
-     pytest's output unchanged); every test added for a fix or guard, shown to fail with
-     the fix reverted (observed failure here); fingerprint of demos/first_run before and
-     after, both values as printed. -->
+     (procedure: docs/agents/review-checklist.md, windtunnel 5); every test added for a
+     fix or guard, shown to fail with the fix reverted (observed failure here);
+     fingerprint of demos/first_run before and after (procedure: windtunnel 1). -->
 
 ## Merge danger
 <!-- Door: one-way (hard to reverse: schema, stored data, public interface) or two-way.
      Blast radius: one word, then optional detail. -->
 
 ## Follow-ups
-<!-- Issues created, by number; "none" if none. -->
+<!-- Issues created, by number, and accepted minors (CONTRIBUTING.md, findings outside
+     the task); "none" if none. -->
 
 Fixes #
 

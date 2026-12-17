@@ -1,6 +1,6 @@
 """The synthetic source (ADR 0002, Synthetic snapshots).
 
-Stage 1 has one generator, `explicit`: every value is given literally in the generator
+The source has one generator, `explicit`: every value is given literally in the generator
 parameters. The generator derives each `available_at` from the calendar (bar: its
 session's close; dividend and split: their ex-session's open) and stamps `fetched_at`
 with the build time. A value whose session is not in the calendar gets a null

@@ -119,13 +119,15 @@ def _check_return_type(return_type: ParamValue) -> None:
 
 
 def _factors(value: ParamValue, eligible: tuple[str, ...]) -> tuple[str, ...]:
-    """The key `factors`: a non-empty array of distinct instrument IDs, none of them a leg
-    (D4, D6 on #19). Refuses anything else with a `ValueError`."""
+    """The key `factors`: a non-empty array of distinct instrument IDs, none of them an eligible
+    instrument (D4, D6 on #19). Refuses anything else with a `ValueError`."""
     if not (isinstance(value, tuple) and value and all(isinstance(i, str) for i in value)):
         raise ValueError(f"factors must be a non-empty array of instrument IDs, got {value!r}")
     factors = tuple(str(i) for i in value)
     if len(set(factors)) != len(factors):
         raise ValueError(f"factors must hold distinct instrument IDs, got {value!r}")
     if set(factors) & set(eligible):
-        raise ValueError(f"factors must not hold a leg of the pair {eligible!r}, got {value!r}")
+        raise ValueError(
+            f"factors must not hold any of the eligible instruments {eligible!r}, got {value!r}"
+        )
     return factors

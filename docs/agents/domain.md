@@ -22,16 +22,14 @@ Single-context repo:
 
 ## Changing the glossary or ADRs
 
-Never change an existing glossary definition or ADR without explicit approval. This overrides any skill that creates or updates these files on its own. Such changes go in their own commit and are listed in the PR description.
+The rules for changing the glossary and ADRs, and for terms that are missing, ambiguous or in conflict with the glossary, are in [CLAUDE.md](/CLAUDE.md), Claude-specific rules.
 
 ## Use the glossary's vocabulary
 
 When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `GLOSSARY.md`. Don't drift to synonyms the glossary explicitly avoids.
 
-If a term is missing, ambiguous or conflicts with the glossary, stop and ask. Propose a definition; do not add it yourself.
-
 ## Flag ADR conflicts
 
 If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
 
-> _Contradicts ADR-0007 (event-sourced orders), but worth reopening because…_
+> _Contradicts ADR-NNNN (its title), but worth reopening because…_

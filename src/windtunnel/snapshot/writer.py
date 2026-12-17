@@ -48,8 +48,9 @@ def _utc_now() -> datetime:
 def build_snapshot(store: Path, request: SnapshotRequest) -> str:
     """Build the snapshot of a snapshot request into a snapshot store.
 
-    Returns the snapshot ID. Only the source `synthetic` exists in Stage 1; any other
-    source fails explicitly.
+    Returns the snapshot ID. Builds only the source `synthetic`; any other source fails
+    explicitly (a real source is built by its importer, e.g.
+    `windtunnel.importers.yfinance`).
     """
     if request.source != synthetic.SOURCE:
         raise SnapshotRequestError(f"unknown source {request.source!r}")

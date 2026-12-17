@@ -2,8 +2,8 @@
 
 `manifest.json` (result schema version, run ID, run config ID, snapshot ID,
 `reproducible`, the fingerprint and the per-table digests), `run_config.json`,
-`provenance.json` (#63), `run_metadata.json` and `tables/*.parquet` (Stage 1 subset of
-the result tables: #53, the audit trail of #59 and the dividend lines of #58). The fingerprint is
+`provenance.json` (#63), `run_metadata.json` and `tables/*.parquet` (the result tables:
+#53, the audit trail of #59 and the dividend lines of #58). The fingerprint is
 `windtunnel.persistence.fingerprint`.
 
 Persistence never rounds: every `Decimal` is checked against its column's scale and
@@ -82,7 +82,7 @@ def _schema(fields: list[tuple[str, pa.DataType]]) -> pa.Schema:
     return pa.schema(fields)
 
 
-# Result schema version 5, Stage 1 tables (ADR 0006, Result tables; amended precision;
+# Result schema version 5 (ADR 0006, Result tables; amended precision;
 # the audit trail of #59; the dividend lines of #58; the exit reason of #224).
 SCHEMAS: Final = {
     "ledger_cash": _schema([("session", pa.date32()), ("cash", _CASH)]),

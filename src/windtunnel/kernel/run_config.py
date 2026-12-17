@@ -1,8 +1,9 @@
 """The run config model and its canonical form (ADR 0004, Run config; ADR 0008, kernel row).
 
-Stage 1 subset (#53): one strategy; `backend = "native"` (checked by Run). The model
-checks structure only; Run normalizes component parameters through each component's own
-`normalize_params` before it computes the canonical form (decision 1 on #62).
+Supported subset (#53): exactly one strategy entry; `backend = "native"` (checked by
+Run). The model checks structure only; Run normalizes component parameters through each
+component's own `normalize_params` before it computes the canonical form (decision 1 on
+#62).
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from windtunnel.kernel.price import CASH_QUANTUM
 from windtunnel.kernel.session import Session
 
 CONFIG_SCHEMA_VERSION: Final = 1
-STAGE_1_CURRENCY: Final = "USD"
+SUPPORTED_CURRENCY: Final = "USD"
 
 _SNAPSHOT_ID = re.compile(r"[0-9a-f]{64}")
 _IMPORT_PATH = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*")
@@ -131,7 +132,7 @@ class StrategyEntry:
 
 @dataclass(frozen=True, slots=True)
 class InitialCapital:
-    """The initial capital: an amount and a currency; Stage 1 accepts only `USD`.
+    """The initial capital: an amount and a currency; only `USD` is supported.
 
     The amount must be exactly representable at the cash scale (2); it is never rounded.
     """
@@ -145,8 +146,8 @@ class InitialCapital:
         # Exact: `quantize` in the default context fails beyond 28 digits.
         if _exponent(_strip_zeros(self.amount)) < _exponent(CASH_QUANTUM):
             raise RunConfigError(f"initial capital {self.amount} has more than 2 decimal places")
-        if self.currency != STAGE_1_CURRENCY:
-            raise RunConfigError(f"currency must be {STAGE_1_CURRENCY!r}, got {self.currency!r}")
+        if self.currency != SUPPORTED_CURRENCY:
+            raise RunConfigError(f"currency must be {SUPPORTED_CURRENCY!r}, got {self.currency!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,7 +207,7 @@ class RunConfig:
             raise RunConfigError(f"backend must be a non-empty str, got {self.backend!r}")
         strategies = tuple(self.strategies)
         if len(strategies) != 1 or not isinstance(strategies[0], StrategyEntry):
-            raise RunConfigError("Stage 1 runs exactly one strategy entry")
+            raise RunConfigError("exactly one strategy entry is supported")
         object.__setattr__(self, "strategies", strategies)
 
     def _check_instruments(self) -> None:

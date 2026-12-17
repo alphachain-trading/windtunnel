@@ -44,13 +44,17 @@ issue → branch → commits → PR → merge.
   docs; status lives only in native GitHub data. Generated content (the map graph) is
   allowed.
 - Discarded issues are closed as "not planned".
-- Findings outside the task are not fixed. If an issue already covers a finding, add the
-  new evidence there as a comment. Open a new issue only if the finding produces a wrong
+- Findings outside the task are not fixed. First search open and closed issues
+  (`gh issue list --state all --search`) by cause and fix (the mechanism), not only by
+  symptom or file. If an issue already covers a finding, add the new evidence there as a
+  comment. Open a new issue (`gh issue create`) only if the finding produces a wrong
   stored result, breaks a documented user path, or blocks the open milestone: label
-  `needs-triage`, a priority suggestion, and the origin in the issue body ("Found while
-  working on #n"). Otherwise list it in the PR body as an accepted minor. A finding in the
-  project's own tooling also names a maintained replacement or states that none was found
-  after a search; triage decides replace or fix before any run.
+  `needs-triage`, a priority suggestion (`p1`–`p3`, milestone if applicable), and the
+  origin in the issue body ("Found while working on #n"). Otherwise list it in the PR
+  body under "Follow-ups" as an accepted minor. A finding in the project's own tooling
+  (`scripts/`, test infrastructure, drydock) also names a maintained replacement or
+  states that none was found after a search; triage decides replace or fix before any
+  run.
 - Substantive decisions about an issue (approach, intended behavior, scope, discard,
   priority rationale) are recorded as a comment on that issue: decision plus
   reasoning in 1–3 sentences. Pure bookkeeping (labels, milestones, sub-issues) gets

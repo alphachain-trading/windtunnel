@@ -243,45 +243,8 @@ trade: a buy fills at reference price · (1 + bps / 10⁴), a sell at reference 
 
 **File format.** A run config is written in TOML (comments; no null, which fits "no
 defaults"; read by the standard library's `tomllib`). Python code as a run config is
-excluded, because it cannot be serialized canonically. Example:
-
-```toml
-config_schema_version = 1
-snapshot_id = "<64 hex characters>"
-instruments = ["AAA", "BBB"]
-history_start = 2020-01-02
-period_start = 2021-01-04
-period_end = 2023-12-29
-fill_convention = { bar_offset = 1, price_field = "open" }
-backend = "native"
-initial_capital = { amount = "1000000", currency = "USD" }
-
-[[strategies]]
-id = "statarb_fast"
-component = "<package>.strategies.pairs:PairMeanReversion"
-refit_schedule = "last_session_of_iso_week"
-params = { entry_z = 1.75, exit_z = 0.0 }
-
-[portfolio_construction]
-component = "<package>.portfolio_construction:EqualSize"
-params = { gross_notional = "100000" }
-
-[risk_manager]
-component = "<package>.risk:PassThrough"
-params = {}
-
-[commission]
-component = "<package>.costs:IbkrFixed"
-params = { per_share = "0.005", min_per_order = "1.00", max_pct_of_trade_value = "0.01", sec_fee_rate_on_sale_value = "0", taf_rate_per_share_sold = "0", taf_max_per_trade = "0", cat_rate_per_share = "0" }
-
-[borrow]
-component = "<package>.costs:FlatBorrow"
-params = { borrow_rate_annual = "0.003", day_count = "ACT/360" }
-
-[slippage]
-component = "<package>.costs:FixedBpsSlippage"
-params = { bps = "2" }
-```
+excluded, because it cannot be serialized canonically. A complete example, run by a test,
+is the [run config of the golden run `stage2`](/tests/fixtures/golden/stage2/run_config.toml).
 
 **Canonical form.** The run config ID is computed from the validated, normalized model,
 not from the file's bytes: JSON with sorted keys, no whitespace, UTF-8; `Decimal` as a

@@ -1,4 +1,4 @@
-"""PairsTrading, Stage 2's strategy (#161; epic #160).
+"""PairsTrading, a pair strategy (#161; epic #160).
 
 One pair fixed in the run config (glossary: Pair). A refit estimates the hedge ratio β by
 OLS with intercept of the first leg's log total-return index on the second's, in level

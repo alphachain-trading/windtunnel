@@ -1,6 +1,6 @@
 """The in-memory Portfolio accounting of one run (ADR 0001, ADR 0003, Money; ADR 0006).
 
-Stage 1 subset: fills, marks, commission lines, borrow and cash dividends.
+It books fills, marks, commission lines, borrow and cash dividends.
 """
 
 from __future__ import annotations

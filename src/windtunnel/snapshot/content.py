@@ -13,11 +13,11 @@ import pyarrow as pa
 class SnapshotContent:
     """The tables of one snapshot before writing, in the long format of ADR 0002.
 
-    Produced by a source's importer (Stage 1: the synthetic generator) and checked by
-    the writer. `calendar_timezone` is the exchange's IANA time zone name; `importer`
-    names the importer for the manifest. `library_versions` maps each library the
-    importer used (e.g. its source's client and calendar library) to its version; the
-    writer adds them to the manifest's library versions.
+    Produced by a source's importer (e.g. the synthetic generator or the yfinance
+    importer) and checked by the writer. `calendar_timezone` is the exchange's IANA time
+    zone name; `importer` names the importer for the manifest. `library_versions` maps
+    each library the importer used (e.g. its source's client and calendar library) to its
+    version; the writer adds them to the manifest's library versions.
     """
 
     bars: pa.Table
