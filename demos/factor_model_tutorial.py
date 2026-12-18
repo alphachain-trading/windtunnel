@@ -93,6 +93,11 @@ ADJACENT = {
 # before any result.
 SHOWN = FAR_APART[-1]
 
+# %% [markdown]
+# The cell loads the snapshot, builds the total-return index of all instruments, and defines
+# the helpers that the cells below use: `window_of` (the returns a fit uses), `fit` and
+# `model_of`. It prints the snapshot ID.
+
 # %%
 data_root = resolve_data_root()
 data_root.snapshot_store.mkdir(exist_ok=True)
@@ -162,6 +167,15 @@ model = model_of(window)
 
 # %% [markdown]
 # ## 1. What moves the stock?
+#
+# The cell plots the total return of the stock (`INSTRUMENT`), the market and the sector from
+# the first session of the period, in percent. Bank stocks move with the whole market (SPY)
+# and with the other financial stocks (XLF). Look at how closely the three lines move
+# together. The factor model asks how much of the stock's daily return the two factors
+# explain, and what is left.
+#
+# [Exchange-traded fund](https://en.wikipedia.org/wiki/Exchange-traded_fund) ·
+# [total return](https://en.wikipedia.org/wiki/Total_return)
 
 # %%
 fig_prices = Figure(figsize=(10, 4), layout="constrained")
@@ -174,14 +188,25 @@ ax.legend()
 fig_prices  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# Bank stocks move with the whole market (SPY) and with the other financial stocks (XLF). The
-# factor model asks how much of the stock's daily return these two explain, and what is left.
-#
-# [Exchange-traded fund](https://en.wikipedia.org/wiki/Exchange-traded_fund) ·
-# [total return](https://en.wikipedia.org/wiki/Total_return)
-
-# %% [markdown]
 # ## 2. How much is market, how much is sector?
+#
+# The cell fits the model of the refit `SHOWN` and draws five panels, one dot per day from red
+# (oldest) to green (newest); a bigger dot counts more (cell 3). It also prints the model's
+# constant and loadings with their standard errors, and its R².
+#
+# - Panels 1 to 3 compare two returns at a time.
+# - Panels 4 and 5 take one factor's part out of both axes; a label such as "<stock> | XLF"
+#   reads "given XLF". Their slopes are the model's loadings, and a dot's distance to the line
+#   is its **residual return**, what both factors together leave unexplained. They have their
+#   own x-range, since a factor's returns are smaller once the other is taken out.
+#
+# Compare the loading on SPY with its slope in panel 2: the difference is the market move that
+# XLF already carries. The legends give each line's slope and R²; in panels 4 and 5 that R² is
+# the partial one, what the factor adds once the other is taken out, so it differs from the
+# model's R² in the printed table.
+#
+# [Linear regression](https://en.wikipedia.org/wiki/Linear_regression) ·
+# [partial regression plot](https://en.wikipedia.org/wiki/Partial_regression_plot)
 
 
 # %%
@@ -310,23 +335,16 @@ print(f"R²: {model.r_squared[0]:.2f}")
 fig_panels  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# Each dot is a day, from red (oldest) to green (newest), and bigger if it counts more (cell
-# 3); panels 1 to 3 compare two returns at a time. Panel 4 takes XLF's part out of both axes
-# and panel 5 takes out SPY's: those two slopes are the model's **loadings**, and a dot's
-# distance to the line is its **residual return**, what both factors together leave
-# unexplained. The "|" in a label such as "<stock> | XLF" reads "given": the stock's return
-# after XLF's part is taken out. With XLF in the model little is left for SPY to explain:
-# compare the loading on SPY with its slope in panel 2: the difference is the market move that
-# XLF already carries. The legends give each line's slope and R²; in panels 4 and 5 that R² is
-# the partial one, what the factor adds once the other is taken out, so it differs from the
-# model's R² in the table. Those two panels have their own x-range, since a factor's returns
-# are smaller once the other is taken out.
-#
-# [Linear regression](https://en.wikipedia.org/wiki/Linear_regression) ·
-# [partial regression plot](https://en.wikipedia.org/wiki/Partial_regression_plot)
-
-# %% [markdown]
 # ## 3. Which days count?
+#
+# The cell plots the weight of each day of the window by its age and prints the number of
+# returns and n_eff. A day's weight halves every `HALF_LIFE` sessions, so recent days count
+# more. The fit uses `LOOKBACK` returns, but is only about as precise as one on n_eff equally
+# weighted returns. Look at how far n_eff lies below the number of returns. With
+# `HALF_LIFE = None` in cell 0, every day counts the same.
+#
+# [Exponential decay](https://en.wikipedia.org/wiki/Exponential_decay) ·
+# [effective sample size](https://en.wikipedia.org/wiki/Effective_sample_size)
 
 # %%
 fig_weights = Figure(figsize=(8, 3), layout="constrained")
@@ -337,15 +355,11 @@ print(f"returns: {len(window)}, n_eff: {model.effective_sample_size:.0f}")
 fig_weights  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# A day's weight halves every `HALF_LIFE` sessions, so recent days count more. The fit uses
-# `LOOKBACK` returns, but is only about as precise as one on n_eff equally weighted returns.
-# With `HALF_LIFE = None` in cell 0, every day counts the same.
-#
-# [Exponential decay](https://en.wikipedia.org/wiki/Exponential_decay) ·
-# [effective sample size](https://en.wikipedia.org/wiki/Effective_sample_size)
-
-# %% [markdown]
 # ## 4. What is left over?
+#
+# The cell splits the returns of the window into their parts for every day: the constant, the
+# part of each factor and the residual return. It defines `show_day` and shows nothing yet;
+# the next cell does.
 
 # %%
 parts = pd.DataFrame(
@@ -408,6 +422,17 @@ def show_day(day: int | None) -> Figure:
     return figure
 
 
+# %% [markdown]
+# The cell shows one day's return in three pictures and, as a printed table, its parts. By
+# default the day is the one with the largest residual return; set `DAY` to another day's
+# index in the window. If a loading is negative, its bar points against the factor's own move;
+# the printed table shows both. The red mark is the same number in all three pictures, each on
+# its own scale: the bar, the distance to the line of panel 5, and the step of the cumulative
+# residual return.
+#
+# [Errors and residuals](https://en.wikipedia.org/wiki/Errors_and_residuals)
+
+
 # %%
 # The day: its index in the window, 0 is the oldest; None: the largest residual return.
 DAY: int | None = None
@@ -415,13 +440,12 @@ fig_day = show_day(DAY)
 fig_day  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# On the day shown, by default the one with the largest residual return, the constant, SPY and
-# XLF explain their parts of the stock's return, and the rest is the residual return. If a
-# loading is negative, its bar points against the factor's own move; the printed table shows
-# both. The red mark is the same number in all three pictures, each on its own scale: the bar,
-# the distance to the line of panel 5, and the step of the **cumulative residual return**.
-#
-# [Errors and residuals](https://en.wikipedia.org/wiki/Errors_and_residuals)
+# The cell plots, over the whole window, the running sum of each part of the stock's return as
+# split above: the constant, the SPY part (the loading times SPY's return), the XLF part and
+# the residual return. They are not the ETFs' own returns. The parts add up to the stock's
+# return on every single day, so their running sums add up too; the red line is the cumulative
+# residual return. A small loading keeps its part's line flat; try
+# `SHOWN = date(2020, 3, 31)`, a year with large market moves.
 
 # %%
 fig_all_days = Figure(figsize=(10, 4), layout="constrained")
@@ -445,15 +469,17 @@ ax.legend()
 fig_all_days  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# Each line is the running sum of one part of the stock's return as split above: the constant,
-# the SPY part (the loading times SPY's return), the XLF part and the residual return; they
-# are not the ETFs' own returns. A small loading keeps its part's line flat; try
-# `SHOWN = date(2020, 3, 31)`, a year with large market moves. The parts add up to the
-# stock's return on every single day, so their running sums add up too. The red line is the
-# cumulative residual return.
-
-# %% [markdown]
 # ## 5. What does the leftover look like?
+#
+# The cell plots a histogram of the residual returns with a bell curve (grey) of the same
+# spread, and their rolling volatility. It prints the volatility, skewness, excess kurtosis
+# and autocorrelations of the fit. Compare the tails of the histogram with the bell curve, and
+# look whether the volatility stays level over the year. The table describes this one year;
+# chance alone moves an autocorrelation within about the ± shown, and now and then beyond it.
+# Whether residual returns can be predicted is not asked here.
+#
+# [Kurtosis](https://en.wikipedia.org/wiki/Kurtosis) ·
+# [autocorrelation](https://en.wikipedia.org/wiki/Autocorrelation)
 
 # %%
 fig_leftover = Figure(figsize=(11, 4), layout="constrained")
@@ -489,16 +515,15 @@ print(
 fig_leftover  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# Compare the tails of the histogram with the bell curve (grey) of the same spread, and look
-# whether the volatility on the right stays level over the year. The table describes this one
-# year; chance alone moves an autocorrelation within about the ± shown, and now and then
-# beyond it. Whether residual returns can be predicted is not asked here.
-#
-# [Kurtosis](https://en.wikipedia.org/wiki/Kurtosis) ·
-# [autocorrelation](https://en.wikipedia.org/wiki/Autocorrelation)
-
-# %% [markdown]
 # ## 6. Does the answer change over time?
+#
+# The cell draws the five panels of the far-apart refits in one picture, one color per refit,
+# and prints the loadings of each fit with their standard errors. Compare the slopes on the
+# market (panels 1 and 2) across the years. Compare the differences between the loadings of
+# the fits with their standard errors: if they are of the same size, three fits do not show
+# whether the loadings moved. Cell 8 looks at all of them.
+#
+# [Sampling error](https://en.wikipedia.org/wiki/Sampling_error)
 
 # %%
 fig_far_apart = Figure(figsize=(12, 7), layout="constrained")
@@ -534,15 +559,15 @@ print(
 fig_far_apart  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# Compare the slopes on the market (panels 1 and 2) across the years. The printed table gives
-# the two loadings of each fit with their standard errors: compare the differences between the
-# fits with these errors. If they are of the same size, three fits do not show whether the
-# loadings moved; cell 8 looks at all of them.
-#
-# [Sampling error](https://en.wikipedia.org/wiki/Sampling_error)
-
-# %% [markdown]
 # ## 7. What does one refit change?
+#
+# The cell draws the five panels of two adjacent refits of the calm period: the older fit in
+# red, the newer in blue. The oldest days have dropped out (red crosses), new ones have come
+# in (blue triangles), and the rest (grey) count less. Compare how much the lines of panels 1
+# and 2 tilt with how much the two loadings, the numbers in panels 4 and 5 (drawn for the
+# newer fit), change.
+#
+# [Moving window](https://en.wikipedia.org/wiki/Moving_average)
 
 
 # %%
@@ -577,26 +602,28 @@ fig_calm = draw_refit(*ADJACENT["Calm"], "Calm")
 fig_calm  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# One month later the oldest days have dropped out (red crosses), new ones have come in (blue
-# triangles), and the rest (grey) count less. Compare how much the lines of panels 1 and 2
-# tilt with how much the two loadings, the numbers in panels 4 and 5 (drawn for the newer
-# fit), change.
+# The cell draws the same pictures for two adjacent refits around the Covid crash. Look for
+# new days (blue triangles) that lie far outside the dots of the old window. Compare how much
+# the lines of panels 1 and 2 tilt, and how much the loadings change, with the calm period.
 #
-# [Moving window](https://en.wikipedia.org/wiki/Moving_average)
+# [Influential observation](https://en.wikipedia.org/wiki/Influential_observation)
 
 # %%
 fig_covid = draw_refit(*ADJACENT["Covid"], "Covid")
 fig_covid  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# Look for new days (blue triangles) that lie far outside the dots of the old window. Compare
-# how much the lines of panels 1 and 2 tilt, and how much the loadings change, with the calm
-# month.
-#
-# [Influential observation](https://en.wikipedia.org/wiki/Influential_observation)
-
-# %% [markdown]
 # ## 8. How do the slopes move?
+#
+# The cell fits the model at every month-end from the first with enough returns behind it, and
+# plots how the slopes, the constant and the R² move over the years. The first picture is the
+# easiest to read: the stock's slope on the market alone, and its loading on XLF, each with a
+# band of two standard errors. Look whether the lines leave their bands over the years, and
+# whether the constant's band contains zero. A band that contains zero does not tell the
+# constant apart from zero.
+#
+# [Standard error](https://en.wikipedia.org/wiki/Standard_error) ·
+# [beta in finance](https://en.wikipedia.org/wiki/Beta_%28finance%29)
 
 # %%
 month_ends = sorted(engine.refit_sessions(RefitSchedule.LAST_SESSION_OF_MONTH, SESSIONS))
@@ -649,16 +676,16 @@ for ax in (ax_loadings, ax_others, ax_constant, ax_r2):
 fig_slopes  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# The first picture is the easiest to read: the stock's slope on the market alone, and its
-# loading on XLF. Look whether the lines leave their bands of two standard errors over the
-# years, and whether the constant's band contains zero. A band that contains zero does not
-# tell the constant apart from zero.
-#
-# [Standard error](https://en.wikipedia.org/wiki/Standard_error) ·
-# [beta in finance](https://en.wikipedia.org/wiki/Beta_%28finance%29)
-
-# %% [markdown]
 # ## 9. Does it work on new days?
+#
+# The cell explains each month's returns twice and plots the explained return against the
+# actual one. Left, each month is explained by the fit at its end, which has seen it; right,
+# by the fit before it, which has not. Compare the two R² in the titles: if they are close, a
+# fit still holds in the month after it. It explains a return once SPY's and XLF's returns of
+# the same day are known; it does not forecast.
+#
+# [Out-of-sample](https://en.wikipedia.org/wiki/Cross-validation_%28statistics%29) ·
+# [R²](https://en.wikipedia.org/wiki/Coefficient_of_determination)
 
 # %%
 explained = []
@@ -707,16 +734,16 @@ for ax, name in zip(
 fig_new_days  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# Left, each month is explained by the fit at its end, which has seen it; right, by the fit
-# before it, which has not. Compare the two R² in the titles: if they are close, a fit still
-# holds in the month after it. It explains a return once SPY's and XLF's returns of the same
-# day are known; it does not forecast.
-#
-# [Out-of-sample](https://en.wikipedia.org/wiki/Cross-validation_%28statistics%29) ·
-# [R²](https://en.wikipedia.org/wiki/Coefficient_of_determination)
-
-# %% [markdown]
 # ## 10. Is the regression worth it?
+#
+# The cell compares the volatility of the stock's own returns with four ways of taking the
+# market and sector out of them, in the month after each fit, and prints the median month of
+# each. Each box shows the volatility over all months; the few most extreme months lie outside
+# the picture. Compare the medians printed in the cell's output: how much does subtracting
+# XLF's return remove, and how much more does the regression on both remove?
+#
+# [Volatility](https://en.wikipedia.org/wiki/Volatility_%28finance%29) ·
+# [box plot](https://en.wikipedia.org/wiki/Box_plot)
 
 # %%
 METHODS = [
@@ -735,16 +762,15 @@ print(monthly.median().to_string(float_format="{:.1f} % (median month)".format))
 fig_worth_it  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# Each box shows the volatility left in the month after a fit, over all months; the few most
-# extreme months lie outside the picture. Compare the medians printed in the cell's output:
-# how much does subtracting XLF's return remove, and how much more does the regression on both
-# remove?
-#
-# [Volatility](https://en.wikipedia.org/wiki/Volatility_%28finance%29) ·
-# [box plot](https://en.wikipedia.org/wiki/Box_plot)
-
-# %% [markdown]
 # ## 11. Do the loadings last?
+#
+# The cell takes each bank's slope on SPY alone and its loading on XLF at each year's last
+# session, and plots each year's value against the next. Each dot is one bank in one year; on
+# the dashed line nothing would change. If the fitted line (solid) is flatter than the dashed
+# one, a high value tends to be lower a year later, and a low one higher. Part of that is
+# estimation error, since the highest estimates are partly high by chance.
+#
+# [Regression toward the mean](https://en.wikipedia.org/wiki/Regression_toward_the_mean)
 
 # %%
 years = sorted({s.year for s in SESSIONS})
@@ -777,15 +803,6 @@ for ax, (title, table) in zip(fig_last.subplots(1, 2), yearly.items(), strict=Tr
     ax.set(ylim=(min(next_year) - 0.1, max(next_year) + 0.1))
 ax.legend(loc="lower right", fontsize="small")  # the right one has room for it
 fig_last  # noqa: B018  # the cell's output in Jupyter
-
-# %% [markdown]
-# Each dot is one bank's slope on SPY alone (left) or loading on XLF (right) in one year
-# against the next; on the dashed line nothing would change. If the fitted line (solid) is
-# flatter than the dashed one, a high value tends to be lower a year later, and a low one
-# higher. Part of that is estimation error, since the highest estimates are partly high by
-# chance.
-#
-# [Regression toward the mean](https://en.wikipedia.org/wiki/Regression_toward_the_mean)
 
 # %% [markdown]
 # ## 12. Try it yourself
