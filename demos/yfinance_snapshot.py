@@ -28,11 +28,10 @@ Not a switch in this demo: `build_yfinance_snapshot(..., refresh=True)` download
 response again instead of reading the download cache. After a refresh the old snapshot
 must be deleted first, because `find_snapshot` refuses two snapshots for one request.
 
-Daily bars only, because the snapshot format is session-based. Yahoo data
-stays local and is for personal use only; do not share or publish it.
+Daily bars only, because the snapshot format is session-based. Yahoo data stays local and
+is for personal use only; do not share or publish it.
 
-The demo uses the normal data root. Its snapshot and its download
-cache are kept.
+The demo uses the normal data root. Its snapshot and its download cache are kept.
 Everything here uses only the public windtunnel API.
 """
 

@@ -36,10 +36,10 @@ backend is `pdf` and must be unchanged after each run (#186), and every
 
 An entry of `REPORT_DEMOS` also names the demo's trace selection (D24 on #220). Each
 selected kind is written on the first run and reused, equal, on the second, as its run log
-states; the demo plots at least one figure; and the run shows what the
-demo's cells need, which each entry's cell check states. The pairs tutorials need an
-`open`, a signal blocked by the cooldown, an invalid fit, a `z_score_exit` and a `time_stop`,
-and a level that equals the log close before the first dividend and differs from it after.
+states; the demo plots at least one figure; and the run shows what the demo's cells need,
+which each entry's cell check states. The pairs tutorials need an `open`, a signal blocked
+by the cooldown, an invalid fit, a `z_score_exit` and a `time_stop`, and a level that equals
+the log close before the first dividend and differs from it after.
 The sector notebook (#321) has its own check and needs:
 
 - several pairs selected at a refit;

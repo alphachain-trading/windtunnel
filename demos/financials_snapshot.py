@@ -1,12 +1,12 @@
 """Financials snapshot: ten large financial stocks, SPY and XLF, ten years, no run.
 
-Run it directly (`python demos/financials_snapshot.py`,
-or Ctrl+F5 in PyCharm). It builds the snapshot from yfinance once, reuses it on later
-starts, and prints the snapshot ID and path, the number of sessions, the calendar time zone
-and, per instrument, the bar, dividend and split counts and `fetched_at`. It needs the
-extra `windtunnel[yfinance]` and network on the first start. Yahoo data stays local and is
-for personal use only; do not share or publish it. The demo uses the normal data root;
-its snapshot and its download cache are kept. It runs no strategy.
+Run it directly (`python demos/financials_snapshot.py`, or Ctrl+F5 in PyCharm). It builds
+the snapshot from yfinance once, reuses it on later starts, and prints the snapshot ID and
+path, the number of sessions, the calendar time zone and, per instrument, the bar, dividend
+and split counts and `fetched_at`. It needs the extra `windtunnel[yfinance]` and network on
+the first start. Yahoo data stays local and is for personal use only; do not share or
+publish it. The demo uses the normal data root; its snapshot and its download cache are
+kept. It runs no strategy.
 
 Selection rule. The ten largest holdings of the Financial Select Sector SPDR
 ETF (XLF) with the filing's asset category `EC` (equity common), by percentage of net
@@ -26,20 +26,20 @@ derived from the CUSIPs, the filing names only the issuers. Berkshire Hathaway c
 Together 56.2 % of XLF's net assets. The next holding, Charles Schwab, has 2.13 %.
 
 Listing and calendar: the ten stocks are listed on NYSE, SPY and XLF on NYSE Arca. All are
-requested on the XNYS calendar, whose sessions and time zone NYSE Arca shares. The
-request's `exchange` names that calendar, not a listing venue: its sessions and time zone
-must fit every ticker, wherever it is listed.
+requested on the XNYS calendar, whose sessions and time zone NYSE Arca shares. The request's
+`exchange` names that calendar, not a listing venue: its sessions and time zone must fit
+every ticker, wherever it is listed.
 
-Sessions: 2830, from 2014-10-01 to 2025-12-31. The history is 2014-10-01 to 2016-01-04:
-317 sessions, counted including the period start. The period is
-2016-01-04 to 2025-12-31: ten calendar years, 2514 sessions. These are the dates of the pairs
-tutorials; they do not say that a given strategy configuration fits. A run whose
-minimum history exceeds the history fails before its first step; it then starts
-its period later in this snapshot or uses a snapshot with an earlier start.
+Sessions: 2830, from 2014-10-01 to 2025-12-31. The history is 2014-10-01 to 2016-01-04: 317
+sessions, counted including the period start. The period is 2016-01-04 to 2025-12-31: ten
+calendar years, 2514 sessions. These are the dates of the pairs tutorials; they do not say
+that a given strategy configuration fits. A run whose minimum history exceeds the history
+fails before its first step; it then starts its period later in this snapshot or uses a
+snapshot with an earlier start.
 
-Two selection biases. Results on this snapshot are biased, typically
-upward (Brown, Goetzmann, Ibbotson and Ross (1992), "Survivorship bias in performance
-studies", Review of Financial Studies 5(4)):
+Two selection biases. Results on this snapshot are biased, typically upward (Brown,
+Goetzmann, Ibbotson and Ross (1992), "Survivorship bias in performance studies", Review of
+Financial Studies 5(4)):
 
 - Survivorship: only companies still listed at the period end can be chosen. Financials
   that failed or were acquired during the period, for example the US banks that failed in
