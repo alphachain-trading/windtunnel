@@ -2,7 +2,7 @@
 
 windtunnel is a Python framework for testing trading strategies on historical data,
 repeatably. It runs a strategy over frozen market data and stores each run, so the run can
-be repeated and its results compared with other runs.
+be repeated and its run result compared with the run results of other runs.
 
 ## Why
 
@@ -10,12 +10,13 @@ be repeated and its results compared with other runs.
   modified. A run config names the snapshot, the period, the strategy and every component
   with all its parameters.
 - **Checked.** A run is identified by its run config, the code and the environment.
-  Running it again with all three unchanged is a repeat run: windtunnel runs it in full
-  and compares its fingerprint with the stored run result.
+  Running it again with all three unchanged is a repeat run: by default, windtunnel runs
+  it in full and compares its fingerprint with the stored run result.
 - **Causal.** A strategy sees only data available at its decision time
   ([ADR 0001](/docs/adr/0001-causality-contract.md)).
-- **Traceable.** Each run result stores the result tables (ledger, costs, dividends) and
-  the provenance: the code and environment that produced it.
+- **Traceable.** Each run result stores the result tables (ledger, cost lines, dividend
+  lines, orders, fills, audit trail) and the provenance: the code and environment that
+  produced it.
 
 A run is a backtest; windtunnel says run. Parameter sweeps and optimisation over many runs
 are planned, not built yet.
@@ -26,7 +27,7 @@ are planned, not built yet.
 - The API is unstable and changes without notice.
 - Issues and pull requests may go unanswered.
 - The tutorials use Yahoo Finance data through yfinance. They pick companies still
-  listed at the period end, so their results carry survivorship bias. Yahoo data is for
+  listed at the period end, so their run results carry survivorship bias. Yahoo data is for
   personal use only.
 - Nothing here is investment advice.
 
@@ -52,13 +53,13 @@ uv run python demos/first_run.py
 
 The demo builds a small synthetic snapshot with invented tickers, so it needs no network.
 It runs a strategy that opens one long and one short position on the native backend and
-prints the result tables, the total net PnL, the run outcome and where the run result and
+prints the main result tables, the total net PnL, the run outcome and where the run result and
 the run log are stored. Run it a second time: the run outcome changes from `new` to
 `reproduced`.
 
 Runs and snapshots are stored in the data root: an existing directory named in
-`WINDTUNNEL_DATA` if set, otherwise the platform's user data directory
-(`~/.local/share/windtunnel` on Linux), created on first use
+`WINDTUNNEL_DATA` if set, otherwise the platform's user data directory (on Linux
+`$XDG_DATA_HOME/windtunnel`, usually `~/.local/share/windtunnel`), created on first use
 ([ADR 0002](/docs/adr/0002-snapshot.md)).
 
 Next, [residual pairs trading on one sector](/demos/residual_pairs_trading_sector_explained.py)
