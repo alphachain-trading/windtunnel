@@ -851,13 +851,12 @@ print(f"z-score consistent at {len(checked)} opens, largest relative difference 
 #   cointegration.
 # - **Costs**: regulatory fees are set to 0.
 #
-# The size of the test, measured on independent random walks with 2000 repetitions at the
-# nominal level. The rows describe the setups of that measurement, not this notebook's
-# parameters:
+# The size of the test on independent random walks. The rows and the nominal level describe
+# the setups of that external measurement, not this notebook's parameters:
 #
-# | factor fit         | levels    | size at the nominal level |
-# |--------------------|-----------|---------------------------|
-# | OLS                | 63 or 253 | 0.059 to 0.075            |
-# | WLS, half-life 126 | 253       | up to 0.12                |
+# | factor fit         | levels    | repetitions | size at nominal 0.05 |
+# |--------------------|-----------|-------------|----------------------|
+# | OLS                | 63 or 253 | 2000        | 0.059 to 0.075       |
+# | WLS, half-life 126 | 253       | 2000        | up to 0.12           |
 
 # %%
