@@ -148,8 +148,8 @@ INSTRUMENTS = tuple(Instrument(name) for name in SERIES)
 # and plots each close with its dividends.
 #
 # - **Snapshot**: the split-adjusted daily bars and the cash dividends of the legs and the
-#   factors. The request names the XNYS calendar, which fits every ticker, wherever it is
-#   listed (see `demos/yfinance_snapshot.py`).
+#   factors. The request names the XNYS calendar, whose sessions fit every ticker of the request
+#   (see `demos/yfinance_snapshot.py`).
 # - **Factors**: the strategy only reads their prices and never trades them.
 # - **Minimum history**: the sessions up to and including the period start that the strategy
 #   needs before its first refit.
@@ -732,9 +732,9 @@ print(f"z-score consistent at {len(checked)} opens, largest relative difference 
 # factors or the period change. A new parameter gives a new run ID and a new run; the snapshot
 # is reused unless the pair, the factors or the period change. Ideas:
 #
-# - `FACTORS = ("SPY",)`: without the sector factor XLF; the loadings and the cumulative
-#   residual returns change with the factor model. The request changes, so the first start
-#   downloads a new snapshot (network).
+# - `FACTORS = ("SPY",)`: without the sector factor, the second entry of `FACTORS`; the loadings
+#   and the cumulative residual returns change with the factor model. The request changes, so
+#   the first start downloads a new snapshot (network).
 # - `Z_SCORE = {"kind": "frozen"}`: mean and standard deviation stay those of the fit, and the
 #   band of cell 7 shows the entry thresholds (under `ewm` it draws the fit's, not the
 #   weighted window's).

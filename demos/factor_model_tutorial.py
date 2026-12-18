@@ -12,9 +12,9 @@ appear only in Jupyter; a script run or an IDE console shows the printed output.
 experiment, change a parameter in cell 0 and run everything again.
 
 It needs the extras `windtunnel[yfinance]` and `windtunnel[report]`, and network on the
-first start. It builds a snapshot of the banks and the two factors from yfinance once and reuses it
-on later starts. Yahoo data stays local and is for personal use only. The request names the
-XNYS calendar, which fits every ticker, wherever it is listed (see
+first start. It builds a snapshot of the banks and the two factors from yfinance once and
+reuses it on later starts. Yahoo data stays local and is for personal use only. The request
+names the XNYS calendar, whose sessions fit every ticker of the request (see
 `demos/yfinance_snapshot.py`). Section 13 lists the caveats. Everything here uses only the
 public windtunnel API.
 """

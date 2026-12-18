@@ -200,10 +200,7 @@ DECISION = ["session", "first_leg", "second_leg"]
 #   needs before its first refit; a run with less fails before its first step.
 #
 # The printed history count shows how much the snapshot holds before the period. In the
-# plot, the stocks are thin dotted lines and the factors thick solid lines. The next cell plots each
-# instrument's daily log return against XLF's, in the same colours; newer returns are
-# darker. Each line is the instrument's least-squares fit on XLF alone over the whole
-# snapshot, not the strategy's factor model.
+# plot, the stocks are thin dotted lines and the factors thick solid lines.
 
 # %%
 data_root = resolve_data_root()
@@ -243,6 +240,11 @@ ax.set_ylabel("close / first close (log scale)")
 ax.legend(loc="upper left", ncols=3, fontsize="small")
 fig_closes.suptitle("Normalised closes (split-adjusted); the factors (fat) are not traded")
 fig_closes  # noqa: B018  # the cell's output in Jupyter
+
+# %% [markdown]
+# The cell plots each instrument's daily log return against the sector factor's, in the same
+# colours as above; newer returns are darker. Each line is the instrument's least-squares fit
+# on the sector factor alone over the whole snapshot, not the strategy's factor model.
 
 # %%
 sector_factor = FACTORS[1]
@@ -387,7 +389,8 @@ print(f"run directory: {run_dir}")
 # The printed count of passing pairs per refit can be set against the count expected by
 # chance alone, and the chance of at least one false pass.
 #
-# Power of the **Engle-Granger test** by `hedge.lookback` (`lags` 1, p ≤ 0.05, on synthetic pairs):
+# Power of the **Engle-Granger test** by `hedge.lookback`, as measured for the strategy's
+# docstring on synthetic pairs, with that measurement's own `lags` and p-value limit:
 #
 # | spread half-life | 63 levels | 126 levels | 253 levels |
 # |------------------|-----------|------------|------------|

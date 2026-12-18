@@ -121,8 +121,8 @@ INSTRUMENTS = (Instrument(FIRST), Instrument(SECOND))
 # The cell loads the snapshot of the pair, or builds it on the first start, and plots each
 # leg's close with its dividends.
 #
-# - **Snapshot**: the split-adjusted daily bars and the cash dividends of both legs. The
-#   request names the XNYS calendar, which fits every ticker, wherever it is listed (see
+# - **Snapshot**: the split-adjusted daily bars and the cash dividends of both legs. The request
+#   names the XNYS calendar, whose sessions fit every ticker of the request (see
 #   `demos/yfinance_snapshot.py`).
 # - **Minimum history**: the sessions up to and including the period start that the strategy
 #   needs before its first refit.
@@ -276,13 +276,12 @@ fig_total_return  # noqa: B018  # the cell's output in Jupyter
 #
 # At every **refit** the strategy fits the **hedge ratio** β by OLS of the first leg's level
 # on the second's over the last `hedge.lookback` sessions (trace `fit`). The same window gives
-# the spread's mean and standard deviation. The first figure shows the regression of the
-# refits in `REFIT_SESSIONS`: each point is a session of the window, and the line has the
-# refit's β as its slope.
-# The vertical distance of a point to its line is the spread minus its mean, and the standard
-# deviation of the fit is the spread of these distances. The cell prints the refit counts and
-# checks each refit's β and mean against an OLS of its own; set `REFIT_SESSIONS` to see other
-# valid refits.
+# the spread's mean and standard deviation. The figure shows the regression of the refits in
+# `REFIT_SESSIONS`: each point is a session of the window, and the line has the refit's β as
+# its slope. The vertical distance of a point to its line is the spread minus its mean, and
+# the standard deviation of the fit is the spread of these distances. The cell prints the
+# refit counts and checks each refit's β and mean against an OLS of its own; set
+# `REFIT_SESSIONS` to see other valid refits.
 
 # %%
 valid_fits = fit[fit["valid"]]
