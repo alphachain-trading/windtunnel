@@ -34,9 +34,9 @@ itself, and `yfinance.Ticker` stays replaced during both runs. The caller's matp
 backend is `pdf` and must be unchanged after each run (#186), and every
 `matplotlib.figure.Figure` the demo leaves in its namespace must draw to PNG.
 
-An entry of `REPORT_DEMOS` also names the demo's trace selection (D24 on #220). For a demo
-with one, each selected kind is written on the first run and reused, equal, on the second,
-as its run log states; the demo plots at least one figure; and the run shows what the
+An entry of `REPORT_DEMOS` also names the demo's trace selection (D24 on #220). Each
+selected kind is written on the first run and reused, equal, on the second, as its run log
+states; the demo plots at least one figure; and the run shows what the
 demo's cells need, which each entry's cell check states. The pairs tutorials need an
 `open`, a signal blocked by the cooldown, an invalid fit, a `z_score_exit` and a `time_stop`,
 and a level that equals the log close before the first dividend and differs from it after.
@@ -128,33 +128,23 @@ def _factor_pair_responder(
     second: Instrument,
     market: Instrument,
     sector: Instrument,
-    gap: tuple[date, date] | None,
+    gap: tuple[date, date],
 ) -> Callable[[str, list[date]], pd.DataFrame]:
     """The fixture responses with the closes of `synthetic_factor_pair_bars` for the given
     roles, so each ticker has its own return path and the factor model's fit is valid (D4 on
-    #198). With `gap`, the second leg has no bars in that range of dates."""
+    #198). The second leg has no bars in the range `gap`."""
 
     def respond(ticker: str, dates: list[date]) -> pd.DataFrame:
         bars = synthetic_factor_pair_bars(
             tuple(Session(d) for d in dates), first, second, market, sector, seed=0
         )
         closes = np.array([bar.close for bar in bars if bar.instrument == ticker], dtype=np.float64)
-        if ticker != second or gap is None:
+        if ticker != second:
             return yr.response_from_closes(closes, dates)
         kept = [i for i, d in enumerate(dates) if not gap[0] <= d <= gap[1]]
         return yr.response_from_closes(closes[kept], [dates[i] for i in kept])
 
     return respond
-
-
-def _factor_pair_roles(demo: Path) -> tuple[Instrument, Instrument, Instrument, Instrument]:
-    """The roles of `_factor_pair_responder` for a factor-pair demo, from its run config: the
-    strategy's fixed pair, first leg first, then its factors, market first. Not the snapshot
-    request's instruments, which `SnapshotRequest` sorts (#276)."""
-    (entry,) = _load(demo).run_config("0" * 64).strategies
-    first, second = entry.params["pair_selection"]["pair"]
-    market, sector = entry.params["factor_model"]["factors"]
-    return Instrument(first), Instrument(second), Instrument(market), Instrument(sector)
 
 
 # The second leg (MA for the factor pair) has no bars in this range, so the refits whose
@@ -464,8 +454,8 @@ SNAPSHOT_ONLY = frozenset({"yfinance_snapshot", "financials_snapshot"})
 
 @dataclass(frozen=True, slots=True)
 class ReportDemo:
-    """A demo with its own in-process test: its preparation step and its trace selection,
-    empty for a demo that traces nothing (D24 on #220)."""
+    """A demo with its own in-process test: its preparation step and its trace selection
+    (D24 on #220)."""
 
     prepare: Callable[[Path, Path, pytest.MonkeyPatch], pa.Table]
     trace: frozenset[str]
@@ -732,8 +722,8 @@ def test_a_report_demo_writes_its_report(
         for figure in figures:
             # Drawn on the figure's own canvas; the global backend stays as it is.
             figure.savefig(io.BytesIO(), format="png")
-        # A demo that traces explains its run with figures (D24 on #220).
-        assert figures or not spec.trace
+        # Each demo explains its run with figures (D24 on #220).
+        assert figures
 
     (snapshot_id,) = listings[0]
     assert read_snapshot(snapshot_store, snapshot_id).instruments == prepared
@@ -744,7 +734,7 @@ def test_a_report_demo_writes_its_report(
     assert read_run_result(run_dir).tables.fills
     if spec.cells_check is not None:
         spec.cells_check(run_dir, namespace)
-    elif spec.trace:
+    else:
         _assert_the_trace_shows_the_cells(snapshot_store, snapshot_id, run_dir, spec.level_field)
 
 
