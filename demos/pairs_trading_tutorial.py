@@ -411,12 +411,12 @@ fig_spread  # noqa: B018  # the cell's output in Jupyter
 #   time stop (until the next valid refit), or by an unwind.
 
 # %%
-# Under `frozen` the mean and standard deviation are those of the fit; under `rolling` and `ewm`
-# they are recomputed over the last sessions of the window `Z_SCORE` sets, under `ewm` weighted by
-# their age. An active intent keeps the fit of its entry; under `rolling` and `ewm` its mean and
-# standard deviation are recomputed at every decision. The markers show the first `close` row of
-# each intent with its exit reason; an unwind sends its `close` again at every decision until the
-# intent book shows the intent closed.
+# Under `frozen` the mean and standard deviation are those of the fit; under `rolling` and
+# `ewm` they are recomputed over the last sessions of the window `Z_SCORE` sets, under `ewm`
+# weighted by their age. An active intent keeps the fit of its entry; under `rolling` and
+# `ewm` its mean and standard deviation are recomputed at every decision, with the β of that
+# fit. The markers show the first `close` row of each intent with its exit reason; an unwind
+# sends its `close` again at every decision until the intent book shows the intent closed.
 records = pd.DataFrame(
     [
         {
