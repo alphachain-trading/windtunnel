@@ -72,9 +72,8 @@ def configure_console_logging(level: int = logging.INFO) -> None:
     again replaces the handler. If the `windtunnel` logger's level is unset it becomes
     the lower of `level` and INFO, so the run log keeps its INFO lines when the console
     is quieter; only the console handler filters at `level`. An explicit level is
-    respected. The logger still propagates: a root handler
-    of the caller (e.g. from `logging.basicConfig()`) also receives windtunnel's INFO
-    lines.
+    respected. The logger still propagates: a root handler of the caller (e.g. from
+    `logging.basicConfig()`) also receives windtunnel's INFO lines.
     """
     logger = logging.getLogger(LOGGER_NAME)
     for handler in [h for h in logger.handlers if isinstance(h, _ConsoleHandler)]:
