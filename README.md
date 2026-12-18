@@ -1,10 +1,6 @@
 # windtunnel
 
-windtunnel is a Python framework for testing trading strategies on historical data,
-repeatably. Every run uses frozen market data and is stored, so it can be repeated exactly
-and compared with other runs. To see why a strategy decided what it did, repeat a stored run
-with a trace selection: windtunnel checks that the run reproduces its stored run result and
-records the diagnostics you select at each decision and refit.
+windtunnel is a Python framework for reproducible backtests of trading strategies. Every run uses frozen market data and is stored with its full configuration, so any result can be rerun exactly and compared with other runs.
 
 ## Why
 
