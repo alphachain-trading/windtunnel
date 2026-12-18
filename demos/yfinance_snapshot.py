@@ -14,9 +14,9 @@ To adapt it, copy the file and change the snapshot request. The request paramete
   period must lie in the past: the last session must have closed before the download.
 - `exchange`: the ISO 10383 MIC of the exchange whose trading calendar the snapshot uses
   (e.g. `XNYS`). The calendar's sessions and time zone must fit every ticker; the listing
-  venue does not matter. AAPL and MSFT are listed on Nasdaq, which shares the
-  XNYS sessions and time zone. The importer checks part of the fit: a response in another
-  time zone, or with a row on a day that is not a session, fails the import; the snapshot's
+  venue does not matter. AAPL and MSFT are listed on Nasdaq, which shares the XNYS
+  sessions and time zone. The importer checks part of the fit: a response in another time
+  zone, or with a row on a day that is not a session, fails the import; the snapshot's
   data-quality report counts a session without a bar between an instrument's first and
   last bar as a gap. The listing venue is not checked. The calendar must have no breaks;
   an exchange with a lunch break is refused.
