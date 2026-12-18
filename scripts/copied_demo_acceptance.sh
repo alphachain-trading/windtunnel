@@ -3,9 +3,10 @@
 # normally (a non-editable wheel), and its stored provenance says so.
 #
 # Builds the wheel from the committed tree (git archive HEAD), so the checkout gets no
-# build artefacts; installs it into a fresh venv; copies demos/first_run.py, the only
-# demo that executes a run, into a temporary directory and runs it there; then checks
-# its provenance.json. Usage: bash scripts/copied_demo_acceptance.sh
+# build artefacts; installs it into a fresh venv; copies demos/first_run.py, a demo that
+# executes a run on a synthetic snapshot without network, into a temporary directory and
+# runs it there; then checks its provenance.json.
+# Usage: bash scripts/copied_demo_acceptance.sh
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
