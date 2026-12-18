@@ -1,46 +1,27 @@
 # %%
-"""Residual pairs trading explained: the strategy `ResidualPairsTrading` step by step, from
-the raw prices of the legs and the factors through the factor model, the cumulative residual
-returns, the hedge and the z-score to entries, intents and the outcome, with plots.
+"""Residual pairs trading on one pair, step by step.
 
-Open it as a notebook in Jupyter with jupytext (`# %%` cells), or run it as a script
-(`python demos/residual_pairs_trading_tutorial.py`) or cell by cell in an IDE. The figures
-appear in Jupyter; a script run or an IDE console shows the printed output only. Change the
-parameters in the first code cell and run the cells after it again.
+The notebook runs `ResidualPairsTrading` on one fixed pair of stocks with two factors. It
+goes from the raw prices through the factor model, the cumulative residual returns, the
+hedge and the z-score to the entries, intents and the outcome. Each step has its own cell
+with a plot or a printed table.
+
+Open it in Jupyter with jupytext (`# %%` cells), run it as a script
+(`python demos/residual_pairs_trading_tutorial.py`), or run it cell by cell in an IDE. The
+figures appear only in Jupyter; a script run or an IDE console shows the printed output. To
+experiment, change a parameter in cell 0 and run the cells after it again.
 
 It needs the extras `windtunnel[yfinance]` and `windtunnel[report]`, and network on the
-first start. It builds a snapshot of the pair and its factors on the XNYS calendar from
-yfinance once and reuses it on later starts, runs the strategy with the trace kinds
-`levels`, `fit`, `factor_fit` and `signal`, reads them back, and writes the QuantStats HTML
-report under `<run dir>/reports/`.
+first start. It builds a snapshot of the pair and its factors from yfinance once and reuses
+it on later starts. It runs the strategy with the trace kinds `levels`, `fit`, `factor_fit`
+and `signal`, reads them back and writes the QuantStats HTML report under
+`<run dir>/reports/`.
 
-The results are not a basis for decisions and not evidence that the strategy works. The
-demo explains how the strategy works, not whether it is good; its parameters were fixed
-before any result and are not tuned (D4 on #236, D1 on #198).
-
-Relation to the literature: the chain of cells 3 to 5, the return of an instrument, the part
-a factor model explains and the cumulative residual return, follows Avellaneda and Lee (2010),
-"Statistical arbitrage in the U.S. equities market". Everything after it (a hedge ratio
-between two legs, the z-score of their spread, the entries and exits) is the strategy's own
-design, not that paper's.
-
-Why this pair: V and MA, two payment networks. Both moved to Financials in the 2023 GICS
-change, which is why XLF is the sector factor next to SPY as the market (D1 on #198). The
-factors are required instruments of the strategy and are never traded. V and MA are
-listed on NYSE, SPY and XLF on NYSE Arca; all four are requested on the XNYS calendar,
-whose sessions and time zone NYSE Arca shares (D7 on #198, D4 on #185). The request's
-`exchange` names that calendar, not a listing venue: its sessions and time zone must fit
-every ticker, wherever it is listed (D1 on #185).
-
-Why this period: the run covers the ten calendar years 2016 to 2025; the history from
-2014-10-01 holds more than the `min_history` of 201 sessions before the period start, so
-the first refit of the period can be valid (D3 on #198).
-
-The demo uses the normal data root (ADR 0002, Data root). Its snapshot and its download
-cache are kept; Yahoo data stays local and is for personal use only, so do not share the
-snapshot or the report. Running it again with unchanged code is a repeat run
-(ADR 0006, Repeat runs): it reports `reproduced`, and the stored trace kinds are reused.
-Everything here uses only the public windtunnel API.
+The notebook uses the normal data root and keeps its snapshot and download cache. Yahoo
+data is for personal use only: do not share the snapshot or the report. A second start with
+unchanged code is a repeat run: it reports `reproduced` and reuses the stored trace kinds.
+The results are not a basis for decisions; section 14 lists the caveats. Everything here
+uses only the public windtunnel API.
 """
 
 # %%
@@ -82,48 +63,99 @@ from windtunnel.snapshot import SnapshotRequest, YfinanceParameters, find_snapsh
 # %% [markdown]
 # ## 0. Parameters
 #
-# The one cell to change. The first instrument of `PAIR` is the reference leg of the
-# spread, with weight 1; the strategy trades this one pair (`pair_selection` of kind
-# `"fixed"`). `FACTORS` are required instruments of the strategy and are never
-# traded.
+# This cell holds the strategy's parameters; the initial capital and the cost model are in
+# the run config of cell 2. The comment above each parameter says what it does and why it is
+# set as it is. The parameters were fixed before any result and are not tuned. Change a value
+# and run the cells after it again to see the effect.
 
 # %%
+# ---- Pair and factors --------------------------------------------------------------------
+# The two legs, two payment networks. The first is the reference leg of the spread, with
+# weight 1; the strategy trades this one pair (`pair_selection` of kind "fixed").
 PAIR = ("V", "MA")
+# The market and the sector. They explain the legs' returns and are never traded. Both legs
+# moved to Financials in the 2023 GICS change, hence XLF as the sector.
 FACTORS = ("SPY", "XLF")
+
+# ---- Period ------------------------------------------------------------------------------
+# The dates of the snapshot. The history before the period start must cover the strategy's
+# minimum history (cell 1).
 HISTORY_START = Session(date(2014, 10, 1))
 PERIOD_START = Session(date(2016, 1, 4))
 PERIOD_END = Session(date(2025, 12, 31))
+
+# ---- Factor model ------------------------------------------------------------------------
+# Each leg's returns regressed on the factors' returns; the residual returns are what the
+# pair trades.
 FACTOR_MODEL: dict[str, ParamValue] = {
+    # Weighted least squares: recent returns weigh more.
     "kind": "wls",
     "factors": FACTORS,
     "return_type": "log",
+    # One year of returns per fit, as in Avellaneda and Lee (2010).
     "lookback": 252,
+    # A refit needs most of the window: a single missing bar does not invalidate it.
     "min_observations": 200,
+    # A return's weight halves every `half_life` sessions back: a half-year decay, as in
+    # Avellaneda and Lee (2010).
     "half_life": 126,
 }
+
+# ---- Hedge and z-score -------------------------------------------------------------------
+# The window of the hedge fit on the cumulative residual returns: about a quarter of a year of
+# sessions, as in Avellaneda and Lee (2010). A fit needs most of the window: a single missing
+# bar does not invalidate it.
 HEDGE: dict[str, ParamValue] = {"kind": "ols", "lookback": 63, "min_observations": 50}
+# The exponentially weighted mean and standard deviation of the spread over the last
+# sessions. The weights put them on the time scale of the hedge window and the holding
+# period, and let the mean follow a drift of the model that was frozen at the entry. A
+# decision needs most of the window.
 Z_SCORE: dict[str, ParamValue] = {
     "kind": "ewm",
     "lookback": 126,
     "min_observations": 100,
     "half_life": 63,
 }
+
+# ---- Entries and exits -------------------------------------------------------------------
+# Enter when |z| reaches `ENTRY_Z`; exit when z reaches `EXIT_Z`, the mean: the classic exit
+# (Gatev, Goetzmann and Rouwenhorst, 2006).
 ENTRY_Z = Decimal("2")
 EXIT_Z = Decimal("0")
+# Close an intent that has not reverted after about a trading month of sessions; then no new
+# entry on the pair until the next refit. The time stop shows the cooldown.
 EXITS: tuple[ParamValue, ...] = ({"kind": "time_stop", "sessions": 21, "cooldown": "until_refit"},)
+
+# ---- Sizing ------------------------------------------------------------------------------
+# The gross notional of one intent: a tenth of the initial capital (cell 2).
+GROSS_NOTIONAL = "10000"
+
+# ---- Run records -------------------------------------------------------------------------
+# The trace kinds the run stores; the cells below read them.
 TRACE = frozenset({"levels", "fit", "factor_fit", "signal"})
+# The strategy's ID in the run config and in its trace.
 STRATEGY_ID = "residual_pairs"
 
+# ---- Derived from the values above; not to change ----------------------------------------
 FIRST, SECOND = PAIR
 SERIES = (*PAIR, *FACTORS)
 INSTRUMENTS = tuple(Instrument(name) for name in SERIES)
 
 # %% [markdown]
-# ## 1. Raw data
+# ## 1. Snapshot
 #
-# The snapshot holds the split-adjusted daily bars and the cash dividends of the legs and
-# of the factors. The markers show the ex-sessions of the dividends. The factors are not
-# traded: the strategy only reads their prices.
+# The cell loads the snapshot of the pair and its factors, or builds it on the first start,
+# and plots each close with its dividends.
+#
+# - **Snapshot**: the split-adjusted daily bars and the cash dividends of the legs and the
+#   factors. The request names the XNYS calendar, which fits every ticker, wherever it is
+#   listed (see `demos/yfinance_snapshot.py`).
+# - **Factors**: the strategy only reads their prices and never trades them.
+# - **Minimum history**: the sessions up to and including the period start that the strategy
+#   needs before its first refit.
+#
+# The printed history count shows how much the snapshot holds before the period. In the plots,
+# look for the green markers: they are the ex-sessions of the dividends.
 
 # %%
 data_root = resolve_data_root()
@@ -145,6 +177,8 @@ bars = snapshot.bars.to_pandas()
 dividends = snapshot.dividends.to_pandas()
 closes = bars.pivot(index="session", columns="instrument", values="close")
 print(f"snapshot ID: {snapshot_id}")
+history_sessions = int((closes.index <= PERIOD_START).sum())
+print(f"history sessions up to and including the period start: {history_sessions}")
 
 fig_closes = Figure(figsize=(10, 8), layout="constrained")
 for ax, name in zip(fig_closes.subplots(len(SERIES), 1, sharex=True), SERIES, strict=True):
@@ -159,9 +193,11 @@ fig_closes  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 2. Run
 #
-# One run of `ResidualPairsTrading` with the trace selection: besides the run result, the
-# run stores the strategy's trace records of the selected kinds. A second start with
-# unchanged code reports `reproduced` and reuses the stored trace kinds.
+# The cell defines the run config and runs `ResidualPairsTrading` once with the trace
+# selection. Besides the run result, the run stores the strategy's trace records of the
+# selected kinds, and the cells below read them. The printed run ID, outcome and directory
+# identify the run. A second start with unchanged code reports `reproduced` and reuses the
+# stored trace kinds.
 
 
 # %%
@@ -180,6 +216,7 @@ def run_config(snapshot_id: str) -> RunConfig:
             StrategyEntry(
                 id=STRATEGY_ID,
                 component="windtunnel.components.strategy:ResidualPairsTrading",
+                # When the strategy refits.
                 refit_schedule=RefitSchedule.LAST_SESSION_OF_ISO_WEEK,
                 params={
                     "pair_selection": {"kind": "fixed", "pair": PAIR},
@@ -194,7 +231,7 @@ def run_config(snapshot_id: str) -> RunConfig:
         ),
         portfolio_construction=ComponentConfig(
             "windtunnel.components.portfolio_construction:EqualSize",
-            {"gross_notional": "10000"},
+            {"gross_notional": GROSS_NOTIONAL},
         ),
         risk_manager=ComponentConfig("windtunnel.components.risk_manager:PassThrough", {}),
         # The cost values of demos/first_run.py; regulatory fees are 0 on purpose.
@@ -249,11 +286,11 @@ print(f"run directory: {run_dir}")
 # %% [markdown]
 # ## 3. Total return
 #
-# The strategy works on the log total-return index of each leg and of each factor: the
-# close with the cash dividends reinvested. The trace `levels` holds the legs' (one record
-# per decision and leg), and the cell shows them: the index equals the close until the
-# first dividend and rises above it with each one. Both lines start at 0 on the first
-# session of the period.
+# The strategy works on the log total-return index of each leg and each factor: the close with
+# the cash dividends reinvested. The trace `levels` holds the legs' (one record per decision
+# and leg), and the cell plots the index against the log close, both from 0 at the first
+# session of the period. Look at the two lines: they are equal until the first dividend, and
+# the index rises above the close with each dividend after it.
 
 # %%
 fig_total_return = Figure(figsize=(10, 5), layout="constrained")
@@ -276,16 +313,17 @@ fig_total_return  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 4. Factor model
 #
-# At the last session of every ISO week the strategy refits a factor model per leg: a
-# weighted least-squares regression of the leg's log return on a constant and the factors'
-# log returns over the last `factor_model.lookback` + 1 sessions. The weights halve every
-# `factor_model.half_life` sessions back from the refit session, so recent sessions count
-# more. The constant and the loadings are in the trace `factor_fit`, one record per refit,
-# leg and factor (the constant repeats per factor). A refit is invalid, and keeps the
-# previous fit, if its window holds fewer than `factor_model.min_observations` returns,
-# the regression of a leg is rank-deficient, or the hedge of section 6 is invalid; the red
-# marks show the invalid refits (trace `fit`). `demos/factor_model_tutorial.py` shows in
-# pictures how this regression creates the residual returns.
+# At every refit the strategy fits a factor model per leg: a weighted least-squares regression
+# of the leg's log return on a constant and the **factors**' log returns over the last
+# `factor_model.lookback` + 1 sessions. The weights halve every `factor_model.half_life`
+# sessions back from the refit session, so recent sessions count more. The trace `factor_fit`
+# holds the constant and the loadings, one record per refit, leg and factor (the constant
+# repeats per factor). A refit is invalid, and keeps the previous fit, if its window holds
+# fewer than `factor_model.min_observations` returns, the regression of a leg is
+# rank-deficient, or the hedge of cell 6 is invalid. The cell prints the refit counts and
+# plots the constant and the loadings per refit; look for the red marks of the invalid refits
+# (trace `fit`). `demos/factor_model_tutorial.py` shows in pictures how this regression
+# creates the residual returns.
 
 # %%
 valid_fits = fit[fit["valid"]]
@@ -321,18 +359,15 @@ fig_factor_model  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 5. Cumulative residual return
 #
-# The residual return of a leg is its return minus the fitted constant and the loadings
-# times the factor returns. The strategy accumulates them from the first valid session of
-# the factor window: the cumulative residual return (trace `levels`, under the fit in force,
-# that of the entry z-score). Per leg the figure shows the log total-return index and the
-# cumulative residual return, each from its first value (the log total-return index from the
-# first session of the period, the cumulative residual return from the first session with a
-# fitted state, so the two curves can start at different sessions); the shaded
-# difference between them is what the constant and the factors explain (the fitted constant
-# times the number of returns, and the loadings times the factor returns), plus the jumps
-# between fits. At every valid refit the factor model changes: the constant and the loadings
-# are new and the accumulation restarts at the new window's first valid session, so the
-# cumulative residual return jumps and the shaded difference with it.
+# The **residual return** of a leg is its return minus the fitted constant and the loadings
+# times the factor returns. The strategy accumulates them from the first valid session of the
+# factor window: the cumulative residual return (trace `levels`, under the fit in force). The
+# cell plots, per leg, the log total-return index and the cumulative residual return, each
+# from its first value, so the two curves can start at different sessions. The shaded
+# difference is what the constant and the factors explain, plus the jumps between fits; at
+# every valid refit the accumulation restarts at the new window's first valid session, so the
+# cumulative residual return jumps. This chain follows Avellaneda and Lee (2010), "Statistical
+# arbitrage in the U.S. equities market"; everything after it is the strategy's own design.
 
 # %%
 fig_cumulative = Figure(figsize=(10, 7), layout="constrained")
@@ -353,11 +388,12 @@ fig_cumulative  # noqa: B018  # the cell's output in Jupyter
 # ## 6. Hedge
 #
 # On the cumulative residual returns of the last `hedge.lookback` sessions the strategy
-# estimates the hedge ratio β by OLS with intercept of the first leg's on the second's,
-# and the spread's mean and standard deviation over the same window (trace `fit`). A refit
-# is invalid, and keeps the previous fit, if the factor model is invalid (section 4), the
-# window holds fewer than `hedge.min_observations` valid sessions, a leg is constant in it,
-# or the spread's standard deviation is 0; the red marks show the invalid refits.
+# estimates the **hedge ratio** β by OLS with intercept of the first leg's on the second's,
+# and the spread's mean and standard deviation over the same window (trace `fit`). A refit is
+# invalid, and keeps the previous fit, if the factor model is invalid (cell 4), the window
+# holds fewer than `hedge.min_observations` valid sessions, a leg is constant in it, or the
+# spread's standard deviation is 0. The cell plots β, mean and standard deviation per refit;
+# look for the red marks of the invalid refits.
 
 # %%
 fig_refit = Figure(figsize=(10, 7), layout="constrained")
@@ -382,13 +418,14 @@ fig_refit  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 7. Spread
 #
-# The spread s = cumulative residual return₁ - β · cumulative residual return₂ under the
-# fit in force, that of the last valid refit at or before the decision's session
-# (`signal.fit_session`); a refit runs before the decision of its session. It jumps where
-# a refit changes the factor model or β. The band is mean ± `ENTRY_Z` · standard deviation
-# of that fit. Under `Z_SCORE` `ewm` (the notebook's setting) the entries use the mean and
-# standard deviation of the last `Z_SCORE["lookback"]` sessions instead, weighted by their
-# age, so the band shows the fit's, not the entry thresholds; under `frozen` it shows them.
+# The **spread** s is the first leg's cumulative residual return minus β times the second's,
+# under the fit in force: that of the last valid refit at or before the decision's session
+# (`signal.fit_session`). A refit runs before the decision of its session, so the spread jumps
+# where a refit changes the factor model or β. The cell plots the spread with the fit's mean
+# and a band of `ENTRY_Z` standard deviations around it. Under `Z_SCORE` kinds `rolling` and
+# `ewm` the entries use the mean and standard deviation of the last sessions instead (under
+# `ewm` weighted by their age), so the band shows the fit's, not the entry thresholds; under
+# `frozen` it shows the entry thresholds.
 
 # %%
 in_force = (
@@ -421,21 +458,22 @@ fig_spread  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 8. z-score and signals
 #
-# z = (s - mean) / sd at every decision (trace `signal`, which holds the mean and sd used):
-# those of the fit under `Z_SCORE` `frozen`, recomputed over the last `Z_SCORE["lookback"]`
-# sessions, weighted by their age with the half-life `Z_SCORE["half_life"]`, under `ewm`.
-# Without an active intent, z at or beyond ±`ENTRY_Z` (the entry condition `z_threshold`, the
-# only one configured) opens long or short spread. An active
-# intent keeps the fit of its entry (under `ewm` its mean and sd are recomputed at every
-# decision, with the factor model and β of that fit); its z-score (dotted) closes it at
-# `EXIT_Z`, or the time stop closes it. A signal that opened nothing is blocked: by the
-# active intent, by the cooldown after a time stop (until the next valid refit), or by an
-# unwind.
+# The cell prints the actions, the blocked signals and the exit reasons, and plots the
+# **z-score** with the thresholds and the signals. The z-score is z = (s - mean) / sd at every
+# decision (trace `signal`, which holds the mean and standard deviation used). Under `frozen`
+# they are those of the fit; under `rolling` and `ewm` they are recomputed over the last
+# sessions of the window `Z_SCORE` sets, under `ewm` weighted by their age. Look at the
+# markers:
 #
-# The close markers show the first `close` row of each intent with its exit reason. An
-# unwind sends its `close` again at every decision until the intent book shows the intent
-# closed, so such an intent has several `close` rows; which exit reason such an intent
-# has is left to #188.
+# - open: without an active intent, z at or beyond `ENTRY_Z` opens a long or short spread (the
+#   **entry condition** `z_threshold`, the only one configured).
+# - close: the z-score of the active intent (dotted) reaches `EXIT_Z`, or the **time stop**
+#   closes the intent. An active intent keeps the factor model and β of its entry; under
+#   `rolling` and `ewm` its mean and standard deviation are recomputed at every decision. The
+#   markers show the first `close` row of each intent with its exit reason; an unwind sends
+#   its `close` again at every decision until the intent book shows the intent closed.
+# - blocked: a signal that opened nothing, by the active intent, by the **cooldown** after a
+#   time stop (until the next valid refit), or by an unwind.
 
 # %%
 records = pd.DataFrame(
@@ -494,11 +532,13 @@ fig_signals  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 9. One intent in detail
 #
-# The first intent closed by the z-score exit; set `INTENT_ID` to another intent ID to see
-# that one. Its z-score under the fit of its entry, from the `open` to its first `close`,
-# the leg weights of the `open`: +1 / -β for long spread, -1 / +β for short spread, and the
-# strategy reference recorded with the `open`: the hedge ratio, the mean and standard
-# deviation of its decision, and per leg the constant and the loadings of its factor model.
+# The cell picks the first intent closed by the z-score exit; set `INTENT_ID` to another
+# intent ID to see that one. It prints the intent's `open`, its first `close` and its exit
+# reason. It also prints the leg weights of the `open`, +1 / -β for long spread and -1 / +β
+# for short spread, and the strategy reference recorded with the `open`: the hedge ratio, the
+# mean and standard deviation of its decision, and per leg the constant and the loadings of
+# its factor model. The figure shows the intent's z-score under the fit of its entry, from the
+# `open` to its first `close`.
 
 # %%
 INTENT_ID = str(
@@ -541,11 +581,12 @@ fig_intent  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 10. From intent to order
 #
-# Sizing turns the leg weights into a target quantity per leg (`EqualSize`: the gross
-# notional split by the weights), the proposed order is the change to the target, and the
-# fill comes at the next session's open. Per leg of the intent of cell 9: the audit legs, its
-# allocations with fill price and commission, and its per-intent PnL. The bars show the
-# intent PnL (realized PnL minus commission) of every closed intent.
+# Sizing turns the leg weights into a **target** quantity per leg (`EqualSize`: the gross
+# notional split by the weights). The **proposed order** is the change to the target, and the
+# fill comes at the next session's open. The cell prints, per leg of the intent of cell 9, the
+# audit legs, its allocations with fill price and commission, and its per-intent PnL; look at
+# how target, proposed order and fill follow one another. The bars show the **intent PnL**
+# (realized PnL minus commission) of every closed intent.
 
 # %%
 intent_legs = pd.DataFrame(
@@ -615,9 +656,10 @@ fig_pnl  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 11. Outcome
 #
-# The equity curve, and the QuantStats HTML report of the run (no benchmark, risk-free
-# rate 0). Opening the report fetches the favicon of the QuantStats template from
-# `qtpylib.io`.
+# The cell reads the equity curve, writes the QuantStats HTML report of the run (no benchmark,
+# risk-free rate 0), and prints the total net PnL and the report path. The figure plots the
+# equity curve with its starting level as a dashed line. Opening the report fetches the
+# favicon of the QuantStats template from `qtpylib.io`.
 
 # %%
 equity = read_equity_curve(run_dir)
@@ -639,13 +681,14 @@ fig_equity  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 12. Consistency
 #
-# The z-score at every `open` follows from the `open`'s strategy reference in the run
-# result (hedge ratio, mean and standard deviation of its decision) and that session's
-# cumulative residual returns in the trace `levels`. The cell recomputes it and compares it
-# with the traced one. The relative tolerance 1e-9 allows another order of the same float
-# operations; a real error (swapped legs, the wrong hedge ratio, a stale mean or standard
-# deviation) moves z by far more (D23 on #220). The cell also compares the constants and
-# loadings of the reference with the trace `factor_fit` of its refit session.
+# The cell recomputes the z-score at every `open` from the `open`'s strategy reference in the
+# run result (hedge ratio, mean and standard deviation of its decision) and that session's
+# cumulative residual returns in the trace `levels`. It compares the result with the traced
+# z-score, mean and standard deviation, and the reference's constants and loadings with the
+# trace `factor_fit` of its refit session. The relative tolerance allows only another order of
+# the same float operations; a real error (swapped legs, the wrong hedge ratio, a stale mean
+# or standard deviation) moves z by far more. Look at the printed line: any mismatch stops the
+# cell with an assertion, and the line shows the largest relative difference.
 
 # %%
 references = {
@@ -683,19 +726,33 @@ print(f"z-score consistent at {len(checked)} opens, largest relative difference 
 # ## 13. Experiment
 #
 # Change a parameter in cell 0 and run cells 2 to 12 again, from cell 1 if the pair, the
-# factors or the period change. A new parameter gives a new run ID and a new run; the
-# snapshot is reused unless the pair, the factors or the period change. Ideas:
+# factors or the period change. A new parameter gives a new run ID and a new run; the snapshot
+# is reused unless the pair, the factors or the period change. Ideas:
 #
 # - `FACTORS = ("SPY",)`: without the sector factor XLF; the loadings and the cumulative
 #   residual returns change with the factor model. The request changes, so the first start
 #   downloads a new snapshot (network).
-# - `Z_SCORE = {"kind": "frozen"}`: mean and standard deviation stay those of the fit, and
-#   section 7's band shows the entry thresholds (under `ewm` it draws the fit's, not the
+# - `Z_SCORE = {"kind": "frozen"}`: mean and standard deviation stay those of the fit, and the
+#   band of cell 7 shows the entry thresholds (under `ewm` it draws the fit's, not the
 #   weighted window's).
 # - `EXITS = ()`: no time stop; intents stay open until the spread reverts.
-# - `ENTRY_Z = Decimal("2.5")`: fewer, more extreme entries (the `entry_z` of the `z_threshold`
-#   entry condition).
+# - `ENTRY_Z = Decimal("2.5")`: fewer, more extreme entries (the `entry_z` of the
+#   `z_threshold` entry condition).
+
+# %% [markdown]
+# ## 14. Caveats
 #
-# The results are not a basis for decisions; tuning parameters on the outcome overfits.
+# The results are not a basis for decisions and not evidence that the strategy works. They
+# come from one run with parameters fixed before any result and not tuned; tuning them on this
+# outcome overfits.
+#
+# - **Survivorship bias**: V and MA were chosen with today's knowledge, from companies still
+#   listed.
+# - **XLF and the legs**: V and MA joined XLF only with the 2023 GICS change, so before that
+#   XLF was not their sector. Yahoo records XLF's real-estate distribution of 2016 as a split
+#   (see `demos/financials_snapshot.py`).
+# - **No cointegration test**: the pair is fixed, so the strategy trades its spread whether or
+#   not it reverts.
+# - **Costs**: regulatory fees are set to 0.
 
 # %%
