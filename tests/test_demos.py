@@ -60,6 +60,7 @@ import io
 import logging
 import math
 import os
+import re
 import runpy
 import subprocess
 import sys
@@ -1026,3 +1027,33 @@ def test_the_factor_pair_fixture_drives_each_leg_by_its_factors(
     for leg, loadings in zip(("V", "MA"), LOADINGS, strict=True):
         fitted = np.linalg.lstsq(factors, returns[leg].to_numpy(), rcond=None)[0][1:]
         assert fitted == pytest.approx(loadings, abs=0.25), leg
+
+
+# What `CODING_STANDARDS.md` rule 18 forbids in a demo: an issue number (`#188`), an ADR
+# number, a decision, milestone or review number (`D1`, `M5`, `R1`), a PR, a pull request.
+# A `#` followed by digits right after a quote is a colour such as "#333", not an issue.
+TRACKER_REFERENCE: Final = re.compile(
+    r"""(?<!["'])#\d+\b|\bADR[ -]?\d{4}\b|\b[DMR]\d+\b|\bPR\b|pull request"""
+)
+
+
+def tracker_references(text: str) -> list[str]:
+    return [match.group() for match in TRACKER_REFERENCE.finditer(text)]
+
+
+@pytest.mark.parametrize(
+    "demo", sorted((REPO_ROOT / "demos").glob("*.py")), ids=lambda path: path.stem
+)
+def test_a_demo_refers_to_no_tracker_item(demo: Path) -> None:
+    """No file of `demos/`, `__init__.py` included, refers to an issue, an ADR, a decision, a
+    milestone or a PR (rule 18). It does not catch commit hashes (they look like snapshot
+    IDs), links into `docs/adr/`, tracker URLs, or "issue 12" without the `#`."""
+    assert tracker_references(demo.read_text(encoding="utf-8")) == []
+
+
+def test_the_tracker_reference_check_finds_each_kind() -> None:
+    """The check of `test_a_demo_refers_to_no_tracker_item` finds one example of each kind,
+    and not a quoted colour."""
+    for example in ("#188", "ADR 0002", "D1", "M5", "R1", "PR", "pull request"):
+        assert tracker_references(f"see {example} here") == [example], example
+    assert tracker_references("color=\"#333\", other='#000000'") == []
