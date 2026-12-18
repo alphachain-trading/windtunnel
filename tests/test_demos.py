@@ -1033,7 +1033,7 @@ def test_the_factor_pair_fixture_drives_each_leg_by_its_factors(
 # number, a decision, milestone or review number (`D1`, `M5`, `R1`), a PR, a pull request.
 # A `#` followed by digits right after a quote is a colour such as "#333", not an issue.
 _TRACKER_REFERENCE: Final = re.compile(
-    r"""(?<!["'])#\d+\b|\bADR[ -]?\d{4}\b|\b[DMR]\d+\b|\bPR\b|pull request"""
+    r"""(?<!["'])#\d+\b|\bADR[ -]?\d{4}\b|\bADRs?\b|\b[DMR]\d+\b|\bPR\b|(?i:pull request)"""
 )
 
 
@@ -1054,6 +1054,16 @@ def test_a_demo_refers_to_no_tracker_item(demo: Path) -> None:
 def test_the_tracker_reference_check_finds_each_kind() -> None:
     """The check of `test_a_demo_refers_to_no_tracker_item` finds one example of each kind,
     and not a quoted colour."""
-    for example in ("#188", "ADR 0002", "D1", "M5", "R1", "PR", "pull request"):
+    for example in (
+        "#188",
+        "ADR 0002",
+        "ADR",
+        "D1",
+        "M5",
+        "R1",
+        "PR",
+        "pull request",
+        "Pull request",
+    ):
         assert _tracker_references(f"see {example} here") == [example], example
     assert _tracker_references("color=\"#333\", other='#000000'") == []
