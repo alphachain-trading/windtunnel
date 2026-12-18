@@ -59,8 +59,9 @@ removed.
 
 ## Notebooks and demos
 
-17. An explained notebook is a tutorial for a user learning the strategy, not a research
-    log: it shows how to run the strategy and how to read its results.
+17. A tutorial is a notebook for a user learning one part of windtunnel, a strategy or any
+    other part, not a research log: it shows how to use that part and how to read its
+    results.
 18. No references to milestones, issues, PRs, commits, ADRs or decision numbers in
     notebooks or other demo code; those stay on GitHub. Glossary terms are fine.
 19. One idea per sentence; short sentences, plain words.
