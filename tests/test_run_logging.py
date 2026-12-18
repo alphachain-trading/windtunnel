@@ -175,8 +175,7 @@ def test_a_failed_run_prints_no_traceback_on_the_console_and_keeps_it_in_the_run
 ) -> None:
     # A caller's handler ahead of the console handler formats the record first and
     # caches its traceback text; the console must still omit it, the run log keep it.
-    stream = io.StringIO()
-    caller = logging.StreamHandler(stream)
+    caller = logging.StreamHandler(io.StringIO())
     LOGGER.addHandler(caller)
     configure_console_logging()
     late = ({"session": S4, "intents": (open_intent("late", "CCC", 1.0),)},)
@@ -188,7 +187,7 @@ def test_a_failed_run_prints_no_traceback_on_the_console_and_keeps_it_in_the_run
     assert " ERROR windtunnel.run.runner: run failed: intent ('scripted', 'late') " in failed
     assert failed.endswith("has legs outside the universe: ['CCC']")
     assert "Traceback" not in err
-    assert "Traceback" in stream.getvalue()
+    assert "Traceback" in caller.stream.getvalue()
     [log] = log_files(data_root)
     assert "Traceback" in log.read_text(encoding="utf-8")
 
@@ -350,6 +349,13 @@ def test_an_explicit_logger_level_is_respected_by_the_console_and_the_run_log(
     assert [
         line for line in err if line.endswith(" INFO windtunnel.example: info outside a run")
     ] == []
+
+    # Positive control: with the logger level unset, the same console line is printed.
+    LOGGER.setLevel(logging.NOTSET)
+    configure_console_logging(logging.INFO)
+    logging.getLogger("windtunnel.example").info("info outside a run")
+    err = capsys.readouterr().err.splitlines()
+    assert [line for line in err if line.endswith(" INFO windtunnel.example: info outside a run")]
 
 
 def test_a_quieter_console_still_passes_info_lines_to_a_callers_root_handler() -> None:
