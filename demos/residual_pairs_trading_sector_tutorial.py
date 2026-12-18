@@ -846,9 +846,18 @@ print(f"z-score consistent at {len(checked)} opens, largest relative difference 
 #   MA joined with the 2023 GICS change. Yahoo records its real-estate distribution as a split.
 # - **False passes**: with every candidate pair tested at `max_p_value`, some pairs pass per
 #   refit by chance alone; cell 3 prints the expected count and the chance of at least one
-#   false pass. The test's size, measured at 63 and 253 levels, is 0.059 to 0.12, above the
-#   nominal 0.05; at other window lengths it is not measured. A selected pair is no proof of
+#   false pass. The test's size is above its nominal level in the external measurement
+#   below; at other window lengths it is not measured. A selected pair is no proof of
 #   cointegration.
 # - **Costs**: regulatory fees are set to 0.
+#
+# The size of the test, measured on independent random walks with 2000 repetitions at the
+# nominal level. The rows describe the setups of that measurement, not this notebook's
+# parameters:
+#
+# | factor fit         | levels    | size at the nominal level |
+# |--------------------|-----------|---------------------------|
+# | OLS                | 63 or 253 | 0.059 to 0.075            |
+# | WLS, half-life 126 | 253       | up to 0.12                |
 
 # %%
