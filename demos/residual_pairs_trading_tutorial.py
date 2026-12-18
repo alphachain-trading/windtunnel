@@ -4,7 +4,7 @@ the raw prices of the legs and the factors through the factor model, the cumulat
 returns, the hedge and the z-score to entries, intents and the outcome, with plots.
 
 Open it as a notebook in Jupyter with jupytext (`# %%` cells), or run it as a script
-(`python demos/residual_pairs_trading_explained.py`) or cell by cell in an IDE. The figures
+(`python demos/residual_pairs_trading_tutorial.py`) or cell by cell in an IDE. The figures
 appear in Jupyter; a script run or an IDE console shows the printed output only. Change the
 parameters in the first code cell and run the cells after it again.
 
@@ -15,9 +15,8 @@ yfinance once and reuses it on later starts, runs the strategy with the trace ki
 report under `<run dir>/reports/`.
 
 The results are not a basis for decisions and not evidence that the strategy works. The
-demo explains how the strategy works, not whether it is good; its parameters are those of
-`demos/residual_pairs_trading_report.py`, fixed before any result and not tuned (D4 on
-#236, D1 on #198).
+demo explains how the strategy works, not whether it is good; its parameters were fixed
+before any result and are not tuned (D4 on #236, D1 on #198).
 
 Relation to the literature: the chain of cells 3 to 5, the return of an instrument, the part
 a factor model explains and the cumulative residual return, follows Avellaneda and Lee (2010),
@@ -39,10 +38,7 @@ the first refit of the period can be valid (D3 on #198).
 
 The demo uses the normal data root (ADR 0002, Data root). Its snapshot and its download
 cache are kept; Yahoo data stays local and is for personal use only, so do not share the
-snapshot or the report. Its run config is that of `demos/residual_pairs_trading_report.py`,
-so it explains the same run: the same run config ID and fingerprint. The run ID differs,
-since the code identity includes the started script's own file (ADR 0004), so the first start
-reports `new` even after that demo. Running it again with unchanged code is a repeat run
+snapshot or the report. Running it again with unchanged code is a repeat run
 (ADR 0006, Repeat runs): it reports `reproduced`, and the stored trace kinds are reused.
 Everything here uses only the public windtunnel API.
 """
@@ -288,7 +284,7 @@ fig_total_return  # noqa: B018  # the cell's output in Jupyter
 # leg and factor (the constant repeats per factor). A refit is invalid, and keeps the
 # previous fit, if its window holds fewer than `factor_model.min_observations` returns,
 # the regression of a leg is rank-deficient, or the hedge of section 6 is invalid; the red
-# marks show the invalid refits (trace `fit`). `demos/factor_model_explained.py` shows in
+# marks show the invalid refits (trace `fit`). `demos/factor_model_tutorial.py` shows in
 # pictures how this regression creates the residual returns.
 
 # %%

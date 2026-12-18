@@ -37,7 +37,7 @@ backend is `pdf` and must be unchanged after each run (#186), and every
 An entry of `REPORT_DEMOS` also names the demo's trace selection (D24 on #220). For a demo
 with one, each selected kind is written on the first run and reused, equal, on the second,
 as its run log states; the demo plots at least one figure; and the run shows what the
-demo's cells need, which each entry's cell check states. The M2 explained demos need an
+demo's cells need, which each entry's cell check states. The pairs tutorials need an
 `open`, a signal blocked by the cooldown, an invalid fit, a `z_score_exit` and a `time_stop`,
 and a level that equals the log close before the first dividend and differs from it after.
 The sector notebook (#321) has its own check and needs:
@@ -49,10 +49,7 @@ The sector notebook (#321) has its own check and needs:
 - a `z_reversal` failure at a `z_threshold` pass, and a `cost_filter` failure at an unsizable
   estimate.
 
-An entry may also name the demo whose run it explains, and its run then has that demo's run
-config ID (D4 on #236).
-
-`factor_model_explained` neither runs nor reports. Its own in-process test, offline for the
+`factor_model_tutorial` neither runs nor reports. Its own in-process test, offline for the
 same reason, compares the figures and tables of the notebook with its model (#281).
 """
 
@@ -97,7 +94,7 @@ from tests.synthetic_factor_pair import LOADINGS, synthetic_factor_pair_bars
 from windtunnel.importers import build_yfinance_snapshot
 from windtunnel.kernel import Instrument, Session
 from windtunnel.persistence import read_run_result, read_trace, trace_kind_dir
-from windtunnel.run import resolve_data_root, run_config_id
+from windtunnel.run import resolve_data_root
 from windtunnel.snapshot import SnapshotRequest, YfinanceParameters, read_snapshot
 from windtunnel.strategy_interface import BarField
 
@@ -160,22 +157,9 @@ def _factor_pair_roles(demo: Path) -> tuple[Instrument, Instrument, Instrument, 
     return Instrument(first), Instrument(second), Instrument(market), Instrument(sector)
 
 
-def _prepare_factor_pair_snapshot(
-    demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
-) -> pa.Table:
-    """Fill the demo's download cache from the responses of `_factor_pair_responder`, for the
-    roles of its run config, without a gap."""
-    return _build_from_responses(
-        _load(demo).snapshot_request(),
-        data_root,
-        monkeypatch,
-        _factor_pair_responder(*_factor_pair_roles(demo), None),
-    )
-
-
 # The second leg (MA for the factor pair) has no bars in this range, so the refits whose
 # hedge window holds fewer than `hedge.min_observations` valid sessions are invalid (D20 on
-# #220; the same gap for the residual pair's explained demo, #273).
+# #220; the same gap for the residual pairs tutorial, #273).
 _PAIR_GAP: Final = (date(2019, 3, 1), date(2019, 4, 15))
 
 
@@ -199,7 +183,7 @@ def _ou_pair_closes(count: int) -> tuple[NDArray[np.float64], NDArray[np.float64
 def _prepare_ou_pair_snapshot(
     _demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> pa.Table:
-    """Fill the download cache of `demos/pairs_trading_explained.py` from fixture responses
+    """Fill the download cache of `demos/pairs_trading_tutorial.py` from fixture responses
     with the closes of `_ou_pair_closes`, the second leg without bars in `_PAIR_GAP`.
     Each leg also has the dividend and the split of `tests/yfinance_responses.py` (D20 on
     #220).
@@ -226,24 +210,31 @@ def _prepare_ou_pair_snapshot(
     return _build_from_responses(request, data_root, monkeypatch, respond)
 
 
-def _prepare_explained_factor_pair_snapshot(
+def _prepare_factor_pair_snapshot(
     _demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> pa.Table:
-    """Fill the download cache of `demos/residual_pairs_trading_explained.py` from the
+    """Fill the download cache of `demos/residual_pairs_trading_tutorial.py` from the
     responses of `_factor_pair_responder`, the second leg without bars in `_PAIR_GAP` so that
     refits become invalid. Each ticker also has the dividend and the split of
     `tests/yfinance_responses.py`.
 
-    The request is that of `demos/residual_pairs_trading_report.py`, the notebook's run being
-    the report demo's. The notebook's own request is top-level code and is not compared with
-    this one here; a drift makes the notebook build another snapshot, which the instruments
-    check of the test catches. The roles are those of the report demo's run config."""
-    report_demo = REPO_ROOT / "demos" / "residual_pairs_trading_report.py"
+    The notebook's request is top-level code that runs the whole demo when loaded, so the
+    request and the roles are stated here, and a test never loads the notebook to read them.
+    If the notebook's request differs, it misses the prepared cache and its download fails
+    on the refused network, or its instruments check fails."""
+    first, second, market, sector = (Instrument(t) for t in ("V", "MA", "SPY", "XLF"))
+    request = SnapshotRequest(
+        instruments=(first, second, market, sector),
+        period_start=Session(date(2014, 10, 1)),
+        period_end=Session(date(2025, 12, 31)),
+        exchange="XNYS",
+        source_parameters=YfinanceParameters(),
+    )
     return _build_from_responses(
-        _load(report_demo).snapshot_request(),
+        request,
         data_root,
         monkeypatch,
-        _factor_pair_responder(*_factor_pair_roles(report_demo), _PAIR_GAP),
+        _factor_pair_responder(first, second, market, sector, _PAIR_GAP),
     )
 
 
@@ -330,7 +321,7 @@ def _sector_closes(count: int, seed: int = 0) -> dict[str, NDArray[np.float64]]:
 def _prepare_sector_snapshot(
     _demo: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> pa.Table:
-    """Fill the download cache of `demos/residual_pairs_trading_sector_explained.py` with the
+    """Fill the download cache of `demos/residual_pairs_trading_sector_tutorial.py` with the
     closes of `_sector_closes`, for the request of `demos/financials_snapshot.py`, the M5
     snapshot, which the notebook restates. A drift makes the notebook build another snapshot,
     which the refused network and the instruments check of the test catch."""
@@ -480,27 +471,22 @@ class ReportDemo:
     trace: frozenset[str]
     # The field of the `levels` records that holds the log total-return index.
     level_field: str = "level"
-    # The demo whose run config this demo's run has (D4 on #236): the same run config ID.
-    same_run_as: str | None = None
     # The cell check of the demo's run, called with the run directory and the demo's namespace;
-    # `None` for the M2 check, `_assert_the_trace_shows_the_cells` (#321).
+    # `None` for the pairs tutorials' check, `_assert_the_trace_shows_the_cells` (#321).
     cells_check: Callable[[Path, dict[str, Any]], None] | None = None
 
 
 # The demos with their own in-process test below.
 REPORT_DEMOS: dict[str, ReportDemo] = {
-    "pairs_trading_explained": ReportDemo(
+    "pairs_trading_tutorial": ReportDemo(
         _prepare_ou_pair_snapshot, frozenset({"fit", "levels", "signal"})
     ),
-    "pairs_trading_report": ReportDemo(_prepare_yfinance_snapshot, frozenset()),
-    "residual_pairs_trading_explained": ReportDemo(
-        _prepare_explained_factor_pair_snapshot,
+    "residual_pairs_trading_tutorial": ReportDemo(
+        _prepare_factor_pair_snapshot,
         frozenset({"factor_fit", "fit", "levels", "signal"}),
         level_field="log_total_return_index",
-        same_run_as="residual_pairs_trading_report",
     ),
-    "residual_pairs_trading_report": ReportDemo(_prepare_factor_pair_snapshot, frozenset()),
-    "residual_pairs_trading_sector_explained": ReportDemo(
+    "residual_pairs_trading_sector_tutorial": ReportDemo(
         _prepare_sector_snapshot,
         frozenset(
             {
@@ -521,7 +507,7 @@ REPORT_DEMOS: dict[str, ReportDemo] = {
 
 
 # The notebook with its own in-process test: no run and no report, but figures.
-FACTOR_MODEL_DEMO: Final = "factor_model_explained"
+FACTOR_MODEL_DEMO: Final = "factor_model_tutorial"
 _BANKS: Final = ("JPM", "BAC", "WFC", "C", "GS", "MS", "USB", "PNC")
 # Per bank the loadings on (SPY, XLF) of the fixture, all different.
 _BANK_LOADINGS: Final = {bank: (0.2 + 0.15 * k, 1.5 - 0.1 * k) for k, bank in enumerate(_BANKS)}
@@ -661,7 +647,7 @@ def _assert_trace_logged(data_root: Path, run_dir: Path, kinds: frozenset[str], 
 def _assert_the_trace_shows_the_cells(
     snapshot_store: Path, snapshot_id: str, run_dir: Path, level_field: str
 ) -> None:
-    """What the explained demo's cells need (D24 on #220): an `open`, a signal blocked by
+    """What a pairs tutorial's cells need (D24 on #220): an `open`, a signal blocked by
     the cooldown, an invalid fit, the exit reasons `z_score_exit` and `time_stop`, and per
     leg a level that equals the log close before the first dividend and differs from it after,
     which the total-return index credits."""
@@ -760,11 +746,6 @@ def test_a_report_demo_writes_its_report(
         spec.cells_check(run_dir, namespace)
     elif spec.trace:
         _assert_the_trace_shows_the_cells(snapshot_store, snapshot_id, run_dir, spec.level_field)
-    if spec.same_run_as is not None:
-        reference = _load(REPO_ROOT / "demos" / f"{spec.same_run_as}.py")
-        assert read_run_result(run_dir).run_config_id == run_config_id(
-            reference.run_config(snapshot_id)
-        )
 
 
 def _weighted_slope(x: NDArray[np.float64], y: NDArray[np.float64]) -> float:
@@ -1036,18 +1017,16 @@ def _assert_the_years(shown: dict[str, Any]) -> None:
         assert _slope(fitted) == pytest.approx(np.polyfit(this_year, next_year, 1)[0], rel=1e-9)
 
 
-@pytest.mark.parametrize(
-    "name", ["residual_pairs_trading_explained", "residual_pairs_trading_report"]
-)
 def test_the_factor_pair_fixture_drives_each_leg_by_its_factors(
-    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each leg of the prepared snapshot loads on SPY and XLF as `synthetic_factor_pair_bars`
     builds the first and the second leg (#276): an OLS fit of its log returns, with a
     constant, recovers its loadings."""
-    demo = REPO_ROOT / "demos" / f"{name}.py"
-    REPORT_DEMOS[name].prepare(demo, tmp_path, monkeypatch)
-    # The tickers are literals on purpose, not `_factor_pair_roles`: a fault there must not pass.
+    demo = REPO_ROOT / "demos" / "residual_pairs_trading_tutorial.py"
+    REPORT_DEMOS["residual_pairs_trading_tutorial"].prepare(demo, tmp_path, monkeypatch)
+    # The tickers are literals on purpose, not the preparation's roles: a fault in them must
+    # not pass.
     store = tmp_path / "scratch-snapshots"
     (snapshot_id,) = (p.name for p in store.iterdir())
     bars = read_snapshot(store, snapshot_id).bars.to_pandas()

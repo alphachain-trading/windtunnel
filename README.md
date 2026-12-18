@@ -62,7 +62,7 @@ Runs and snapshots are stored in the data root: an existing directory named in
 `$XDG_DATA_HOME/windtunnel`, usually `~/.local/share/windtunnel`), created on first use
 ([ADR 0002](/docs/adr/0002-snapshot.md)).
 
-Next, [residual pairs trading on one sector](/demos/residual_pairs_trading_sector_explained.py)
+Next, [residual pairs trading on one sector](/demos/residual_pairs_trading_sector_tutorial.py)
 walks through a full strategy on real data, step by step. It downloads from Yahoo Finance on
 its first start. More demos are in [`demos/`](/demos/).
 

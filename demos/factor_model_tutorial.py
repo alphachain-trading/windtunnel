@@ -3,7 +3,7 @@
 behave, in pictures. It is not a strategy: no pairs, signals or trades.
 
 Open it as a notebook in Jupyter with jupytext (`# %%` cells), or run it as a script
-(`python demos/factor_model_explained.py`) or cell by cell in an IDE. The figures appear in
+(`python demos/factor_model_tutorial.py`) or cell by cell in an IDE. The figures appear in
 Jupyter; a script run or an IDE console shows the printed output only.
 
 It needs the extras `windtunnel[yfinance]` and `windtunnel[report]`, and network on the first

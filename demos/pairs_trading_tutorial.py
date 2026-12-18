@@ -3,7 +3,7 @@
 entries, intents and the outcome, with plots.
 
 Open it as a notebook in Jupyter with jupytext (`# %%` cells), or run it as a script
-(`python demos/pairs_trading_explained.py`) or cell by cell in an IDE. The figures appear
+(`python demos/pairs_trading_tutorial.py`) or cell by cell in an IDE. The figures appear
 in Jupyter; a script run or an IDE console shows the printed output only. Change the
 parameters in the first code cell and run the cells after it again.
 

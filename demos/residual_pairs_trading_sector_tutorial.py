@@ -7,7 +7,7 @@ entry conditions decide each entry. A gross exposure cap limits how many intents
 at once. The notebook reads the strategy's trace kinds back and writes the QuantStats report.
 
 Open it in Jupyter with jupytext (`# %%` cells), run it as a script
-(`python demos/residual_pairs_trading_sector_explained.py`), or run it cell by cell in an
+(`python demos/residual_pairs_trading_sector_tutorial.py`), or run it cell by cell in an
 IDE. The figures appear only in Jupyter; a script run or an IDE console shows the printed
 output. To experiment, change a parameter in cell 0 and run the cells after it again.
 
@@ -84,7 +84,7 @@ PERIOD_END = Session(date(2025, 12, 31))
 # ---- Factor model ------------------------------------------------------------------------
 # Each stock's returns regressed on the factors' returns; the residual returns are what the
 # pairs trade. Kind, window and weights are those of
-# `demos/residual_pairs_trading_explained.py`.
+# `demos/residual_pairs_trading_tutorial.py`.
 FACTOR_MODEL: dict[str, ParamValue] = {
     # Weighted least squares: recent returns weigh more.
     "kind": "wls",
@@ -118,7 +118,7 @@ HEDGE: dict[str, ParamValue] = {"kind": "ols", "lookback": 126, "min_observation
 
 # ---- Signal, entries and exits -----------------------------------------------------------
 # The z-score of the spread, from an exponentially weighted mean and standard deviation, as
-# in `demos/residual_pairs_trading_explained.py`.
+# in `demos/residual_pairs_trading_tutorial.py`.
 Z_SCORE: dict[str, ParamValue] = {
     "kind": "ewm",
     "lookback": 126,
@@ -126,7 +126,7 @@ Z_SCORE: dict[str, ParamValue] = {
     "half_life": 63,
 }
 # Enter when |z| reaches `ENTRY_Z`; exit when z reaches `EXIT_Z`. Both as in
-# `demos/residual_pairs_trading_explained.py`.
+# `demos/residual_pairs_trading_tutorial.py`.
 ENTRY_Z = Decimal("2")
 EXIT_Z = Decimal("0")
 # The lowest allowed `min_decline` of `z_reversal`: any move back toward the mean counts.
