@@ -7,7 +7,7 @@ entry conditions decide each entry. A gross exposure cap limits how many intents
 at once. The notebook reads the strategy's trace kinds back and writes the QuantStats report.
 
 Open it in Jupyter with jupytext (`# %%` cells), run it as a script
-(`python demos/residual_pairs_trading_sector_explained.py`), or run it cell by cell in an
+(`python demos/residual_pairs_trading_sector_tutorial.py`), or run it cell by cell in an
 IDE. The figures appear only in Jupyter; a script run or an IDE console shows the printed
 output. To experiment, change a parameter in cell 0 and run the cells after it again.
 
@@ -84,7 +84,7 @@ PERIOD_END = Session(date(2025, 12, 31))
 # ---- Factor model ------------------------------------------------------------------------
 # Each stock's returns regressed on the factors' returns; the residual returns are what the
 # pairs trade. Kind, window and weights are those of
-# `demos/residual_pairs_trading_explained.py`.
+# `demos/residual_pairs_trading_tutorial.py`.
 FACTOR_MODEL: dict[str, ParamValue] = {
     # Weighted least squares: recent returns weigh more.
     "kind": "wls",
@@ -118,7 +118,7 @@ HEDGE: dict[str, ParamValue] = {"kind": "ols", "lookback": 126, "min_observation
 
 # ---- Signal, entries and exits -----------------------------------------------------------
 # The z-score of the spread, from an exponentially weighted mean and standard deviation, as
-# in `demos/residual_pairs_trading_explained.py`.
+# in `demos/residual_pairs_trading_tutorial.py`.
 Z_SCORE: dict[str, ParamValue] = {
     "kind": "ewm",
     "lookback": 126,
@@ -126,7 +126,7 @@ Z_SCORE: dict[str, ParamValue] = {
     "half_life": 63,
 }
 # Enter when |z| reaches `ENTRY_Z`; exit when z reaches `EXIT_Z`. Both as in
-# `demos/residual_pairs_trading_explained.py`.
+# `demos/residual_pairs_trading_tutorial.py`.
 ENTRY_Z = Decimal("2")
 EXIT_Z = Decimal("0")
 # The lowest allowed `min_decline` of `z_reversal`: any move back toward the mean counts.
@@ -200,10 +200,7 @@ DECISION = ["session", "first_leg", "second_leg"]
 #   needs before its first refit; a run with less fails before its first step.
 #
 # The printed history count shows how much the snapshot holds before the period. In the
-# plot, the stocks are thin dotted lines and the factors thick solid lines. The next cell plots each
-# instrument's daily log return against XLF's, in the same colours; newer returns are
-# darker. Each line is the instrument's least-squares fit on XLF alone over the whole
-# snapshot, not the strategy's factor model.
+# plot, the stocks are thin dotted lines and the factors thick solid lines.
 
 # %%
 data_root = resolve_data_root()
@@ -243,6 +240,11 @@ ax.set_ylabel("close / first close (log scale)")
 ax.legend(loc="upper left", ncols=3, fontsize="small")
 fig_closes.suptitle("Normalised closes (split-adjusted); the factors (fat) are not traded")
 fig_closes  # noqa: B018  # the cell's output in Jupyter
+
+# %% [markdown]
+# The cell plots each instrument's daily log return against the sector factor's, in the same
+# colours as above; newer returns are darker. Each line is the instrument's least-squares fit
+# on the sector factor alone over the whole snapshot, not the strategy's factor model.
 
 # %%
 sector_factor = FACTORS[1]
@@ -387,7 +389,8 @@ print(f"run directory: {run_dir}")
 # The printed count of passing pairs per refit can be set against the count expected by
 # chance alone, and the chance of at least one false pass.
 #
-# Power of the **Engle-Granger test** by `hedge.lookback` (`lags` 1, p ≤ 0.05, on synthetic pairs):
+# Power of the **Engle-Granger test** by `hedge.lookback`, as measured for the strategy's
+# docstring on synthetic pairs, with that measurement's own `lags` and p-value limit:
 #
 # | spread half-life | 63 levels | 126 levels | 253 levels |
 # |------------------|-----------|------------|------------|
@@ -846,9 +849,17 @@ print(f"z-score consistent at {len(checked)} opens, largest relative difference 
 #   MA joined with the 2023 GICS change. Yahoo records its real-estate distribution as a split.
 # - **False passes**: with every candidate pair tested at `max_p_value`, some pairs pass per
 #   refit by chance alone; cell 3 prints the expected count and the chance of at least one
-#   false pass. The test's size, measured at 63 and 253 levels, is 0.059 to 0.12, above the
-#   nominal 0.05; at other window lengths it is not measured. A selected pair is no proof of
+#   false pass. The test's size is above its nominal level in the external measurement
+#   below; at other window lengths it is not measured. A selected pair is no proof of
 #   cointegration.
 # - **Costs**: regulatory fees are set to 0.
+#
+# The size of the test on independent random walks. The rows and the nominal level describe
+# the setups of that external measurement, not this notebook's parameters:
+#
+# | factor fit         | levels    | repetitions | size at nominal 0.05 |
+# |--------------------|-----------|-------------|----------------------|
+# | OLS                | 63 or 253 | 2000        | 0.059 to 0.075       |
+# | WLS, half-life 126 | 253       | 2000        | up to 0.12           |
 
 # %%

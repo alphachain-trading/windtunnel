@@ -14,9 +14,9 @@ To adapt it, copy the file and change the snapshot request. The request paramete
   period must lie in the past: the last session must have closed before the download.
 - `exchange`: the ISO 10383 MIC of the exchange whose trading calendar the snapshot uses
   (e.g. `XNYS`). The calendar's sessions and time zone must fit every ticker; the listing
-  venue does not matter (D1 on #185). AAPL and MSFT are listed on Nasdaq, which shares the
-  XNYS sessions and time zone. The importer checks part of the fit: a response in another
-  time zone, or with a row on a day that is not a session, fails the import; the snapshot's
+  venue does not matter. AAPL and MSFT are listed on Nasdaq, which shares the XNYS
+  sessions and time zone. The importer checks part of the fit: a response in another time
+  zone, or with a row on a day that is not a session, fails the import; the snapshot's
   data-quality report counts a session without a bar between an instrument's first and
   last bar as a gap. The listing venue is not checked. The calendar must have no breaks;
   an exchange with a lunch break is refused.
@@ -28,11 +28,10 @@ Not a switch in this demo: `build_yfinance_snapshot(..., refresh=True)` download
 response again instead of reading the download cache. After a refresh the old snapshot
 must be deleted first, because `find_snapshot` refuses two snapshots for one request.
 
-Daily bars only, because the snapshot format is session-based (ADR 0002). Yahoo data
-stays local and is for personal use only; do not share or publish it.
+Daily bars only, because the snapshot format is session-based. Yahoo data stays local and
+is for personal use only; do not share or publish it.
 
-The demo uses the normal data root (ADR 0002, Data root). Its snapshot and its download
-cache are kept.
+The demo uses the normal data root. Its snapshot and its download cache are kept.
 Everything here uses only the public windtunnel API.
 """
 

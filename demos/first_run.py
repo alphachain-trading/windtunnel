@@ -11,10 +11,9 @@ All tickers and prices are invented; the exchange is the fictitious `SYNTH`.
 To adapt it, copy the file and change the snapshot request, the strategy or the run
 config. Everything here uses only the public windtunnel API.
 
-The demo uses the normal data root (ADR 0002, Data root). Its snapshot is built once and
-reused. Running it again with unchanged code is a repeat run (ADR 0006, Repeat runs):
-Run runs it in full, compares fingerprints and reports the run outcome `reproduced`; the
-first run reports `new`.
+The demo uses the normal data root. Its snapshot is built once and reused. Running it
+again with unchanged code is a repeat run: Run runs it in full, compares fingerprints and
+reports the run outcome `reproduced`; the first run reports `new`.
 """
 
 from __future__ import annotations
