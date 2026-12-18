@@ -175,7 +175,8 @@ def test_a_failed_run_prints_no_traceback_on_the_console_and_keeps_it_in_the_run
 ) -> None:
     # A caller's handler ahead of the console handler formats the record first and
     # caches its traceback text; the console must still omit it, the run log keep it.
-    caller = logging.StreamHandler(io.StringIO())
+    stream = io.StringIO()
+    caller = logging.StreamHandler(stream)
     LOGGER.addHandler(caller)
     configure_console_logging()
     late = ({"session": S4, "intents": (open_intent("late", "CCC", 1.0),)},)
@@ -187,7 +188,7 @@ def test_a_failed_run_prints_no_traceback_on_the_console_and_keeps_it_in_the_run
     assert " ERROR windtunnel.run.runner: run failed: intent ('scripted', 'late') " in failed
     assert failed.endswith("has legs outside the universe: ['CCC']")
     assert "Traceback" not in err
-    assert "Traceback" in caller.stream.getvalue()
+    assert "Traceback" in stream.getvalue()
     [log] = log_files(data_root)
     assert "Traceback" in log.read_text(encoding="utf-8")
 
@@ -296,3 +297,70 @@ def test_console_lines_start_with_the_run_id(
     inside = [line for line in err if "outside a run" not in line]
     assert inside and all(line.startswith(f"{completed.run_id} ") for line in inside)
     assert any(line.startswith("- ") and "outside a run" in line for line in err)
+
+
+def test_a_quieter_console_keeps_the_info_lines_in_the_run_log(
+    data_root: Path, snapshot_id: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure_console_logging(logging.WARNING)
+    completed = run(make_config(snapshot_id, LONG_AND_SHORT), data_root=data_root)
+    logging.getLogger("windtunnel.example").warning("console control")
+
+    [log] = log_files(data_root)
+    summaries = [line for line in lines(log) if " session 2026-" in line]
+    assert [s.split(" session ")[1].split(":")[0] for s in summaries] == [
+        str(s) for s in (S1, S2, S3, S4)
+    ]
+    assert all(f"{completed.run_id} " in s and " INFO " in s for s in summaries)
+    err = capsys.readouterr().err.splitlines()
+    assert [
+        line for line in err if line.startswith(f"{completed.run_id} ") and " session 2026-" in line
+    ] == []
+    assert [
+        line
+        for line in err
+        if line.startswith("- ") and line.endswith(" WARNING windtunnel.example: console control")
+    ]
+
+
+def test_a_debug_console_prints_debug_lines_outside_a_run(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    configure_console_logging(logging.DEBUG)
+    logging.getLogger("windtunnel.example").debug("debug outside a run")
+    err = capsys.readouterr().err.splitlines()
+    assert [
+        line
+        for line in err
+        if line.startswith("- ") and line.endswith(" DEBUG windtunnel.example: debug outside a run")
+    ]
+
+
+def test_an_explicit_logger_level_is_respected_by_the_console_and_the_run_log(
+    data_root: Path, snapshot_id: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    LOGGER.setLevel(logging.WARNING)
+    configure_console_logging(logging.INFO)
+    run(make_config(snapshot_id, LONG_AND_SHORT), data_root=data_root)
+    logging.getLogger("windtunnel.example").info("info outside a run")
+
+    [log] = log_files(data_root)
+    assert [line for line in lines(log) if " session 2026-" in line] == []
+    err = capsys.readouterr().err.splitlines()
+    assert [
+        line for line in err if line.endswith(" INFO windtunnel.example: info outside a run")
+    ] == []
+
+
+def test_a_quieter_console_still_passes_info_lines_to_a_callers_root_handler() -> None:
+    stream = io.StringIO()
+    caller = logging.StreamHandler(stream)
+    caller.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.addHandler(caller)
+    try:
+        configure_console_logging(logging.WARNING)
+        logging.getLogger("windtunnel.example").info("info outside a run")
+    finally:
+        root.removeHandler(caller)
+    assert stream.getvalue().splitlines() == ["INFO windtunnel.example: info outside a run"]
