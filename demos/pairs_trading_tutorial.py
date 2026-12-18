@@ -276,8 +276,9 @@ fig_total_return  # noqa: B018  # the cell's output in Jupyter
 #
 # At every **refit** the strategy fits the **hedge ratio** β by OLS of the first leg's level
 # on the second's over the last `hedge.lookback` sessions (trace `fit`). The same window gives
-# the spread's mean and standard deviation. The first figure shows the regression of a few
-# refits: each point is a session of the window, and the line has the refit's β as its slope.
+# the spread's mean and standard deviation. The first figure shows the regression of the
+# refits in `REFIT_SESSIONS`: each point is a session of the window, and the line has the
+# refit's β as its slope.
 # The vertical distance of a point to its line is the spread minus its mean, and the standard
 # deviation of the fit is the spread of these distances. The cell prints the refit counts and
 # checks each refit's β and mean against an OLS of its own; set `REFIT_SESSIONS` to see other
