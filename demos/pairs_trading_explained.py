@@ -199,10 +199,8 @@ def run_config(snapshot_id: str) -> RunConfig:
     )
 
 
-# The console shows WARNING and above, not one line per session. The logger's level stays
-# INFO, set explicitly because `configure_console_logging(WARNING)` would lower it to
-# WARNING if unset: the run log keeps the INFO lines.
-logging.getLogger("windtunnel").setLevel(logging.INFO)
+# The console shows WARNING and above, not one line per session. The run log still
+# holds the INFO lines.
 configure_console_logging(logging.WARNING)
 # A failed run is not caught: its traceback is printed once.
 completed = run(run_config(snapshot_id), data_root=data_root.path, trace=TRACE)
