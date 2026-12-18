@@ -27,8 +27,8 @@ are planned, not built yet.
 - The API is unstable and changes without notice.
 - Issues and pull requests may go unanswered.
 - The tutorials use Yahoo Finance data through yfinance. They pick companies still
-  listed at the period end, so their run results carry survivorship bias. Yahoo data is for
-  personal use only.
+  listed at the period end, so their run results carry survivorship bias. Yahoo data is
+  for personal use only.
 - Nothing here is investment advice.
 
 ## Setup
@@ -53,8 +53,8 @@ uv run python demos/first_run.py
 
 The demo builds a small synthetic snapshot with invented tickers, so it needs no network.
 It runs a strategy that opens one long and one short position on the native backend and
-prints the main result tables, the total net PnL, the run outcome and where the run result and
-the run log are stored. Run it a second time: the run outcome changes from `new` to
+prints the main result tables, the total net PnL, the run outcome and where the run result
+and the run log are stored. Run it a second time: the run outcome changes from `new` to
 `reproduced`.
 
 Runs and snapshots are stored in the data root: an existing directory named in
