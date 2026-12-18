@@ -1,8 +1,10 @@
 # windtunnel
 
 windtunnel is a Python framework for testing trading strategies on historical data,
-repeatably. It runs a strategy over frozen market data and stores each run, so the run can
-be repeated and its run result compared with the run results of other runs.
+repeatably. Every run uses frozen market data and is stored, so it can be repeated exactly
+and compared with other runs. To see why a strategy decided what it did, repeat a stored run
+with a trace selection: windtunnel checks that the run reproduces its stored run result and
+records the diagnostics you select at each decision and refit.
 
 ## Why
 
@@ -17,9 +19,12 @@ be repeated and its run result compared with the run results of other runs.
 - **Traceable.** Each run result stores the result tables (ledger, cost lines, dividend
   lines, orders, fills, audit trail) and the provenance: the code and environment that
   produced it.
+- **Inspectable.** Trace records hold a component's values at each decision, for example a
+  pair strategy's z-score and the fit behind its hedge ratio. They are stored next to the
+  run result and never affect it.
 
-A run is a backtest; windtunnel says run. Parameter sweeps and optimisation over many runs
-are planned, not built yet.
+A run is a backtest; windtunnel says run. Parameter sweeps and optimisation over many runs,
+and a tool to analyse run results and traces, are planned, not built yet.
 
 ## Status
 
@@ -64,7 +69,16 @@ Runs and snapshots are stored in the data root: an existing directory named in
 
 Next, [residual pairs trading on one sector](/demos/residual_pairs_trading_sector_tutorial.py)
 walks through a full strategy on real data, step by step. It downloads from Yahoo Finance on
-its first start. More demos are in [`demos/`](/demos/).
+its first start. Each tutorial (`demos/*_tutorial.py`, a notebook through jupytext) explains
+one part of windtunnel step by step, from the factor model to a full strategy; the other
+scripts in [`demos/`](/demos/) are short runnable examples.
+
+To open a tutorial as a notebook, start JupyterLab with jupytext and use "Open With →
+Jupytext Notebook" on the file:
+
+```
+uv run --with jupyterlab --with jupytext jupyter lab
+```
 
 ## Documentation
 
