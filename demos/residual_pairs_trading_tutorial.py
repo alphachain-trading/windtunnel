@@ -315,17 +315,17 @@ fig_total_return  # noqa: B018  # the cell's output in Jupyter
 #
 # At every refit the strategy fits a factor model per leg: a weighted least-squares regression
 # of the leg's log return on a constant and the **factors**' log returns over the last
-# `factor_model.lookback` + 1 sessions. The weights halve every `factor_model.half_life`
-# sessions back from the refit session, so recent sessions count more. The trace `factor_fit`
-# holds the constant and the loadings, one record per refit, leg and factor (the constant
-# repeats per factor). A refit is invalid, and keeps the previous fit, if its window holds
-# fewer than `factor_model.min_observations` returns, the regression of a leg is
-# rank-deficient, or the hedge of cell 6 is invalid. The cell prints the refit counts and
-# plots the constant and the loadings per refit; look for the red marks of the invalid refits
-# (trace `fit`). `demos/factor_model_tutorial.py` shows in pictures how this regression
+# `factor_model.lookback` + 1 sessions, with weights that halve every `factor_model.half_life`
+# sessions back. The trace `factor_fit` holds the constant and the loadings, one record per
+# refit, leg and factor (the constant repeats per factor). The cell prints the refit counts
+# and plots the constant and the loadings per refit; look for the red marks of the invalid
+# refits (trace `fit`). `demos/factor_model_tutorial.py` shows in pictures how this regression
 # creates the residual returns.
 
 # %%
+# A refit is invalid, and keeps the previous fit, if its window holds fewer than
+# `factor_model.min_observations` returns, the regression of a leg is rank-deficient, or the hedge
+# of cell 6 is invalid.
 valid_fits = fit[fit["valid"]]
 invalid_fits = fit[~fit["valid"]]
 print(f"refits: {len(fit)}, valid {len(valid_fits)}, invalid {len(invalid_fits)}")
@@ -363,13 +363,15 @@ fig_factor_model  # noqa: B018  # the cell's output in Jupyter
 # times the factor returns. The strategy accumulates them from the first valid session of the
 # factor window: the cumulative residual return (trace `levels`, under the fit in force). The
 # cell plots, per leg, the log total-return index and the cumulative residual return, each
-# from its first value, so the two curves can start at different sessions. The shaded
-# difference is what the constant and the factors explain, plus the jumps between fits; at
-# every valid refit the accumulation restarts at the new window's first valid session, so the
-# cumulative residual return jumps. This chain follows Avellaneda and Lee (2010), "Statistical
+# from its first value. The shaded difference is what the constant and the factors explain,
+# plus the jumps between fits. This chain follows Avellaneda and Lee (2010), "Statistical
 # arbitrage in the U.S. equities market"; everything after it is the strategy's own design.
 
 # %%
+# The two curves can start at different sessions: the log total-return index starts at the first
+# session of the period, the cumulative residual return at the first session with a fitted state.
+# At every valid refit the accumulation restarts at the new window's first valid session, so the
+# cumulative residual return jumps.
 fig_cumulative = Figure(figsize=(10, 7), layout="constrained")
 for ax, leg in zip(fig_cumulative.subplots(2, 1, sharex=True), PAIR, strict=True):
     total = log_index[leg] - log_index[leg].dropna().iloc[0]
@@ -460,22 +462,23 @@ fig_spread  # noqa: B018  # the cell's output in Jupyter
 #
 # The cell prints the actions, the blocked signals and the exit reasons, and plots the
 # **z-score** with the thresholds and the signals. The z-score is z = (s - mean) / sd at every
-# decision (trace `signal`, which holds the mean and standard deviation used). Under `frozen`
-# they are those of the fit; under `rolling` and `ewm` they are recomputed over the last
-# sessions of the window `Z_SCORE` sets, under `ewm` weighted by their age. Look at the
+# decision (trace `signal`, which holds the mean and standard deviation used). Look at the
 # markers:
 #
 # - open: without an active intent, z at or beyond `ENTRY_Z` opens a long or short spread (the
 #   **entry condition** `z_threshold`, the only one configured).
 # - close: the z-score of the active intent (dotted) reaches `EXIT_Z`, or the **time stop**
-#   closes the intent. An active intent keeps the factor model and β of its entry; under
-#   `rolling` and `ewm` its mean and standard deviation are recomputed at every decision. The
-#   markers show the first `close` row of each intent with its exit reason; an unwind sends
-#   its `close` again at every decision until the intent book shows the intent closed.
+#   closes the intent.
 # - blocked: a signal that opened nothing, by the active intent, by the **cooldown** after a
 #   time stop (until the next valid refit), or by an unwind.
 
 # %%
+# Under `frozen` the mean and standard deviation are those of the fit; under `rolling` and `ewm`
+# they are recomputed over the last sessions of the window `Z_SCORE` sets, under `ewm` weighted by
+# their age. An active intent keeps the factor model and β of its entry; under `rolling` and `ewm`
+# its mean and standard deviation are recomputed at every decision. The markers show the first
+# `close` row of each intent with its exit reason; an unwind sends its `close` again at every
+# decision until the intent book shows the intent closed.
 records = pd.DataFrame(
     [
         {

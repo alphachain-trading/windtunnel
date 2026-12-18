@@ -400,21 +400,23 @@ fig_spread  # noqa: B018  # the cell's output in Jupyter
 #
 # The cell prints the actions, the blocked signals and the exit reasons, and plots the
 # **z-score** with the thresholds and the signals. The z-score is z = (s - mean) / sd at every
-# decision (trace `signal`, which holds the mean and standard deviation used). Under `frozen`
-# they are those of the fit; under `rolling` and `ewm` they are recomputed over the last
-# sessions of the window `Z_SCORE` sets. Look at the markers:
+# decision (trace `signal`, which holds the mean and standard deviation used). Look at the
+# markers:
 #
 # - open: without an active intent, z at or beyond `ENTRY_Z` opens a long or short spread (the
 #   **entry condition** `z_threshold`, the only one configured).
 # - close: the z-score of the active intent (dotted) reaches `EXIT_Z`, or the **time stop**
-#   closes the intent. An active intent keeps the fit of its entry; under `rolling` and `ewm`
-#   its mean and standard deviation are recomputed at every decision, with the β of that fit.
-#   The markers show the first `close` row of each intent with its exit reason; an unwind
-#   sends its `close` again at every decision until the intent book shows the intent closed.
+#   closes the intent.
 # - blocked: a signal that opened nothing, by the active intent, by the **cooldown** after a
 #   time stop (until the next valid refit), or by an unwind.
 
 # %%
+# Under `frozen` the mean and standard deviation are those of the fit; under `rolling` and `ewm`
+# they are recomputed over the last sessions of the window `Z_SCORE` sets, under `ewm` weighted by
+# their age. An active intent keeps the fit of its entry; under `rolling` and `ewm` its mean and
+# standard deviation are recomputed at every decision. The markers show the first `close` row of
+# each intent with its exit reason; an unwind sends its `close` again at every decision until the
+# intent book shows the intent closed.
 records = pd.DataFrame(
     [
         {

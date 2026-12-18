@@ -190,26 +190,23 @@ fig_prices  # noqa: B018  # the cell's output in Jupyter
 # %% [markdown]
 # ## 2. How much is market, how much is sector?
 #
-# The cell fits the model of the refit `SHOWN` and draws five panels, one dot per day from red
-# (oldest) to green (newest); a bigger dot counts more (cell 3). It also prints the model's
-# constant and loadings with their standard errors, and its R².
+# The cell fits the model of the refit `SHOWN`, draws five panels (one dot per day, from red
+# for the oldest to green for the newest, bigger if it counts more, see cell 3) and prints the
+# model's constant, loadings, standard errors and R². Panels 1 to 3 compare two returns at a
+# time; panels 4 and 5 take one factor's part out of both axes, and their slopes are the
+# model's loadings. A dot's distance to the line in panels 4 and 5 is its **residual return**,
+# what both factors together leave unexplained. Compare the loading on SPY with its slope in
+# panel 2: the difference is the market move that XLF already carries. The R² in the legends
+# of panels 4 and 5 is the partial one, so it differs from the printed R².
 #
-# - Panels 1 to 3 compare two returns at a time.
-# - Panels 4 and 5 take one factor's part out of both axes; a label such as "<stock> | XLF"
-#   reads "given XLF". Their slopes are the model's loadings, and a dot's distance to the line
-#   is its **residual return**, what both factors together leave unexplained. They have their
-#   own x-range, since a factor's returns are smaller once the other is taken out.
-#
-# Compare the loading on SPY with its slope in panel 2: the difference is the market move that
-# XLF already carries. The legends give each line's slope and R²; in panels 4 and 5 that R² is
-# the partial one, what the factor adds once the other is taken out, so it differs from the
-# model's R² in the printed table.
-#
-# [Linear regression](https://en.wikipedia.org/wiki/Linear_regression) ·
-# [partial regression plot](https://en.wikipedia.org/wiki/Partial_regression_plot)
+# [Linear regression](https://en.wikipedia.org/wiki/Linear_regression) · [partial regression
+# plot](https://en.wikipedia.org/wiki/Partial_regression_plot)
 
 
 # %%
+# A label such as "<stock> | XLF" reads "given XLF". Panels 4 and 5 have their own x-range, since
+# a factor's returns are smaller once the other is taken out; the partial R² is what the factor
+# adds once the other is taken out.
 # The x and y of a panel's dots.
 type Points = tuple[NDArray[np.float64], NDArray[np.float64]]
 
@@ -520,7 +517,7 @@ fig_leftover  # noqa: B018  # the cell's output in Jupyter
 # The cell draws the five panels of the far-apart refits in one picture, one color per refit,
 # and prints the loadings of each fit with their standard errors. Compare the slopes on the
 # market (panels 1 and 2) across the years. Compare the differences between the loadings of
-# the fits with their standard errors: if they are of the same size, three fits do not show
+# the fits with their standard errors: if they are of the same size, the fits do not show
 # whether the loadings moved. Cell 8 looks at all of them.
 #
 # [Sampling error](https://en.wikipedia.org/wiki/Sampling_error)
