@@ -58,6 +58,11 @@ Amended: 2026-12-02 ([#220](https://github.com/alphachain-trading/windtunnel/iss
 trace records are stored next to the run result, outside the result tables and the
 fingerprint; `audit_records` gains `exit_reason`; `result_schema_version` 5.
 
+Amended: 2026-12-19 ([#188](https://github.com/alphachain-trading/windtunnel/issues/188)):
+the format of `trades` v1; the trade list attributes borrow and dividends to intents,
+per-intent PnL still does not; artifact tables may hold `bool`; Run passes Analysis the
+last session's marks and the period's cash dividends from the snapshot for the trade list.
+
 ## Context
 
 [#10](https://github.com/alphachain-trading/windtunnel/issues/10) asks what a run result
@@ -96,8 +101,9 @@ one number. Terms are used as defined in [GLOSSARY.md](../../GLOSSARY.md).
 
 **Run result.** The run result holds only what the run itself produces and what cannot
 be recomputed. Everything recomputable from a run result plus its snapshot (per-intent
-PnL, open-trade trajectories, performance metrics, the equity curve, reports and plots)
-is derived data; it is recomputable and never part of the fingerprint. Derived tables
+PnL, the trade list, open-trade trajectories, performance metrics, the equity curve,
+reports and plots) is derived data; it is recomputable and never part of the
+fingerprint. Derived tables
 are **artifacts**: Analysis produces them and stores them apart from the run result.
 Reports and plots are derived views, not artifacts (see Reports).
 Trace records are produced by the run but are diagnostics, not results; they are stored
@@ -342,7 +348,8 @@ that kind's computation changes. Each version directory holds `data.parquet`, on
 and `manifest.json` with exactly `kind`, `version` (`n`) and `fingerprint` (that of the
 run result it was derived from), in the canonical JSON of the run result's manifest. The
 table uses the run result's column types (Column types): decimal128 with precision 38,
-strings, `int64` and `date32` for sessions; a ratio is decimal128(38, 12).
+strings, `int64`, `bool` for a flag and `date32` for sessions; a ratio is
+decimal128(38, 12).
 Persistence writes a version to a temporary directory
 `artifacts/<kind>/.tmp-v<n>-*/`, the manifest last, and renames it to `v<n>/`; a version
 directory is never overwritten. Readers ignore `.tmp-*` entries; leftovers of a crash are
@@ -368,15 +375,70 @@ runs from disk and fresh runs thus take one path, and runs can be analysed offli
 intent and leg it reports filled quantity, average entry price, realized PnL and
 commission (`Decimal`) from the audit trail, allocations and fills, with the arithmetic of
 the intent book (ADR 0005, Intent book); borrow and dividends
-are not attributed to intents. The arithmetic lives in `windtunnel.intent_pnl`
-([ADR 0008](0008-architecture.md)), shared with the intent book. `per_intent_pnl` v1 has
-one row per strategy ID, intent ID and instrument with at least one filled allocation,
+are not attributed to intents here, only in the trade list. The arithmetic lives in
+`windtunnel.intent_pnl` ([ADR 0008](0008-architecture.md)), shared with the intent book.
+`per_intent_pnl` v1 has one row per strategy ID, intent ID and instrument with at least
+one filled allocation,
 keyed in that order: `strategy_id`, `intent_id`, `instrument` (strings),
 `filled_quantity` (`int64`), `average_entry_price` (decimal128(38, 6), null at zero
 filled quantity), `realized_pnl` and `commission` (decimal128(38, 2)). An intent without
 a filled allocation has no row; a leg filled and later closed keeps its row with filled
 quantity 0. It is written only on the run path (Run calls Analysis, which writes through
 Persistence); Analysis has a public reader.
+
+**Trade list.** A trade is one intent with its legs; the industry's round trip
+(pyfolio round trips, vectorbt trade records, backtrader's TradeAnalyzer), here per
+intent, not per instrument. Analysis computes the kind `trades` on the run path from the
+stored run result and two inputs Run takes from the snapshot: the marks of the last
+session, by the session loop's mark rule (stale marks included), and the cash per share of
+every dividend with an ex-session in the period. Analysis does not read the snapshot
+(ADR 0008); it has a public reader. `trades` v1 has
+one row per strategy ID and intent ID with at least one filled allocation, keyed by
+`strategy_id`, `intent_id` (strings), with:
+
+- `entry_session` (`date32`): the fill session of the intent's first filled allocation;
+- `exit_session` (`date32`): the fill session of its last filled allocation if every
+  leg is flat at the period end, else null;
+- `open` (`bool`): true if a leg is not flat at the period end; an open trade is valued
+  at the last session's marks that Run passes, stale marks included;
+- `holding_sessions` (`int64`): the number of `ledger_cash` sessions after the entry
+  session up to and including the exit session, for an open trade the last session;
+- `gross_notional_at_entry` (decimal128(38, 6)): Σ |quantity| × price of its filled
+  allocations in the entry session;
+- `commission` (decimal128(38, 2)): the sum of its allocations' commission shares;
+- `dividends` (decimal128(38, 2)): its shares of the dividend lines, negative where it
+  is short;
+- `borrow` (decimal128(38, 2)): its shares of the borrow lines, a positive cost;
+- `pnl` (decimal128(38, 6)): trading PnL − `commission` + `dividends` − `borrow`. Trading
+  PnL is, over its legs, −Σ quantity × price of its filled allocations plus the filled
+  quantity at the period end × the last session's mark, computed exactly; the price is
+  the fill price or the cross's reference price. It does not use the rounded average
+  entry price of the intent book, so it can differ from per-intent PnL by cents;
+- `return` (decimal128(38, 12)): `pnl` / `gross_notional_at_entry`, computed exactly as
+  a fraction and rounded once to scale 12 with `ROUND_HALF_EVEN`.
+
+**Attribution of borrow and dividends.** Portfolio accounting books both on the net
+positions of the last closed ledger rows. A trade's share uses its filled quantity per
+leg after every filled allocation with a fill session up to that ledger session. A
+dividend line is split over the intents with a nonzero quantity in its instrument by
+their exact shares, quantity × `cash_per_share` (negative for a short leg). A dividend in
+the period without a dividend line, because the intents holding its instrument net to
+zero, is split the same way with a total of zero. A borrow line
+is split, by convention, over the intents short in its instrument, pro rata to their
+short quantity: internal netting against long intents saves borrow, and the convention
+gives that saving to the short intents; a long intent that offsets part of the short
+bears none. Both are apportioned in cents by the largest-remainder method of ADR 0003
+(Netting): each exact share rounded down to the cent, the remaining cents one at a time
+to the largest fractional parts, ties in key order; the shares add up to each line
+exactly.
+
+**Reconciliation.** Every net position is the sum of its intents' filled quantities,
+crosses cancel, and commission, borrow and dividend shares add up to their lines. So
+Σ `pnl` = total net PnL + Σ over fills (trade value rounded to cents − exact trade
+value). Analysis checks this identity exactly and fails otherwise. Analysis also checks
+that the marks Run passes equal the ledger's marks of the last session where the ledger
+has a row, and that every dividend line has a passed dividend with the same cash per
+share.
 
 **Stage 1 metric.** Total net PnL (`Decimal`) = cash of the last session +
 Σ(`quantity` × `mark_price`) of the last session − initial capital, computed by Analysis
@@ -470,4 +532,6 @@ or a return of −1 or less (see Equity curve), instead of passing it on.
 - Open points, not decided here: the list of stored performance metrics and the library
   that computes them (the Experiments epic,
   [#174](https://github.com/alphachain-trading/windtunnel/issues/174)); cross-run
-  queries and a run catalog.
+  queries and a run catalog; the trade's exit reason
+  ([#188](https://github.com/alphachain-trading/windtunnel/issues/188), R2) and MAE/MFE
+  ([#190](https://github.com/alphachain-trading/windtunnel/issues/190)).
