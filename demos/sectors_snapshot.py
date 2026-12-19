@@ -6,7 +6,7 @@ path, the number of sessions and the calendar time zone. Per instrument it print
 dividend and split counts and `fetched_at`. It needs the extra `windtunnel[yfinance]`. The
 first start also needs network and downloads 122 responses, one per instrument. If Yahoo
 limits the rate, run the demo again: the download cache resumes where it stopped. Yahoo
-data stays local and is for personal use only; do not share or publish it. The demo uses
+data stays local and is for personal use only. Do not share or publish it. The demo uses
 the normal data root. Its snapshot and its download cache are kept. It runs no strategy.
 
 Selection rule. For each of the 11 SPDR sector ETFs, the ten largest holdings with the
@@ -82,12 +82,12 @@ market factor.
 
 Listing and calendar: the stocks are listed on NYSE or Nasdaq, SPY and the 11 ETFs on NYSE
 Arca. Each stock is on NYSE or Nasdaq today. Each was on NYSE or Nasdaq in the first annual
-report filed from 2010 on, or from its listing on. For LIN, TMUS, DIS, ETN and AVGO that
-report is the one of a predecessor registrant. A few stocks were also listed abroad then,
-for example on the London Stock Exchange; the ticker is the US line. Only the two ends of
+report filed from 2010 on, or from its listing on. For LIN, GOOGL, GOOG, DIS, XOM, ETN and
+AVGO that report is a predecessor registrant's. A few stocks were also listed abroad then,
+for example on the London Stock Exchange. The ticker is the US line. Only the two ends of
 the range were checked, not the listing history between them. All instruments are
 requested on the XNYS calendar. NYSE, Nasdaq and NYSE Arca share its sessions and time
-zone. The request's `exchange` names that calendar, not a listing venue: its sessions and
+zone. The request's `exchange` names that calendar, not a listing venue. Its sessions and
 time zone must fit every ticker, wherever it is listed.
 
 Sessions: 4267, from 2010-01-04 to 2026-12-18, the last session that had closed when the
