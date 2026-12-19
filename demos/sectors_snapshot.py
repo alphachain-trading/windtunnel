@@ -115,9 +115,15 @@ Known limits:
   observable with this snapshot.
 - The ten stocks are a large share of their sector factor, from 38.9 % (XLI) to 75.6 %
   (XLE) of net assets on 2025-12-31, so their loadings on it are inflated.
-- Yahoo records some distributions as stock splits, for example XLF's real-estate
-  distribution of September 2016 as a split of 1.231 on 2016-09-19. The snapshot then holds
-  a split event, and the split-adjusted prices before it are divided by that factor.
+- TMUS and LIN carry a predecessor's history under today's ticker. TMUS's bars before
+  2013-05-01 are MetroPCS's, and LIN's bars before 2018-10-31 are Praxair's.
+- Yahoo records some distributions as stock splits, about 22 in this snapshot, for example
+  XLF's real-estate distribution of September 2016 as a split of 1.231 on 2016-09-19. The
+  snapshot then holds a split event, and the split-adjusted prices before it are divided
+  by that factor.
+- Yahoo records MDLZ's spin-off of Kraft Foods Group on 2012-10-02 as a cash dividend of
+  14.173 per share. The prices are not adjusted for it, so MDLZ's close falls 34 % that
+  day.
 
 To adapt it, copy the file and change the snapshot request; the parameters are described in
 `demos/yfinance_snapshot.py`. Everything here uses only the public windtunnel API.
