@@ -285,6 +285,27 @@ class _FactorState:
     anchor_cumulative_residual_returns: tuple[float, ...]
     participants: tuple[int, ...]
 
+    def positions(self) -> dict[int, int]:
+        """The position among the participants (the column of the fit and the anchor) of each
+        participant, by its index among the eligible instruments: the one place that maps
+        the two."""
+        return _positions(self.participants)
+
+
+def _positions(participants: Sequence[int]) -> dict[int, int]:
+    return {k: position for position, k in enumerate(participants)}
+
+
+@dataclass(frozen=True, slots=True)
+class _Masked:
+    """The total-return index of a data view, NaN outside the eligibility windows, with where
+    each column is inside its window (always for a factor) and the effective first sessions of
+    the eligible instruments."""
+
+    index: NDArray[np.float64]
+    inside: NDArray[np.bool_]
+    first_sessions: tuple[Session | None, ...]
+
 
 @dataclass(frozen=True, slots=True)
 class _FittedState:
@@ -471,7 +492,6 @@ class ResidualPairsTrading:
         self._min_observations = p.factor_model.min_observations
         self._factor_model = p.factor_model
         self._windows = p.eligibility_windows
-        self._eligible_ids = p.pair_selection.eligible
         own = (
             {**_TRACE_KINDS, _COINTEGRATION: _COINTEGRATION_SCHEMA}
             if isinstance(p.pair_selection, EngleGrangerPairSelection)
@@ -518,12 +538,10 @@ class ResidualPairsTrading:
         the `factor_fit` records and, under `"engle_granger"`, the `cointegration` records of
         the call."""
         window = self._lookback + 1
-        masked, inside, first_sessions = self._windowed(ctx.data_view)
-        index, inside = masked[-window:], inside[-window:]
+        masked = self._windowed(ctx.data_view)
+        index, inside = masked.index[-window:], masked.inside[-window:]
         sessions = ctx.data_view.sessions[-window:]
-        participants = self._windows.participants(
-            first_sessions, self._eligible_ids, sessions[0], ctx.session
-        )
+        participants = self._windows.participants(masked.first_sessions, sessions[0], ctx.session)
         refit = self._fit(index, inside, sessions, ctx.session, participants)
         for record in self._fit_records(refit):
             ctx.trace_sink.record(FIT, record)
@@ -537,24 +555,17 @@ class ResidualPairsTrading:
         self._factor_state = refit.factor_state
         self._signal.refit(tuple(refit.fitted.values()))
 
-    def _windowed(
-        self, view: DataView
-    ) -> tuple[NDArray[np.float64], NDArray[np.bool_], tuple[Session | None, ...]]:
+    def _windowed(self, view: DataView) -> _Masked:
         """The total-return index of the whole data view, NaN outside the eligibility window
         of an eligible instrument (the mask is applied after the index: returns from the window's
         first session on are those of data starting there, while the index keeps its base and
-        dividends before it), where each column is inside its window (always for a factor), and
-        the effective first sessions of the eligible instruments."""
+        dividends before it)."""
         index = total_return_index(view, self._instruments)
         legs = len(self._eligible)
-        first_sessions = self._windows.first_sessions_of(
-            index[:, :legs] > 0, view.sessions, self._eligible_ids
-        )
+        first_sessions = self._windows.first_sessions_of(index[:, :legs] > 0, view.sessions)
         inside = np.ones(index.shape, dtype=np.bool_)
-        inside[:, :legs] = self._windows.in_window(
-            first_sessions, view.sessions, self._eligible_ids
-        )
-        return np.where(inside, index, np.nan), inside, first_sessions
+        inside[:, :legs] = self._windows.in_window(first_sessions, view.sessions)
+        return _Masked(np.where(inside, index, np.nan), inside, first_sessions)
 
     def _fit_records(self, refit: _Refit | None) -> list[dict[str, TraceScalar | None]]:
         """The values of the `fit` records of a refit call, one per candidate pair in
@@ -575,10 +586,10 @@ class ResidualPairsTrading:
         repeated per factor; None values if the refit is invalid (not adopted), whatever the
         cause, and for an instrument that is not a participant of the adopted refit (#395)."""
         parameters = None if refit is None else refit.factor_state.factor_model.parameters
-        participants = () if refit is None else refit.factor_state.participants
+        positions = {} if refit is None else refit.factor_state.positions()
         records: list[dict[str, TraceScalar | None]] = []
         for k, leg in enumerate(self._eligible):
-            row = participants.index(k) if k in participants else None
+            row = positions.get(k)
             for j, factor in enumerate(self._factors):
                 constant = loading = None
                 if parameters is not None and row is not None:
@@ -682,17 +693,17 @@ class ResidualPairsTrading:
                 )
             case EngleGrangerPairSelection(lags=lags, max_p_value=max_p_value, max_pairs=max_pairs):
                 # A candidate pair with a leg outside the participants has no test.
+                positions = _positions(participants)
                 tests = tuple(
                     engle_granger(
-                        window_cumulative[:, [participants.index(a), participants.index(b)]],
+                        window_cumulative[:, [positions[a] for a in candidate]],
                         in_hedge_window,
                         lags,
                         self._hedge_min_observations,
                     )
-                    if taking_part.issuperset(columns)
+                    if taking_part.issuperset(candidate)
                     else None
-                    for columns in self._candidates
-                    for a, b in (columns,)
+                    for candidate in self._candidates
                 )
                 # No testable pair: not adopted, the previous fitted state stays (D8 on #318).
                 if all(test is None for test in tests):
@@ -722,19 +733,19 @@ class ResidualPairsTrading:
         participants of the factor state. Both fits are built from the one `refit_session`
         argument."""
         first, second = candidate
-        participants = factor_state.participants
+        positions = factor_state.positions()
         return _FittedState(
             factor_state,
             Fit(HEDGE, refit_session, level_fit),
             (self._eligible[first], self._eligible[second]),
-            (participants.index(first), participants.index(second)),
+            (positions[first], positions[second]),
             self._factors,
         )
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
         """The pair signal's decision; writes the `levels` records of the decision session
         (eligible instruments in the configured order) after it."""
-        masked, inside, _ = self._windowed(ctx.data_view)
+        masked = self._windowed(ctx.data_view)
         # The decision session's row per `factor_model` fit (by fit ID), taken from the
         # rows the z-scores are computed from, so the `levels` record needs no second pass.
         decision_rows: dict[FitId, NDArray[np.float64]] = {}
@@ -743,7 +754,7 @@ class ResidualPairsTrading:
             fitted: _FittedState, sessions: int
         ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
             rows, valid = self._cumulative_residual_returns(
-                masked, inside, ctx, fitted.factor_state, sessions
+                masked, ctx, fitted.factor_state, sessions
             )
             decision_rows[fitted.factor_state.factor_model.fit_id] = rows[-1]
             # The selected pair's two columns; a leg outside its eligibility window has no
@@ -762,14 +773,14 @@ class ResidualPairsTrading:
             entry_row = decision_rows.get(state.factor_model.fit_id)
             if entry_row is None:
                 rows, _ = self._cumulative_residual_returns(
-                    masked, inside, ctx, state, self._signal.sessions
+                    masked, ctx, state, self._signal.sessions
                 )
                 entry_row = rows[-1]
-        row = masked[-1]
+        row = masked.index[-1]
         logs = np.full(row.shape, np.nan)
         np.log(row, out=logs, where=row > 0)
-        valid_session = bool(valid_sessions(masked[-1:], inside[-1:])[0])
-        positions = {} if state is None else {k: i for i, k in enumerate(state.participants)}
+        valid_session = bool(valid_sessions(masked.index[-1:], masked.inside[-1:])[0])
+        positions = {} if state is None else state.positions()
         for k, leg in enumerate(self._eligible):
             level = None
             if valid_session and entry_row is not None and k in positions:
@@ -781,7 +792,7 @@ class ResidualPairsTrading:
                     # None outside the instrument's eligibility window; the session's
                     # validity ignores the instruments outside theirs.
                     "log_total_return_index": (
-                        float(logs[k]) if valid_session and inside[-1, k] else None
+                        float(logs[k]) if valid_session and masked.inside[-1, k] else None
                     ),
                     "cumulative_residual_return": (
                         level if level is not None and np.isfinite(level) else None
@@ -792,19 +803,21 @@ class ResidualPairsTrading:
 
     def _cumulative_residual_returns(
         self,
-        masked: NDArray[np.float64],
-        inside: NDArray[np.bool_],
+        masked: _Masked,
         ctx: DecisionContext,
         state: _FactorState,
         sessions: int,
     ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
         """The cumulative residual returns of the participants of a factor state (columns, in
-        its order) over the last `sessions` calendar sessions, and their validity."""
+        its order) over the last `sessions` calendar sessions, and their validity: the
+        session's, over every factor and every eligible instrument inside its window, not only
+        the participants (D3 on #395)."""
         legs = len(self._eligible)
-        columns = [*state.participants, *range(legs, masked.shape[1])]
         return cumulative_residual_returns(
-            masked[:, columns],
-            inside[:, columns],
+            masked.index,
+            masked.inside,
+            state.participants,
+            range(legs, masked.index.shape[1]),
             ctx.data_view.sessions,
             state.factor_model,
             state.anchor_session,

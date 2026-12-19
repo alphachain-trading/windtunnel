@@ -376,17 +376,19 @@ def window_cumulative_residual_returns(fit: FactorModelFit) -> NDArray[np.float6
 def cumulative_residual_returns(
     index: NDArray[np.float64],
     in_window: NDArray[np.bool_],
+    leg_columns: Sequence[int],
+    factor_columns: Sequence[int],
     view_sessions: Sequence[Session],
     factor_model: Fit[FactorModelFit],
     anchor_session: Session,
     anchor_values: tuple[float, ...],
     sessions: int,
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    """The cumulative residual returns of the legs (the first `len(anchor_values)` columns of
-    `index`; the other columns are the factors) under the `factor_model` fit over the last
+    """The cumulative residual returns of the legs (the columns `leg_columns` of `index`; the
+    columns `factor_columns` are the factors) under the `factor_model` fit over the last
     `sessions` calendar sessions of the data view (rows), NaN where a session is invalid, and
-    the validity mask: a session is valid if every column inside its eligibility window there
-    has a close > 0 (`valid_sessions`).
+    the validity mask: a session is valid if every column of `index` inside its eligibility
+    window there has a close > 0 (`valid_sessions`), also the columns that are no leg.
 
     `index` is the total-return index of all sessions `view_sessions` of the data view, NaN
     outside a column's window, and `in_window` tells where each column is inside its window
@@ -406,7 +408,10 @@ def cumulative_residual_returns(
     parameters = factor_model.parameters
     legs = len(anchor_values)
     residuals = residual_returns(
-        returns[:, :legs], returns[:, legs:], parameters.constants, parameters.loadings
+        returns[:, list(leg_columns)],
+        returns[:, list(factor_columns)],
+        parameters.constants,
+        parameters.loadings,
     )
     anchor_cumulative_residual_returns = np.array(anchor_values)
     # Rows of `window`; the returns are ordered by the row they end at.

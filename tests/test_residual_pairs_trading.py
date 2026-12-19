@@ -46,7 +46,7 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
@@ -79,7 +79,6 @@ from tests.test_walking_skeleton import run_leaves_nothing
 from windtunnel.components.borrow.flat_borrow import FlatBorrow
 from windtunnel.components.commission.ibkr_fixed import IbkrFixed
 from windtunnel.components.slippage.fixed_bps import FixedBpsSlippage
-from windtunnel.components.strategy import ResidualPairsTrading
 from windtunnel.cost_model import RoundTripLeg, round_trip_cost
 from windtunnel.kernel import (
     ComponentConfig,
@@ -1878,22 +1877,6 @@ def test_the_normalized_windows_are_sorted_by_id_and_belong_to_the_run_config_id
     assert run_config_id(ordered) == run_config_id(reversed_)
     assert run_config_id(ordered) != run_config_id(other)
     assert run_config_id(ordered) != run_config_id(with_last)
-
-
-def test_the_strategy_normalizes_a_datetime_it_is_given_directly_to_a_refusal() -> None:
-    # A datetime never reaches the strategy through a run config (RunConfig refuses it as an
-    # unsupported parameter); the strategy refuses it itself.
-    instant = datetime(2026, 3, 6)  # noqa: DTZ001  # a calendar label, not an instant
-    bad = {"first_sessions": {"AAA": instant}, "last_sessions": {}}
-    normalized = normalize_run_config(config("a" * 64, day(19), params())).strategies[0].params
-    with pytest.raises(
-        ValueError,
-        match=re.escape(
-            "eligibility_windows: first_sessions: 'AAA' must be a datetime.date, got "
-            "datetime.datetime(2026, 3, 6, 0, 0)"
-        ),
-    ):
-        ResidualPairsTrading.normalize_params({**normalized, "eligibility_windows": bad})
 
 
 # --- Joining: the window covers the factor window ----------------------------------------

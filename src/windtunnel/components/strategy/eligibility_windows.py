@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 from typing import Final
 
 import numpy as np
@@ -40,8 +40,10 @@ _NAME: Final = "eligibility_windows"
 @dataclass(frozen=True, slots=True)
 class EligibilityWindows:
     """The eligibility windows set in the parameters: per eligible instrument ID its first
-    and its last session, for the instruments that have one."""
+    and its last session, for the instruments that have one. `eligible` are the strategy's
+    eligible instruments, in the configured order: the columns of every matrix below."""
 
+    eligible: tuple[str, ...]
     first_sessions: Mapping[str, Session]
     last_sessions: Mapping[str, Session]
 
@@ -57,13 +59,12 @@ class EligibilityWindows:
         self,
         has_bar: NDArray[np.bool_],
         sessions: Sequence[Session],
-        eligible: Sequence[str],
     ) -> tuple[Session | None, ...]:
         """F_i of each eligible instrument (None if it has no bar yet): the later of its first
         session set and the session of its first bar. `has_bar` has one row per session and
         one column per eligible instrument, True where the instrument has a close > 0."""
         first: list[Session | None] = []
-        for column, instrument in enumerate(eligible):
+        for column, instrument in enumerate(self.eligible):
             rows = np.flatnonzero(has_bar[:, column])
             if len(rows) == 0:
                 first.append(None)
@@ -76,14 +77,15 @@ class EligibilityWindows:
         self,
         first_sessions: Sequence[Session | None],
         sessions: Sequence[Session],
-        eligible: Sequence[str],
     ) -> NDArray[np.bool_]:
         """Per session (rows) and eligible instrument (columns) whether the session is inside
         the instrument's window: F_i <= session <= L_i, with `first_sessions` the F_i
         (`first_sessions_of`); False everywhere for an instrument with no F_i."""
         dates = np.array(sessions, dtype="datetime64[D]")
-        inside = np.zeros((len(sessions), len(eligible)), dtype=np.bool_)
-        for column, (first, instrument) in enumerate(zip(first_sessions, eligible, strict=True)):
+        inside = np.zeros((len(sessions), len(self.eligible)), dtype=np.bool_)
+        for column, (first, instrument) in enumerate(
+            zip(first_sessions, self.eligible, strict=True)
+        ):
             if first is None:
                 continue
             column_inside = dates >= np.datetime64(first)
@@ -96,15 +98,17 @@ class EligibilityWindows:
     def participants(
         self,
         first_sessions: Sequence[Session | None],
-        eligible: Sequence[str],
         window_start: Session,
         refit_session: Session,
     ) -> tuple[int, ...]:
-        """The eligible instruments (as indices into `eligible`) that take part in a refit:
-        those whose window covers the factor window, F_i <= `window_start` (the first session
-        the refit takes), and has not ended, `refit_session` <= L_i (#395)."""
+        """The eligible instruments (as indices into `eligible`, the configured order) that
+        take part in a refit: those whose window covers the factor window, F_i <=
+        `window_start` (the first session the refit takes), and has not ended, `refit_session`
+        <= L_i (#395)."""
         taking_part: list[int] = []
-        for column, (first, instrument) in enumerate(zip(first_sessions, eligible, strict=True)):
+        for column, (first, instrument) in enumerate(
+            zip(first_sessions, self.eligible, strict=True)
+        ):
             last = self.last_sessions.get(instrument)
             if (
                 first is not None
@@ -142,7 +146,7 @@ def eligibility_windows_param(value: ParamValue, eligible: Sequence[str]) -> Eli
                 )
     except ValueError as error:
         raise ValueError(f"{_NAME}: {error}") from None
-    return EligibilityWindows(first, last)
+    return EligibilityWindows(tuple(eligible), first, last)
 
 
 def _sessions(value: ParamValue, name: str, eligible: Sequence[str]) -> dict[str, Session]:
@@ -155,8 +159,7 @@ def _sessions(value: ParamValue, name: str, eligible: Sequence[str]) -> dict[str
             raise ValueError(
                 f"{name}: {instrument!r} is not an eligible instrument (one of {list(eligible)})"
             )
-        # datetime is a subclass of date; a session is a calendar label, never an instant.
-        if not isinstance(day, date) or isinstance(day, datetime):
+        if not isinstance(day, date):
             raise ValueError(f"{name}: {instrument!r} must be a datetime.date, got {day!r}")
         sessions[instrument] = Session(day)
     return sessions
