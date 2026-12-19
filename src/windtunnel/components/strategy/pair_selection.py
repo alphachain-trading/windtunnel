@@ -10,7 +10,8 @@ pair, and the table holds exactly that kind's keys, all required (ADR 0004):
   it. IDs are opaque (ADR 0002).
 - `"engle_granger"`, with `eligible`, `lags`, `max_p_value` and `max_pairs`: `eligible`, an
   array of at least two distinct instrument IDs, the eligible instruments; every two of
-  them, the earlier one in `eligible` the first leg, form a candidate pair. `lags`, an int
+  them in the same sector (every two of them in a strategy without sectors; module
+  `sectors`), the earlier one in `eligible` the first leg, form a candidate pair. `lags`, an int
   >= 0, the lagged differences of the Engle-Granger test (module `features`). `max_p_value`,
   a `Decimal` (a str in TOML) with 0 < `max_p_value` <= 1, the largest p-value that passes.
   `max_pairs`, an int >= 1, the most pairs a refit selects.

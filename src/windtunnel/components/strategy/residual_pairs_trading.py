@@ -3,23 +3,34 @@
 Pairs trading on the cumulative residual returns of the eligible instruments against
 required factors (D4, D5, D14 on #19). Its pair selection (module `pair_selection`; glossary:
 Pair selection) chooses at each refit the pairs it may open intents on from the candidate
-pairs of its eligible instruments: the configured pair under `"fixed"`, the up to
-`max_pairs` pairs with the lowest p-values of an Engle-Granger test among those that pass
-under `"engle_granger"` (#318; #319). Each selected pair has its own fitted state and
+pairs of its eligible instruments, within a sector if the strategy has sectors (module
+`sectors`; glossary: Sector): the configured pair under `"fixed"`, the up to `max_pairs`
+pairs with the lowest p-values of an Engle-Granger test among those that pass under
+`"engle_granger"` (#318; #319), per sector. Each selected pair has its own fitted state and
 at most one active intent at a time; pairs are independent (D4 on #161, per pair). A refit
-takes the last `factor_model.lookback` + 1 calendar sessions of the data view; a session is
-valid if every factor and every eligible instrument inside its eligibility window there has a
-close > 0 (D11 on #19, applied to the instruments in their window; #395; one mask for all, so
-a gap in one of them removes the session for every candidate pair). Its returns are the log
-returns of the total-return index (D3 on #19; D1 on #195) between consecutive valid sessions,
-a multi-session return over invalid ones.
+takes the last `factor_model.lookback` + 1 calendar sessions of the data view.
+
+Two masks (D3.3 on #390; #396). A session is valid for a sector if every factor of the
+sector (`factor_model.factors` and its sector factor) and every instrument of the sector
+inside its eligibility window there has a close > 0 (D11 on #19, applied to the instruments
+in their window; #395); a strategy without sectors has one group of all eligible instruments
+and the factors, which is the mask of one for all. A session is valid for a pair if both
+legs and the factors of their sector have a close > 0. The factor fit uses the sessions valid
+for the sector, listwise over the sector: one sample for all its equations. The level fit,
+the Engle-Granger test, the z-score and the `exit_z_score` of a pair use the sessions valid
+for the pair, so a gap in one instrument keeps the session for the pairs without it. The
+log returns of the total-return index (D3 on #19; D1 on #195) run between consecutive valid
+sessions, a multi-session return over invalid ones.
 Per participating eligible instrument (below) one
-weighted least-squares regression on a constant and the factors' returns with decay
+weighted least-squares regression on a constant and the returns of its sector's factors (the
+factors common to all sectors, then its sector factor) with decay
 weights (`"wls"`) or unit weights (`"ols"`; the parameter group in module `factor_model`, the
 fit in module `features`); the cumulative residual
-returns start at 0 at the factor window's first valid session. Under `"ols"` the residuals
-of the window sum to 0, so the cumulative residual returns end at 0 at the anchor and, under
-a `"frozen"` z-score, the z-score at the anchor is -mean/sd of the level fit. The level fit
+returns of a pair start at 0 at the factor window's first session valid for the pair. Under
+`"ols"` the residuals of the factor window sum to 0 over the sessions valid for the sector,
+so a pair's cumulative residual returns end at 0 at the anchor only where its mask equals the
+sector's in the window; under a `"frozen"` z-score the z-score at the anchor is then
+-mean/sd of the level fit. The level fit
 of a candidate pair runs on the cumulative residual returns in the hedge window: the last
 `hedge.lookback` calendar sessions, ending at the refit session. Under `"engle_granger"` the
 Engle-Granger test (module `features`) tests that same spread: the first leg of a candidate
@@ -39,17 +50,25 @@ returns from the window's first session on are those of data starting there. An 
 takes part in a refit iff its window covers the factor window, i.e. its first session is
 at or before the factor window's first session (so it joins `lookback` sessions after its
 first session, at the next refit), and the refit session is at or before its last session;
-a candidate pair takes part iff both legs do. All participants share the factor window's rows
-and one factor fit; a refit without a candidate pair of participants is not adopted. At a
+a candidate pair takes part iff both legs do. All participants of a sector share the factor
+window's rows and one factor fit; a sector without a candidate pair of participants is not
+adopted. At a
 decision session at or after an instrument's last session no `open` follows on a pair with it,
 and its active intents close with exit reason `end_of_eligibility` (module `pair_signal`).
 
-The fitted state keeps one fit per fit name, `factor_model` (the constants and loadings of
-every participating eligible instrument), and a `hedge` fit (the level fit) per selected pair,
+Each sector adopts or keeps its fits on its own (D3.4 on #390; ADR 0010: a sector's fits
+are identified by (sector, fit ID)), by the conditions below applied to the sector; a sector
+takes part in a refit only if its sector factor's first bar is at or before the factor
+window's first session (#395's rule for an instrument's window, applied to the sector
+factor), otherwise it has no fit there and keeps its previous state. The fitted state of a
+sector keeps one fit per fit name, `factor_model` (the constants and loadings of every
+participating instrument of the sector), and a `hedge` fit (the level fit) per selected pair,
 each with its fit ID (module `features`; ADR 0010; the `hedge` fit of a pair is identified by its
-pair and its fit ID), the selected pairs, and the anchor: the factor window's last valid
-session and the participants' cumulative residual returns there. All selected
-pairs share the refit's `factor_model` fit, anchor and refit session. Under
+pair and its fit ID), the selected pairs, and the anchor: the factor window's last session
+valid for the sector and the participants' cumulative residual returns there under the sector
+mask, and per selected pair its two legs' cumulative residual returns there under the pair
+mask. All selected pairs of a sector share the refit's `factor_model` fit, anchor and refit
+session. Under
 `"engle_granger"` the pair selection is a fit of its own, `pair_selection`, with the fit ID
 `pair_selection-<refit session>` carried by the `cointegration` records. A pair selection with
 no pair (below) has no `hedge` fit; the strategy keeps the adopted `factor_model` fit and its
@@ -57,37 +76,50 @@ anchor beside the pair signal's fitted state, so the `levels` records have value
 pair is selected. At a
 decision, the cumulative residual returns of a fitted state are anchored at its anchor over
 any span, with its constants and loadings, also before the factor window (D9, D14 on #212; D4
-on #215): at a valid session s at or after the anchor, the anchor cumulative residual return
-plus the residual returns that end after the anchor up to s; before the anchor, the anchor
-cumulative residual return minus the residual returns that end after s up to the anchor. The
-returns run between consecutive valid sessions, so an `open` freezes the
-whole model and its pair for its intent (D5 on #19; D8 on #18).
+on #215): at a session s valid for the pair at or after the anchor, the pair's anchor
+cumulative residual return plus the residual returns that end after the anchor up to s;
+before the anchor, the anchor cumulative residual return minus the residual returns that end
+after s up to the anchor. The returns run between consecutive sessions valid for the pair, so
+an `open` freezes the whole model and its pair for its intent (D5 on #19; D8 on #18).
 
 Trace kinds (#272; D1, D3 on #236; #226), all written whatever the selection:
 - `levels`: per decision and eligible instrument (in the configured order)
   `log_total_return_index`, the log of the total-return index, and
   `cumulative_residual_return`, the instrument's cumulative residual return
-  under the current fitted state (the entry z-score's); both None on a session that is not
-  valid, and for an instrument outside its eligibility window there (the session's validity
-  ignores it); the cumulative residual return None also before the first valid refit and for
-  an instrument that is not a participant of the current fitted state. The
+  under the current fitted state and anchor of its sector; both on the sector's mask: None on
+  a session that is not valid for the instrument's sector, and for an instrument outside its
+  eligibility window there (the session's validity ignores it); the cumulative residual return
+  None also before the sector's first valid refit and for an instrument that is not a
+  participant of its sector's current fitted state. So the record equals a pair's leg level
+  only while the pair's mask equals the sector's: after a gap of another instrument of the
+  sector (a session valid for the pair but not for the sector) the pair's levels differ from
+  the record by the constants of the extra returns, and on that session the record is None
+  while the pair has a z-score. On the M7 snapshot every member of a sector whose sector
+  factor starts late (XLRE from 2015-10-08, XLC from 2018-06-19) has no `log_total_return_index`
+  before that session, although it has bars: the sector mask needs the sector factor. The
+  sector has no fit there either (above), so no z-score is lost. Without sectors the record
+  is the one of a strategy with one mask. The
   `log_total_return_index` keeps the index's base and the dividends before the window's first
   session (the mask is applied after the index).
 - `fit`: the pair signal's (module `pair_signal`): one record per refit call and candidate
   pair, in candidate-pair order, with the pair's legs; `valid` False and three None values
-  for an invalid refit; `valid` True with the pair's level fit's values if the refit
-  selected the pair and with three None values otherwise (also for an adopted empty
+  for a refit of the pair's sector that is not adopted (per sector: `valid` is the same on
+  every record of a sector within a call); `valid` True with the pair's level fit's values if
+  the refit selected the pair and with three None values otherwise (also for an adopted empty
   selection and a pair with a leg that is not a participant).
 - `factor_fit`: one record per refit call, eligible instrument (in the configured order) and
-  factor (in factor order): `constant` (the instrument's, repeated per factor) and `loading`;
-  None values for an invalid refit and for an instrument that is not a participant.
+  factor of its sector (`factor_model.factors` in order, then its sector factor):
+  `constant` (the instrument's, repeated per factor) and `loading`; None values for a sector
+  whose refit is not adopted (also one that does not take part) and for an instrument that
+  is not a participant.
 - `cointegration`, declared only under `"engle_granger"`: one record per refit call and
   candidate pair, in candidate-pair order (lexicographic in `eligible` order): `fit_id` (the
-  `pair_selection` fit ID, also on an empty selection; None on a refit that is not adopted),
-  `first_leg`, `second_leg`, `hedge_ratio`, `observations` (the valid levels in the hedge
-  window), `statistic`, `p_value` and `selected`. The values are None for a pair without a
-  valid level fit (also one with a leg that is not a participant) and for every pair of a
-  refit that is not adopted. `selected` is True for
+  `pair_selection` fit ID, also on an empty selection; None on a refit of the pair's sector
+  that is not adopted),
+  `first_leg`, `second_leg`, `hedge_ratio`, `observations` (the pair's valid levels in the
+  hedge window, on its own mask), `statistic`, `p_value` and `selected`. The values are None
+  for a pair without a valid level fit (also one with a leg that is not a participant) and
+  for every pair of a sector whose refit is not adopted. `selected` is True for
   every selected pair. A `signal` record is joined to its `cointegration` record by
   (`fit_session`, `first_leg`, `second_leg`); this join works only when `cointegration` is
   in the trace selection.
@@ -436,14 +468,29 @@ class ResidualPairsTrading:
     - `factor_model`: a table with `kind` `"wls"` (decay weights) or `"ols"` (unit weights), and:
       - `factors`: a non-empty array of distinct instrument IDs, none of them an eligible
         instrument. They
-        are required instruments and never traded (D6 on #19).
+        are required instruments and never traded (D6 on #19). With sectors they are the
+        factors common to all sectors (the market factor).
       - `return_type`: `"log"`, the only value so far (D1 on #195).
       - `lookback`: int, the regression window in returns: the last `lookback` + 1
         calendar sessions.
-      - `min_observations`: int with number of factors + 3 ≤ `min_observations` ≤
-        `lookback`, the returns a refit needs.
+      - `min_observations`: int with number of regressors + 3 ≤ `min_observations` ≤
+        `lookback`, the returns a refit needs; the regressors are `factors` and, with
+        sectors, the sector factor.
       - `half_life`: int ≥ 1, the decay half-life in calendar sessions (D3 on #195); only
         under `"wls"`, refused under `"ols"`.
+    - `sectors`: an array of tables, each with exactly `name` (a non-empty str),
+      `sector_factor` (an instrument ID, neither eligible nor one of `factor_model.factors`)
+      and `instruments` (an array of at least two distinct eligible instruments); names and
+      sector factors are distinct and every eligible instrument is in exactly one sector.
+      Candidate pairs form only within a sector, and each sector's instruments are regressed on
+      `factor_model.factors` (common to all sectors), then its sector factor. `[]` is the
+      explicit value for no sectors: every two eligible instruments form a candidate pair,
+      regressed on `factor_model.factors`. Normalized: sorted by name, instruments in
+      `eligible` order (module `sectors`). A config with one sector equals the config without
+      sectors whose `factor_model.factors` end with the sector factor, as long as the sector
+      factor's first bar is at or before the first session of every factor window (a sufficient
+      condition); at a refit where it is not, the sector has no fit, while without sectors the
+      factor's missing returns only count against `min_observations`.
     - `eligibility_windows`: a table with exactly the keys `first_sessions` and
       `last_sessions`, each a table from an eligible instrument's ID to a `datetime.date`
       (a date in TOML); `{}` is the explicit value for an end that is not narrowed (module
@@ -468,17 +515,21 @@ class ResidualPairsTrading:
     max(`factor_model.min_observations` + 1, `hedge.min_observations`), under `"rolling"`
     and `"ewm"` with `z_score.min_observations` in the maximum too: a return needs the close
     before it, a level only its own session's closes (D14 on #212; D3 on #215); the required
-    instruments are the eligible instruments and the factors; the price basis is
+    instruments are the eligible instruments, the factors and the sector factors; the price
+    basis is
     `split_adjusted`. A refit is valid with at least `factor_model.min_observations` returns in the
     factor window (D1 on #214), a full-rank leg regression (D2 on #195) and a valid level fit
     with at least `hedge.min_observations` levels in the hedge window (D8 on #161) for at least
-    one candidate pair; otherwise the previous fitted state stays (ADR 0005, amended by #16;
-    glossary: Refit), whatever the `z_score` kind (D20 on #212). A valid refit under
-    `"engle_granger"` at which no tested pair passes selects no pair: it is adopted, its
-    `factor_model` fit replaces the previous one, the previous pairs are dropped, and there is
-    no `open` until a later refit selects a pair (the glossary entry Fitted state says "one per
-    fit name and, for the `hedge` fit, one per pair the strategy may open intents on"; after an
-    empty selection it holds no `hedge` fit). An intent opened earlier keeps its own fitted
+    one candidate pair, per sector; otherwise the sector's previous fitted state stays
+    (ADR 0005, amended by #16; glossary: Refit), whatever the `z_score` kind (D20 on #212), and
+    the other sectors' refits are adopted on their own (ADR 0010). A valid refit of a sector
+    under `"engle_granger"` at which none of its tested pairs passes selects no pair: it is
+    adopted, its `factor_model` fit replaces the previous one, its previous pairs are dropped,
+    and there is no `open` on its pairs until a later refit selects a pair (the glossary entry
+    Fitted state says "one per fit name and, for the `hedge` fit, one per pair the strategy may
+    open intents on", and in a strategy with sectors one `factor_model` and `pair_selection`
+    fit per sector; after an empty selection it holds no `hedge` fit of the sector). An
+    intent opened earlier keeps its own fitted
     state and its pair: it exits under them, also when a refit selects other pairs or none, and
     while it is active no other `open` on its pair follows (the signal records `blocked`
     `active_intent`); it does not block the other pairs (D2 on #318, changed by #319).
