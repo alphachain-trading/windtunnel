@@ -629,13 +629,16 @@ def test_a_gap_in_a_non_participant_inside_its_window_voids_the_session_for_ever
 
 # --- T11: a non-participant before the participants -----------------------------------------
 #
-# Four eligible instruments (XX, ZZ, AA, MM), XX listed at row 150: it takes part in no refit
-# (R <= 199, a window start of 150 needs R >= 211), so the participants ZZ, AA, MM are at
-# positions 0..2 of the fit and the eligible indices 1..3. A position taken as the eligible
-# index is in range for the pairs of ZZ and AA (it reads AA and MM): the factor fit records and
-# the opens' strategy references then hold another instrument's values.
+# Four eligible instruments (XX, AA, MM, ZZ), XX listed at row 150: it takes part in no refit
+# (R <= 199, a window start of 150 needs R >= 211), so the participants AA, MM, ZZ are at
+# positions 0..2 of the fit and at the eligible indices 1..3. With `max_p_value` 0.002 only
+# (AA, MM) is ever selected (the pair of the design with the strongest cointegration), so a
+# position taken as the eligible index is in range for the pair (it reads MM and ZZ) and the
+# opens' strategy references hold another instrument's values. The same fault in the factor
+# fit records (a row by eligible index) reads out of range at the last participant: it is loud
+# whatever the design.
 
-E4: Final = ("XX", "ZZ", "AA", "MM")
+E4: Final = ("XX", "AA", "MM", "ZZ")
 MODEL4: Final = ModelParams(
     eligible=E4,
     factors=(FACTOR,),
@@ -652,16 +655,15 @@ def test_a_non_participant_before_the_participants_leaves_their_positions_alone(
     tmp_path: Path,
 ) -> None:
     closes = closes_copy()
-    extra = design_bars(SESSIONS, ("XX", "Y1", "Y2"), FACTOR, seed=2)
-    closes["XX"] = extra["XX"].copy()
+    closes["XX"] = design_bars(SESSIONS, ("XX", "Y1", "Y2"), FACTOR, seed=2)["XX"].copy()
     closes["XX"][:150] = np.nan
     strategy_params = params(
-        pair_selection=selection(eligible=list(E4), max_pairs=2),
+        pair_selection=selection(eligible=list(E4), max_pairs=1, max_p_value="0.002"),
     )
     result = traced_run(tmp_path / "data", closes, strategy_params, instruments=(*E4, FACTOR))
     spec = WindowSpec({}, {})
     counts = assert_run_follows_the_windowed_model(
-        result, closes, spec, max_pairs=2, eligible=E4, model_params=MODEL4
+        result, closes, spec, max_p_value=0.002, eligible=E4, model_params=MODEL4
     )
     assert counts["adopted"] > 0 and counts["partial"] == counts["adopted"]
     opens = assert_references_follow_the_model(
