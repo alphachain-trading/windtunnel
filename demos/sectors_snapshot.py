@@ -1,13 +1,13 @@
-"""Sectors snapshot: the top ten stocks of each SPDR sector ETF, the ETFs and SPY, no run.
+"""Sectors snapshot: top ten stocks of each SPDR sector ETF, the ETFs and SPY, 2010 to 2026.
 
 Run it directly (`python demos/sectors_snapshot.py`, or Ctrl+F5 in PyCharm). It builds the
-snapshot from yfinance once, reuses it on later starts, and prints the snapshot ID and
-path, the number of sessions, the calendar time zone and, per instrument, the bar, dividend
-and split counts and `fetched_at`. It needs the extra `windtunnel[yfinance]` and network on
-the first start. The first start downloads 122 responses, one per instrument. If Yahoo
+snapshot from yfinance once and reuses it on later starts. It prints the snapshot ID and
+path, the number of sessions and the calendar time zone. Per instrument it prints the bar,
+dividend and split counts and `fetched_at`. It needs the extra `windtunnel[yfinance]`. The
+first start also needs network and downloads 122 responses, one per instrument. If Yahoo
 limits the rate, run the demo again: the download cache resumes where it stopped. Yahoo
 data stays local and is for personal use only; do not share or publish it. The demo uses
-the normal data root; its snapshot and its download cache are kept. It runs no strategy.
+the normal data root. Its snapshot and its download cache are kept. It runs no strategy.
 
 Selection rule. For each of the 11 SPDR sector ETFs, the ten largest holdings with the
 filing's asset category `EC` (equity common), by percentage of net assets, as reported in
@@ -81,13 +81,14 @@ Each stock is in exactly one top ten. The 11 ETFs are the sector factors, SPY is
 market factor.
 
 Listing and calendar: the stocks are listed on NYSE or Nasdaq, SPY and the 11 ETFs on NYSE
-Arca. Each stock was on NYSE or Nasdaq in its first annual report filed from 2010 on, and
-is on one of them today; a few were also listed abroad then (for example on the London
-Stock Exchange), the ticker is the US line. Only the two ends of the range were checked,
-not the listing history between them. All instruments are requested on the XNYS calendar,
-whose sessions and time zone NYSE, Nasdaq and NYSE Arca share. The request's `exchange`
-names that calendar, not a listing venue: its sessions and time zone must fit every ticker,
-wherever it is listed.
+Arca. Each stock is on NYSE or Nasdaq today. Each was on NYSE or Nasdaq in the first annual
+report filed from 2010 on, or from its listing on. For LIN, TMUS, DIS, ETN and AVGO that
+report is the one of a predecessor registrant. A few stocks were also listed abroad then,
+for example on the London Stock Exchange; the ticker is the US line. Only the two ends of
+the range were checked, not the listing history between them. All instruments are
+requested on the XNYS calendar. NYSE, Nasdaq and NYSE Arca share its sessions and time
+zone. The request's `exchange` names that calendar, not a listing venue: its sessions and
+time zone must fit every ticker, wherever it is listed.
 
 Sessions: 4267, from 2010-01-04 to 2026-12-18, the last session that had closed when the
 demo was written. A later end is a new request and builds a new snapshot; edit the date to
@@ -184,7 +185,8 @@ def main() -> None:
     print(f"snapshot path: {data_root.snapshot_store / snapshot_id}")
     print(f"sessions: {snapshot.calendar.num_rows}")
     print(f"calendar time zone: {snapshot.manifest.calendar_timezone}")
-    # One pass per table: with 122 instruments, a scan of every table per instrument is too slow.
+    # One pass per table. Scanning every table per instrument made the demo test time out
+    # after 120 s (157 s measured, 72.9 s with one pass).
     per_table = {
         name: Counter(table.column("instrument").to_pylist())
         for name, table in (
