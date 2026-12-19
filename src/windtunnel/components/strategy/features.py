@@ -375,7 +375,7 @@ def window_cumulative_residual_returns(fit: FactorModelFit) -> NDArray[np.float6
 
 def cumulative_residual_returns(
     index: NDArray[np.float64],
-    in_window: NDArray[np.bool_],
+    valid_rows: NDArray[np.bool_],
     leg_columns: Sequence[int],
     factors: int,
     view_sessions: Sequence[Session],
@@ -387,13 +387,14 @@ def cumulative_residual_returns(
     """The cumulative residual returns of the legs (the columns `leg_columns` of `index`; the
     last `factors` columns are the factors) under the `factor_model` fit over the last
     `sessions` calendar sessions of the data view (rows), NaN where a session is invalid, and
-    the validity mask: a session is valid if every column of `index` inside its eligibility
-    window there has a close > 0 (`valid_sessions`), also the columns that are no leg.
+    the validity mask of those rows.
 
     `index` is the total-return index of all sessions `view_sessions` of the data view, NaN
-    outside a column's window, and `in_window` tells where each column is inside its window
-    (#395); a leg outside its window has NaN cumulative residual returns. The
-    cumulative residual returns are anchored at `anchor_session` with the legs' values
+    outside a column's window (#395), and `valid_rows` the validity of each of its rows: the
+    caller applies `valid_sessions` to the columns whose closes a session needs, so the sector's
+    columns for a sector's cumulative residual returns and the two legs' and the sector's
+    factors for a pair's (#396). A leg outside its window has NaN cumulative residual returns.
+    The cumulative residual returns are anchored at `anchor_session` with the legs' values
     `anchor_values` there, one per leg (D14 on #212; D4 on #215): at a valid session s at or
     after the anchor, the anchor value plus the residual returns, under the fit's constants and
     loadings, that end after the anchor up to s; before the anchor, the anchor value minus
@@ -403,7 +404,7 @@ def cumulative_residual_returns(
     first = max(len(view_sessions) - sessions, 0)
     start = min(anchor, first)
     window = index[start:]
-    valid = valid_sessions(window, in_window[start:])
+    valid = valid_rows[start:]
     returns, ends = log_returns(window, valid)
     parameters = factor_model.parameters
     legs = len(anchor_values)

@@ -26,14 +26,23 @@ from numpy.typing import NDArray
 
 from tests.cost_configs import ZERO_BORROW, ZERO_COMMISSION, ZERO_SLIPPAGE
 from tests.pair_selection_support import (
+    NO_WINDOWS,
     ModelParams,
     ModelRefit,
+    WindowSpec,
     bars_of,
+    candidate_pairs,
     design_bars,
+    factors_of,
     frozen_z_score,
-    levels_at,
+    group_logs,
+    group_pairs,
+    model_groups,
     model_refit,
+    pair_z_score,
     selected_pairs,
+    windowed_levels_at,
+    windowed_model_refit,
 )
 from tests.synthetic_factor_pair import synthetic_factor_pair_bars
 from tests.synthetic_pair import weekdays
@@ -107,6 +116,7 @@ def params(**changes: Any) -> dict[str, Any]:
             "min_observations": 40,
             "half_life": 30,
         },
+        "sectors": [],
         "eligibility_windows": {"first_sessions": {}, "last_sessions": {}},
         "hedge": {"kind": "ols", "lookback": 61, "min_observations": 40},
         "z_score": {"kind": "frozen"},
@@ -211,17 +221,34 @@ def approx(value: float) -> Any:
     return pytest.approx(value, rel=REL, abs=1e-10)
 
 
+def pinned(value: float) -> Any:
+    """A value pinned from an independent script to six digits."""
+    return pytest.approx(value, rel=1e-5, abs=6e-7)
+
+
 def assert_run_follows_the_model(
     traced: Traced,
     closes: Mapping[str, NDArray[np.float64]],
     model_params: ModelParams,
     max_p_value: float,
     max_pairs: int = 1,
+    windows: WindowSpec = NO_WINDOWS,
 ) -> dict[str, int]:
     """Every refit call's `cointegration`, `fit` and `factor_fit` records and every decision's
     `signal` and `levels` records equal the independent model's, including the fitted state
-    each rule rests on. Returns the counts of what the run held: adopted refits, empty
-    selections, refits not adopted, and decisions with a z-score."""
+    each rule rests on: per sector (one group without sectors), with the participants of each
+    refit under the eligibility `windows`, the sector's factors, the sessions valid for the
+    sector (the factor fit, the `levels` records) and for the pair (levels, test, z-score),
+    and each sector adopting or keeping its refit on its own. Returns the counts of what the
+    run held, per refit call and sector: adopted refits, empty selections, refits not adopted,
+    adopted ones with a non-participant, and decisions with a z-score."""
+    groups = model_groups(model_params)
+    pairs = candidate_pairs(model_params)
+    home = {
+        pair: (g, group_pairs(group).index(pair))
+        for g, group in enumerate(groups)
+        for pair in group_pairs(group)
+    }
     by_session = refit_rows(traced)
     fits: dict[Session, list[dict[str, Any]]] = {}
     for fit_row in traced.trace["fit"]:
@@ -229,93 +256,126 @@ def assert_run_follows_the_model(
     factor_fits: dict[Any, list[dict[str, Any]]] = {}
     for row in traced.trace["factor_fit"]:
         factor_fits.setdefault(row["session"], []).append(row)
-    models = {s: model_refit(closes, SESSIONS.index(s), model_params) for s in by_session}
-    counts = {"adopted": 0, "empty": 0, "not_adopted": 0, "z_scores": 0}
-    # The refits in order: (session, model, selected pairs) of the adopted ones.
-    states: list[tuple[Session, ModelRefit, tuple[int, ...]]] = []
+    counts = {"adopted": 0, "empty": 0, "not_adopted": 0, "z_scores": 0, "partial": 0}
+    group_of = {i: g for g, group in enumerate(groups) for i in group.members}
+    expected_factor_fits = [
+        (e, f) for e in model_params.eligible for f in factors_of(model_params, groups[group_of[e]])
+    ]
+    # Per sector, the refits in order: (session, model, selected pairs among the sector's).
+    states: list[list[tuple[Session, ModelRefit, tuple[int, ...]]]] = [[] for _ in groups]
     for session, rows in by_session.items():
-        model = models[session]
-        assert [(r["first_leg"], r["second_leg"]) for r in rows] == list(PAIRS)
-        fit_rows = fits[session]
-        assert [(r["first_leg"], r["second_leg"]) for r in fit_rows] == list(PAIRS)
-        records = factor_fits[session]
-        assert [(r["instrument"], r["factor"]) for r in records] == [(e, FACTOR) for e in ELIGIBLE]
-        if model is None or not adopted(model):
-            counts["not_adopted"] += 1
-            assert all(r["fit_id"] is None and r["selected"] is False for r in rows)
-            assert all(
-                r[k] is None
-                for r in rows
-                for k in ("hedge_ratio", "observations", "statistic", "p_value")
-            )
-            assert all(fit["valid"] is False for fit in fit_rows)
-            assert all(
-                fit[k] is None
-                for fit in fit_rows
-                for k in ("hedge_ratio", "mean", "standard_deviation")
-            )
-            assert all(r["constant"] is None and r["loading"] is None for r in records)
-            continue
-        selected = selected_pairs(model.tests, max_p_value, max_pairs)
-        states.append((session, model, selected))
-        counts["adopted"] += 1
-        counts["empty"] += not selected
-        assert {r["fit_id"] for r in rows} == {f"pair_selection-{session.isoformat()}"}
-        assert [r["selected"] for r in rows] == [k in selected for k in range(3)]
-        for row, test in zip(rows, model.tests, strict=True):
+        assert [(r["first_leg"], r["second_leg"]) for r in rows] == pairs
+        fit_rows, records = fits[session], factor_fits[session]
+        assert [(r["first_leg"], r["second_leg"]) for r in fit_rows] == pairs
+        assert [(r["instrument"], r["factor"]) for r in records] == expected_factor_fits
+        end = SESSIONS.index(session)
+        models = [windowed_model_refit(closes, end, model_params, windows, g) for g in groups]
+        selected_of: list[tuple[int, ...]] = []
+        for g, model in enumerate(models):
+            if model is None:
+                counts["not_adopted"] += 1
+                selected_of.append(())
+                continue
+            selected = selected_pairs(model.tests, max_p_value, max_pairs)
+            selected_of.append(selected)
+            states[g].append((session, model, selected))
+            counts["adopted"] += 1
+            counts["empty"] += not selected
+            counts["partial"] += len(model.participants) < len(groups[g].members)
+        for c, pair in enumerate(pairs):
+            g, local = home[pair]
+            model, row, fit = models[g], rows[c], fit_rows[c]
+            hedge_keys = ("hedge_ratio", "mean", "standard_deviation")
+            test_keys = ("hedge_ratio", "observations", "statistic", "p_value")
+            if model is None:
+                assert row["fit_id"] is None and row["selected"] is False
+                assert all(row[k] is None for k in test_keys)
+                assert fit["valid"] is False and all(fit[k] is None for k in hedge_keys)
+                continue
+            assert row["fit_id"] == f"pair_selection-{session.isoformat()}"
+            assert row["selected"] is (local in selected_of[g])
+            test = model.tests[local]
             if test is None:
-                assert all(
-                    row[k] is None for k in ("hedge_ratio", "observations", "statistic", "p_value")
-                )
+                assert all(row[k] is None for k in test_keys)
+            else:
+                assert row["observations"] == test.observations
+                assert row["hedge_ratio"] == approx(test.hedge_ratio)
+                assert row["statistic"] == approx(test.statistic)
+                assert row["p_value"] == approx(test.p_value)
+            # An adopted refit: `valid` on every pair's record of the sector, the level fit's
+            # values on the selected pairs' records only (D9 on #318).
+            assert fit["valid"] is True
+            if local not in selected_of[g]:
+                assert all(fit[x] is None for x in hedge_keys)
                 continue
-            assert row["observations"] == test.observations
-            assert row["hedge_ratio"] == approx(test.hedge_ratio)
-            assert row["statistic"] == approx(test.statistic)
-            assert row["p_value"] == approx(test.p_value)
-        # An adopted refit: `valid` on every pair's record, the level fit's values on the
-        # selected pairs' records only (D9 on #318).
-        assert all(fit["valid"] is True for fit in fit_rows)
-        for k, fit in enumerate(fit_rows):
-            if k not in selected:
-                assert all(fit[x] is None for x in ("hedge_ratio", "mean", "standard_deviation"))
-                continue
-            test, moments = model.tests[k], model.moments[k]
+            moments = model.moments[local]
             assert test is not None and moments is not None
             assert fit["hedge_ratio"] == approx(test.hedge_ratio)
             assert fit["mean"] == approx(moments[0])
             assert fit["standard_deviation"] == approx(moments[1])
-        assert [r["constant"] for r in records] == [approx(c) for c in model.constants]
-        assert [r["loading"] for r in records] == [approx(c[0]) for c in model.loadings]
+        position = 0
+        for e in model_params.eligible:
+            group = groups[group_of[e]]
+            model = models[group_of[e]]
+            for j, _ in enumerate(factors_of(model_params, group)):
+                record = records[position]
+                position += 1
+                if model is None or e not in model.participants:
+                    assert record["constant"] is None and record["loading"] is None
+                    continue
+                p = model.participants.index(e)
+                assert record["constant"] == approx(model.constants[p])
+                assert record["loading"] == approx(model.loadings[p][j])
     levels: dict[Any, list[dict[str, Any]]] = {}
     for row in traced.trace["levels"]:
         levels.setdefault(row["session"], []).append(row)
     signal_rows = signals(traced)
     decisions = sorted({session for session, _ in signal_rows})
-    assert len(signal_rows) == len(decisions) * len(PAIRS)
+    assert len(signal_rows) == len(decisions) * len(pairs)
+    group_logs_of = [group_logs(closes, model_params, windows, group) for group in groups]
     for session in decisions:
-        current = [state for state in states if state[0] <= session]
-        pair_state = current[-1] if current else None
         d = SESSIONS.index(session)
-        valid_session = all(np.isfinite(closes[n][d]) for n in (*ELIGIBLE, FACTOR))
+        current = []
+        for g in range(len(groups)):
+            sector_states = [state for state in states[g] if state[0] <= session]
+            current.append(sector_states[-1] if sector_states else None)
         decision_levels = levels[session]
-        assert [r["instrument"] for r in decision_levels] == list(ELIGIBLE)
-        if pair_state is None or not valid_session:
-            assert all(r["cumulative_residual_return"] is None for r in decision_levels)
-        else:
-            expected = levels_at(closes, pair_state[1], model_params, d)
-            assert [r["cumulative_residual_return"] for r in decision_levels] == [
-                approx(v) for v in expected
-            ]
-        for k, pair in enumerate(PAIRS):
+        assert [r["instrument"] for r in decision_levels] == list(model_params.eligible)
+        for k, record in enumerate(decision_levels):
+            e = model_params.eligible[k]
+            g = group_of[e]
+            logs, inside, valid = group_logs_of[g]
+            column = groups[g].members.index(e)
+            # No dividends: the log total-return index is the log close.
+            if valid[d] and inside[d, column]:
+                assert record["log_total_return_index"] == approx(float(logs[d, column]))
+            else:
+                assert record["log_total_return_index"] is None
+            state = current[g]
+            level = None
+            if state is not None and valid[d] and e in state[1].participants:
+                values = windowed_levels_at(closes, state[1], model_params, windows, d, groups[g])
+                value = values[state[1].participants.index(e)]
+                level = float(value) if np.isfinite(value) else None
+            if level is None:
+                assert record["cumulative_residual_return"] is None
+            else:
+                assert record["cumulative_residual_return"] == approx(level)
+        for pair in pairs:
+            g, local = home[pair]
             row = signal_rows[(session, pair)]
-            is_selected = pair_state is not None and k in pair_state[2]
-            assert row["fit_session"] == (pair_state[0] if is_selected and pair_state else None)
-            if not is_selected or not valid_session:
+            state = current[g]
+            is_selected = state is not None and local in state[2]
+            assert row["fit_session"] == (state[0] if is_selected and state else None)
+            if not is_selected:
                 assert row["z_score"] is None
                 continue
-            assert pair_state is not None
+            assert state is not None
+            z = pair_z_score(closes, state[1], model_params, windows, local, d, groups[g])
+            if z is None:
+                assert row["z_score"] is None
+                continue
             counts["z_scores"] += 1
-            z = frozen_z_score(closes, pair_state[1], model_params, k, d)
             assert row["z_score"] == approx(z)
     return counts
 
@@ -547,20 +607,23 @@ def test_an_intent_on_a_dropped_pair_does_not_block_a_selected_pair(run_05: Trac
 
 # --- a refit that is not adopted keeps the previous fitted state --------------------------
 #
-# MM has no bar on rows 160..175, so a refit whose window holds all of them has 45 valid
-# sessions under the joint mask: the factor model fits (44 returns >= 40) but every candidate
-# pair has fewer than `hedge.min_observations` 50 levels, so no pair has a valid level fit.
-# The refit is not adopted: `fit` invalid, the `cointegration` records without values and fit
-# ID, the fitted state of the last adopted refit stays (an empty selection adopted instead
-# would clear it). MKT has no bar on rows 160..185, so the factor window holds too few
-# returns; the same follows.
+# ZZ has no bar on rows 159..164, AA on 165..170 and MM on 171..176: a refit whose window holds
+# all of them has 61 - 18 = 43 sessions valid for the sector, so the factor model fits (42
+# returns >= 40), but each pair misses its two legs' 12 sessions and has 49 levels at most, fewer
+# than `hedge.min_observations` 50, so no pair has a valid level fit (#396: a pair keeps the
+# session in which only a third instrument has a gap). The refit is not adopted: `fit` invalid,
+# the `cointegration` records without values and fit ID, the fitted state of the last adopted
+# refit stays (an empty selection adopted instead would clear it). MKT has no bar on rows
+# 160..185, so the factor window holds too few returns; the same follows.
 
 
 def test_a_refit_without_a_testable_pair_is_not_adopted_and_keeps_the_previous_state(
     tmp_path: Path,
 ) -> None:
     closes = {name: series.copy() for name, series in CLOSES.items()}
-    closes["MM"][160:176] = np.nan
+    closes["ZZ"][159:165] = np.nan
+    closes["AA"][165:171] = np.nan
+    closes["MM"][171:177] = np.nan
     hedge = {"kind": "ols", "lookback": 61, "min_observations": 50}
     traced = traced_run(tmp_path / "data", closes, params(hedge=hedge))
     model_params = replace(MODEL, hedge_min_observations=50)
@@ -628,15 +691,16 @@ def test_a_refit_in_which_only_some_pairs_have_a_level_fit_tests_those_and_is_ad
     assert any(r["action"] == "open" for r in traced.trace["signal"])
 
 
-# --- one validity mask over all eligible instruments and the factors ----------------------
+# --- the sessions valid for the sector and for the pair ----------------------------------
 #
-# ZZ has no bar on rows 130..136, 150..152, 156 and 170. A session without ZZ's close is invalid for
-# every pair, also for (AA, MM) which does not hold ZZ: its decision has no z-score, and a
-# refit's window drops that session for every pair (the observations and statistics equal the
-# model's, which masks jointly). A mask per pair would keep the session for (AA, MM).
+# ZZ has no bar on rows 130..136, 150..152, 156 and 170. The factor fit leaves those sessions
+# out of its sample for every instrument (one sample per sector). The levels, the test and the
+# z-score of (AA, MM), which does not hold ZZ, keep them: its decision has a z-score on ZZ's
+# gap sessions, and a refit's window holds all 61 levels for (AA, MM), while ZZ's pairs have
+# fewer (the observations, p-values and z-scores equal the model's, #396; D3.3 on #390).
 
 
-def test_a_gap_in_an_unselected_eligible_instrument_invalidates_the_session_for_the_pair(
+def test_a_gap_in_an_unselected_eligible_instrument_leaves_the_session_for_the_pairs_without_it(
     tmp_path: Path,
 ) -> None:
     closes = {name: series.copy() for name, series in CLOSES.items()}
@@ -645,24 +709,23 @@ def test_a_gap_in_an_unselected_eligible_instrument_invalidates_the_session_for_
     traced = traced_run(tmp_path / "data", closes, params())
     assert_run_follows_the_model(traced, closes, MODEL, 0.05)
     by_session = refit_rows(traced)
-    gap_decisions = [
-        r
-        for r in traced.trace["signal"]
-        if np.isnan(closes["ZZ"][SESSIONS.index(r["session"])])
-        and (r["first_leg"], r["second_leg"]) == ("AA", "MM")
-        and r["fit_session"] is not None
-    ]
-    others = [
-        r
-        for r in gap_decisions
-        if [
-            (x["first_leg"], x["second_leg"]) for x in by_session[r["fit_session"]] if x["selected"]
-        ]
-        == [("AA", "MM")]
-    ]
-    assert others and all(r["z_score"] is None for r in others)
-    # A refit with the gap in its window has fewer valid levels than the window holds.
-    assert any(r["observations"] < 61 for rows in by_session.values() for r in rows)
+    by_signal = signals(traced)
+    # (AA, MM) has z-scores on the sessions without ZZ's close, under the fit of the earlier
+    # refit (2026-07-31, 2026-08-07).
+    for session, fit_session, z in (
+        ("2026-08-03", "2026-07-31", -1.619984),
+        ("2026-08-04", "2026-07-31", -1.235462),
+        ("2026-08-05", "2026-07-31", -1.822475),
+        ("2026-08-11", "2026-08-07", -1.066075),
+    ):
+        row = by_signal[(date_of(session), ("AA", "MM"))]
+        assert row["fit_session"] == date_of(fit_session)
+        assert row["z_score"] == pinned(z)
+    # (AA, MM) has 61 levels at every refit; ZZ's pairs lose the gap sessions (51 at 2026-08-07).
+    assert all(rows[2]["observations"] == 61 for rows in by_session.values())
+    at_gap = by_session[date_of("2026-08-07")]
+    assert [r["observations"] for r in at_gap] == [51, 51, 61]
+    assert at_gap[2]["p_value"] == pinned(0.036943)
 
 
 # --- the gate is `p <= max_p_value` -------------------------------------------------------
@@ -955,6 +1018,7 @@ def test_the_constructed_pair_is_selected_at_most_refits(tmp_path: Path) -> None
             "min_observations": 250,
             "half_life": 126,
         },
+        "sectors": [],
         "eligibility_windows": {"first_sessions": {}, "last_sessions": {}},
         "hedge": {"kind": "ols", "lookback": 126, "min_observations": 126},
         "z_score": {"kind": "frozen"},

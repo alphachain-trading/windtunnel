@@ -104,7 +104,6 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from itertools import combinations
 from typing import Final, assert_never
 
 import numpy as np
@@ -130,7 +129,6 @@ from windtunnel.components.strategy.features import (
     CointegrationTest,
     FactorModelFit,
     Fit,
-    FitId,
     LevelFit,
     cumulative_residual_returns,
     decay_weights,
@@ -139,6 +137,7 @@ from windtunnel.components.strategy.features import (
     fit_factor_model,
     fit_levels,
     log_returns,
+    residual_returns,
     total_return_index,
     valid_sessions,
     window_cumulative_residual_returns,
@@ -167,6 +166,7 @@ from windtunnel.components.strategy.pair_signal import (
     pair_trace_kinds,
     z_score_param,
 )
+from windtunnel.components.strategy.sectors import Sector, Sectors, sectors_param
 from windtunnel.kernel import (
     Instrument,
     ParamValue,
@@ -188,6 +188,7 @@ _KEYS: Final = frozenset(
     {
         "pair_selection",
         "factor_model",
+        "sectors",
         "eligibility_windows",
         "hedge",
         "z_score",
@@ -232,6 +233,7 @@ class _Params:
 
     pair_selection: PairSelectionParams
     factor_model: FactorModelParams
+    sectors: Sectors
     eligibility_windows: EligibilityWindows
     hedge: HedgeParams
     z_score: ZScoreParams
@@ -243,7 +245,15 @@ class _Params:
 def _parse(params: Mapping[str, ParamValue]) -> _Params:
     check_param_keys(params, _KEYS)
     pair_selection = pair_selection_param(params["pair_selection"])
-    factor_model = factor_model_param(params["factor_model"], pair_selection.eligible)
+    # The bound on `min_observations` counts the sector factor of each regression; the
+    # sectors themselves are checked against the factors, so this only needs to know whether
+    # there are any.
+    sectors_value = params["sectors"]
+    sector_factors = 1 if isinstance(sectors_value, tuple) and sectors_value else 0
+    factor_model = factor_model_param(
+        params["factor_model"], pair_selection.eligible, sector_factors
+    )
+    sectors = sectors_param(sectors_value, pair_selection.eligible, factor_model.factors)
     windows = eligibility_windows_param(params["eligibility_windows"], pair_selection.eligible)
     hedge = hedge_param(params["hedge"])
     check_hedge_window(pair_selection, hedge.min_observations)
@@ -260,6 +270,7 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
     return _Params(
         pair_selection,
         factor_model,
+        sectors,
         windows,
         hedge,
         z_score,
@@ -271,14 +282,14 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
 
 @dataclass(frozen=True, slots=True)
 class _FactorState:
-    """The adopted factor-model fit of a refit with its anchor: the factor window's last
-    valid session and the cumulative residual returns of every participating eligible
-    instrument there. The levels records and the cumulative residual returns of a decision
-    follow it.
+    """The adopted factor-model fit of one sector at a refit with its anchor: the factor
+    window's last session valid for the sector and the cumulative residual returns of every
+    participating instrument of the sector there. The `levels` records of the sector's
+    instruments and the cumulative residual returns of a decision follow it.
 
-    `participants` are the eligible instruments (as indices into the eligible instruments, in
-    the configured order) whose eligibility window covered the factor window at the refit
-    (#395); the fit and the anchor hold one column per participant, in that order."""
+    `participants` are the sector's instruments (as positions among its instruments, in
+    `eligible` order) whose eligibility window covered the factor window at the refit (#395);
+    the fit and the anchor hold one column per participant, in that order."""
 
     factor_model: Fit[FactorModelFit]
     anchor_session: Session
@@ -287,7 +298,7 @@ class _FactorState:
 
     def positions(self) -> dict[int, int]:
         """The position among the participants (the column of the fit and the anchor) of each
-        participant, by its index among the eligible instruments: the one place that maps
+        participant, by its position among the sector's instruments: the one place that maps
         the two."""
         return _positions(self.participants)
 
@@ -299,21 +310,45 @@ def _positions(participants: Sequence[int]) -> dict[int, int]:
 @dataclass(frozen=True, slots=True)
 class _Masked:
     """The total-return index of a data view, NaN outside the eligibility windows, with where
-    each column is inside its window (always for a factor) and the effective first sessions of
-    the eligible instruments."""
+    each column is inside its window (always for a factor), the effective first sessions of
+    the eligible instruments and the first session with a bar of each sector factor (by its
+    column)."""
 
     index: NDArray[np.float64]
     inside: NDArray[np.bool_]
     first_sessions: tuple[Session | None, ...]
+    sector_factor_first_bars: Mapping[int, Session | None]
+
+
+@dataclass(frozen=True, slots=True)
+class _Group:
+    """A sector, or the one group of a strategy without sectors: the unit of mask, factor fit
+    and adoption (glossary: Sector).
+
+    `members` are its instruments as indices into the eligible instruments, `columns` the
+    columns of the strategy's total-return index that make its own index: the members, the
+    factors common to all sectors, then its sector factor, so a position among the members is
+    also a column of that index. `factors` are the regressors, `candidates` its candidate
+    pairs as positions among the members and `candidate_indices` their indices among all
+    candidate pairs."""
+
+    sector: Sector
+    members: tuple[int, ...]
+    columns: tuple[int, ...]
+    factors: tuple[Instrument, ...]
+    sector_factor_column: int | None
+    candidates: tuple[tuple[int, int], ...]
+    candidate_indices: tuple[int, ...]
 
 
 @dataclass(frozen=True, slots=True)
 class _FittedState:
     """A refit's fitted state of one selected pair: one fit per fit name, `factor_model` (per
-    participating eligible instrument the constant and loadings, in the factor state) and
-    `hedge` (the pair's level fit of the cumulative residual returns), both with the refit's
-    session and their fit IDs, the anchor (in the factor state), the pair and its columns
-    among the factor state's participants. The leg and factor IDs key the strategy
+    participating instrument of the pair's sector the constant and loadings, in the factor
+    state) and `hedge` (the pair's level fit of the cumulative residual returns), both with
+    the refit's session and their fit IDs, the anchor (in the factor state, and the pair's own
+    levels there), the pair, its sector, its legs among the sector's instruments and its
+    columns among the factor state's participants. The leg and factor IDs key the strategy
     reference."""
 
     factor_state: _FactorState
@@ -321,6 +356,9 @@ class _FittedState:
     pair: tuple[Instrument, Instrument]
     columns: tuple[int, int]
     factors: tuple[Instrument, ...]
+    group: int
+    legs: tuple[int, int]
+    anchor: tuple[float, float]
 
     @property
     def refit_session(self) -> Session:
@@ -330,8 +368,9 @@ class _FittedState:
         """The canonical form recorded with an `open` (D6 on #161; D6 on #195): a JSON
         object with sorted keys, no whitespace, floats in their shortest round-trip form.
         `mean` and `standard_deviation` are those of the `open`'s decision (D16 on #212).
-        `legs` holds the selected pair's constants and loadings. The anchor follows from
-        the snapshot, `refit_session`, `factor_model.lookback` and the eligibility windows."""
+        `legs` holds the selected pair's constants and loadings, on the factors of its sector.
+        The anchor follows from the snapshot, `refit_session`, `factor_model.lookback`, the
+        eligibility windows and the sectors."""
         parameters = self.factor_state.factor_model.parameters
         constants = parameters.constants.tolist()
         loadings = parameters.loadings.tolist()
@@ -358,11 +397,11 @@ class _FittedState:
 
 @dataclass(frozen=True, slots=True)
 class _Refit:
-    """An adopted refit: the factor state, the fitted state of each selected pair by the index
-    of its candidate pair, in candidate-pair order (among the tests under `"engle_granger"`,
-    `{0: ...}` under `"fixed"`, its one candidate pair, untested; empty for the empty
-    selection), and per candidate pair its test (None without a valid level fit; under
-    `"fixed"` there is none)."""
+    """An adopted refit of one sector: the factor state, the fitted state of each selected
+    pair by the index of its candidate pair among the sector's, in candidate-pair order (among
+    the tests under `"engle_granger"`, `{0: ...}` under `"fixed"`, its one candidate pair,
+    untested; empty for the empty selection), and per candidate pair its test (None without a
+    valid level fit; under `"fixed"` there is none)."""
 
     factor_state: _FactorState
     fitted: Mapping[int, _FittedState]
@@ -371,7 +410,8 @@ class _Refit:
 
 def _pair_selection_fit_id(refit_session: Session) -> str:
     """The fit ID of the pair selection of a refit: `pair_selection-<refit session>`
-    (ADR 0010); the fit holds no parameters of its own, so only its ID is formed."""
+    (ADR 0010); the fit holds no parameters of its own, so only its ID is formed. Every
+    sector's pair selection has this ID: a sector's fit is identified by (sector, fit ID)."""
     return str(Fit(PAIR_SELECTION, refit_session, None).fit_id)
 
 
@@ -471,6 +511,7 @@ class ResidualPairsTrading:
         return {
             "pair_selection": p.pair_selection.normalized(),
             "factor_model": p.factor_model.normalized(),
+            "sectors": p.sectors.normalized(),
             "eligibility_windows": p.eligibility_windows.normalized(),
             "hedge": p.hedge.normalized(),
             "z_score": p.z_score.normalized(),
@@ -484,10 +525,52 @@ class ResidualPairsTrading:
         self._selection = p.pair_selection
         self._eligible = tuple(Instrument(i) for i in p.pair_selection.eligible)
         # The candidate pairs as columns of the eligible instruments, each pair in the order
-        # of `eligible` (its first leg the earlier one).
-        self._candidates = tuple(combinations(range(len(self._eligible)), 2))
-        self._factors = tuple(Instrument(f) for f in p.factor_model.factors)
-        self._instruments = (*self._eligible, *self._factors)
+        # of `eligible` (its first leg the earlier one), within a sector.
+        self._candidates = p.sectors.candidate_pairs(p.pair_selection.eligible)
+        self._common_factors = tuple(Instrument(f) for f in p.factor_model.factors)
+        groups = p.sectors.groups(p.pair_selection.eligible)
+        sector_factors = tuple(Instrument(s.sector_factor) for s in groups if s.sector_factor)
+        # The columns of the total-return index: the eligible instruments, the common factors,
+        # then the sector factors in sector order.
+        self._instruments = (*self._eligible, *self._common_factors, *sector_factors)
+        legs = len(self._eligible)
+        common = tuple(range(legs, legs + len(self._common_factors)))
+        position = {str(i): k for k, i in enumerate(self._eligible)}
+        group_of: dict[int, int] = {}
+        built: list[_Group] = []
+        next_sector_factor = legs + len(common)
+        for g, sector in enumerate(groups):
+            members = tuple(position[i] for i in sector.instruments)
+            for m in members:
+                group_of[m] = g
+            column = None
+            factors = self._common_factors
+            if sector.sector_factor is not None:
+                column = next_sector_factor
+                next_sector_factor += 1
+                factors = (*factors, Instrument(sector.sector_factor))
+            local = {m: k for k, m in enumerate(members)}
+            indices = tuple(c for c, (a, _) in enumerate(self._candidates) if group_of[a] == g)
+            built.append(
+                _Group(
+                    sector,
+                    members,
+                    (*members, *common, *(() if column is None else (column,))),
+                    factors,
+                    column,
+                    tuple(
+                        (local[self._candidates[c][0]], local[self._candidates[c][1]])
+                        for c in indices
+                    ),
+                    indices,
+                )
+            )
+        self._groups = tuple(built)
+        homes: dict[int, tuple[int, int]] = {}
+        for gi, grp in enumerate(self._groups):
+            for slot, c in enumerate(grp.candidate_indices):
+                homes[c] = (gi, slot)
+        self._homes = homes
         self._lookback = p.factor_model.lookback
         self._min_observations = p.factor_model.min_observations
         self._factor_model = p.factor_model
@@ -510,9 +593,12 @@ class ResidualPairsTrading:
             p.exit_z,
             p.exits,
         )
-        # The current adopted factor-model fit and its anchor: it outlives the pair selection
-        # (an empty selection leaves the signal without a fitted state).
-        self._factor_state: _FactorState | None = None
+        # Per sector, the current adopted factor-model fit and its anchor: it outlives the pair
+        # selection (an empty selection leaves the signal without a fitted state of the
+        # sector), and a sector keeps it when its refit is not adopted.
+        self._factor_states: list[_FactorState | None] = [None] * len(self._groups)
+        # Per sector, the fitted states of its selected pairs; the pair signal holds the union.
+        self._selected: list[tuple[_FittedState, ...]] = [()] * len(self._groups)
 
     @property
     def price_basis(self) -> PriceBasis:
@@ -531,29 +617,36 @@ class ResidualPairsTrading:
         return self._trace_kinds
 
     def refit(self, ctx: RefitContext) -> None:
-        """Replace the fitted states by the selection of a valid fit of the window; otherwise
-        keep them (ADR 0005; glossary: Refit). A refit whose factor model is valid and whose
-        pair selection selects no pair is adopted with the empty selection: no fitted state
-        until a later refit selects a pair. Writes the `fit` records (one per candidate pair),
-        the `factor_fit` records and, under `"engle_granger"`, the `cointegration` records of
-        the call."""
+        """Replace the fitted states of each sector by the selection of its valid fit of the
+        window; otherwise keep them (ADR 0005; glossary: Refit). A sector whose factor model
+        is valid and whose pair selection selects no pair is adopted with the empty selection:
+        no fitted state of the sector until a later refit selects a pair. Each sector is
+        adopted or kept on its own. Writes the `fit` records (one per candidate pair), the
+        `factor_fit` records and, under `"engle_granger"`, the `cointegration` records of the
+        call."""
         window = self._lookback + 1
         masked = self._windowed(ctx.data_view)
         index, inside = masked.index[-window:], masked.inside[-window:]
         sessions = ctx.data_view.sessions[-window:]
         participants = self._windows.participants(masked.first_sessions, sessions[0], ctx.session)
-        refit = self._fit(index, inside, sessions, ctx.session, participants)
-        for record in self._fit_records(refit):
+        refits = [
+            self._fit(g, masked, index, inside, sessions, ctx.session, participants)
+            for g in range(len(self._groups))
+        ]
+        for record in self._fit_records(refits):
             ctx.trace_sink.record(FIT, record)
-        for record in self._factor_fit_records(refit):
+        for record in self._factor_fit_records(refits):
             ctx.trace_sink.record(_FACTOR_FIT, record)
         if _COINTEGRATION in self._trace_kinds:
-            for record in self._cointegration_records(refit, ctx.session):
+            for record in self._cointegration_records(refits, ctx.session):
                 ctx.trace_sink.record(_COINTEGRATION, record)
-        if refit is None:
+        if all(refit is None for refit in refits):
             return
-        self._factor_state = refit.factor_state
-        self._signal.refit(tuple(refit.fitted.values()))
+        for g, refit in enumerate(refits):
+            if refit is not None:
+                self._factor_states[g] = refit.factor_state
+                self._selected[g] = tuple(refit.fitted.values())
+        self._signal.refit(tuple(state for selected in self._selected for state in selected))
 
     def _windowed(self, view: DataView) -> _Masked:
         """The total-return index of the whole data view, NaN outside the eligibility window
@@ -565,32 +658,50 @@ class ResidualPairsTrading:
         first_sessions = self._windows.first_sessions_of(index[:, :legs] > 0, view.sessions)
         inside = np.ones(index.shape, dtype=np.bool_)
         inside[:, :legs] = self._windows.in_window(first_sessions, view.sessions)
-        return _Masked(np.where(inside, index, np.nan), inside, first_sessions)
+        first_bars: dict[int, Session | None] = {}
+        for group in self._groups:
+            column = group.sector_factor_column
+            if column is not None:
+                rows = np.flatnonzero(index[:, column] > 0)
+                first_bars[column] = view.sessions[int(rows[0])] if len(rows) else None
+        return _Masked(np.where(inside, index, np.nan), inside, first_sessions, first_bars)
 
-    def _fit_records(self, refit: _Refit | None) -> list[dict[str, TraceScalar | None]]:
+    def _home(self, candidate: int) -> tuple[int, int]:
+        """The sector and the index among its candidate pairs of a candidate pair."""
+        return self._homes[candidate]
+
+    def _fit_records(self, refits: Sequence[_Refit | None]) -> list[dict[str, TraceScalar | None]]:
         """The values of the `fit` records of a refit call, one per candidate pair in
-        candidate-pair order: `valid` is whether the refit was adopted, and the level fit's
-        values are the pair's if the refit selected it, otherwise None."""
+        candidate-pair order: `valid` is whether the refit of the pair's sector was adopted,
+        and the level fit's values are the pair's if the refit selected it, otherwise None."""
         records: list[dict[str, TraceScalar | None]] = []
         for c, (first, second) in enumerate(self._candidates):
             pair = (self._eligible[first], self._eligible[second])
+            g, local = self._home(c)
+            refit = refits[g]
             hedge = None
-            if refit is not None and c in refit.fitted:
-                hedge = refit.fitted[c].hedge
+            if refit is not None and local in refit.fitted:
+                hedge = refit.fitted[local].hedge
             records.append(fit_record(pair, hedge, refit is not None))
         return records
 
-    def _factor_fit_records(self, refit: _Refit | None) -> list[dict[str, TraceScalar | None]]:
+    def _factor_fit_records(
+        self, refits: Sequence[_Refit | None]
+    ) -> list[dict[str, TraceScalar | None]]:
         """The values of the `factor_fit` records of a refit call, eligible-instrument-major
-        (in the configured order, factors in factor order), the instrument's constant
-        repeated per factor; None values if the refit is invalid (not adopted), whatever the
-        cause, and for an instrument that is not a participant of the adopted refit (#395)."""
-        parameters = None if refit is None else refit.factor_state.factor_model.parameters
-        positions = {} if refit is None else refit.factor_state.positions()
+        (in the configured order, the factors of the instrument's sector in order: the common
+        factors, then its sector factor), the instrument's constant repeated per factor; None
+        values if the refit of its sector is invalid (not adopted), whatever the cause, and for
+        an instrument that is not a participant of the adopted refit (#395)."""
+        sector_of = {m: g for g, group in enumerate(self._groups) for m in group.members}
         records: list[dict[str, TraceScalar | None]] = []
         for k, leg in enumerate(self._eligible):
-            row = positions.get(k)
-            for j, factor in enumerate(self._factors):
+            g = sector_of[k]
+            group, refit = self._groups[g], refits[g]
+            parameters = None if refit is None else refit.factor_state.factor_model.parameters
+            positions = {} if refit is None else refit.factor_state.positions()
+            row = positions.get(group.members.index(k))
+            for j, factor in enumerate(group.factors):
                 constant = loading = None
                 if parameters is not None and row is not None:
                     constant = float(parameters.constants[row])
@@ -606,51 +717,101 @@ class ResidualPairsTrading:
         return records
 
     def _cointegration_records(
-        self, refit: _Refit | None, refit_session: Session
+        self, refits: Sequence[_Refit | None], refit_session: Session
     ) -> list[dict[str, TraceScalar | None]]:
         """The values of the `cointegration` records of a refit call, one per candidate pair in
         candidate-pair order: the `pair_selection` fit ID, also on an empty selection (None if
-        the refit is not adopted), the legs, the test's values (None for a pair without a
-        valid level fit and for every pair of a refit that is not adopted) and whether the
-        pair was selected."""
-        fit_id = None if refit is None else _pair_selection_fit_id(refit_session)
+        the refit of the pair's sector is not adopted), the legs, the test's values (None for a
+        pair without a valid level fit and for every pair of a sector whose refit is not
+        adopted) and whether the pair was selected."""
         records: list[dict[str, TraceScalar | None]] = []
         for c, (first, second) in enumerate(self._candidates):
-            test = None if refit is None else refit.tests[c]
+            g, local = self._home(c)
+            refit = refits[g]
+            test = None if refit is None else refit.tests[local]
             records.append(
                 {
-                    "fit_id": fit_id,
+                    "fit_id": None if refit is None else _pair_selection_fit_id(refit_session),
                     "first_leg": str(self._eligible[first]),
                     "second_leg": str(self._eligible[second]),
                     "hedge_ratio": None if test is None else test.hedge_ratio,
                     "observations": None if test is None else test.observations,
                     "statistic": None if test is None else test.statistic,
                     "p_value": None if test is None else test.p_value,
-                    "selected": refit is not None and c in refit.fitted,
+                    "selected": refit is not None and local in refit.fitted,
                 }
             )
         return records
 
+    def _pair_levels(
+        self,
+        group: _Group,
+        sector_index: NDArray[np.float64],
+        factor_state: _FactorState,
+        candidate: tuple[int, int],
+    ) -> tuple[NDArray[np.float64], NDArray[np.intp]] | None:
+        """The cumulative residual returns of a candidate pair (positions among the sector's
+        instruments, both participants) over the factor window `sector_index`, on the sessions
+        valid for the pair (both legs and the sector's factors have a close > 0), under the
+        sector's constants and loadings: one row per valid session, row 0 is 0, and the rows of
+        `sector_index` they belong to; None without a valid session."""
+        members = len(group.members)
+        factor_columns = list(range(members, len(group.columns)))
+        cut = [*candidate, *factor_columns]
+        valid = valid_sessions(sector_index[:, cut], np.ones((len(sector_index), len(cut)), bool))
+        rows = np.flatnonzero(valid)
+        if len(rows) == 0:
+            return None
+        returns, _ = log_returns(sector_index, valid)
+        parameters = factor_state.factor_model.parameters
+        positions = factor_state.positions()
+        fitted_rows = [positions[k] for k in candidate]
+        residuals = residual_returns(
+            returns[:, list(candidate)],
+            # A slice, as in the fit (D3 on #395): the matrix product rounds as before.
+            returns[:, members:],
+            parameters.constants[fitted_rows],
+            parameters.loadings[fitted_rows],
+        )
+        levels: NDArray[np.float64] = np.vstack([np.zeros((1, 2)), np.cumsum(residuals, axis=0)])
+        return levels, rows
+
     def _fit(
         self,
+        g: int,
+        masked: _Masked,
         index: NDArray[np.float64],
         inside: NDArray[np.bool_],
         sessions: Sequence[Session],
         refit_session: Session,
         participants: tuple[int, ...],
     ) -> _Refit | None:
-        """The adopted refit of a window's total-return index (NaN outside the eligibility
-        windows, `inside` where each column is inside its window), or None if it is not
-        adopted: no candidate pair of two `participants`, an invalid factor model, or no
-        candidate pair with a valid level fit."""
+        """The adopted refit of sector `g` over a window's total-return index (NaN outside the
+        eligibility windows, `inside` where each column is inside its window), or None if it is
+        not adopted: its sector factor has no bar yet at the window's first session, no
+        candidate pair of two participants, an invalid factor model, or no candidate pair with
+        a valid level fit. `participants` are the eligible instruments whose window covers the
+        factor window."""
+        group = self._groups[g]
+        if group.sector_factor_column is not None:
+            first_bar = masked.sector_factor_first_bars[group.sector_factor_column]
+            # The sector factor's default window starts at its first bar (D2 on #395 applied
+            # to it): a sector whose factor starts later has no fit yet.
+            if first_bar is None or first_bar > sessions[0]:
+                return None
         taking_part = set(participants)
-        testable = [c for c in self._candidates if taking_part.issuperset(c)]
+        local = tuple(k for k, m in enumerate(group.members) if m in taking_part)
+        in_sector = set(local)
+        testable = [c for c in group.candidates if in_sector.issuperset(c)]
         # No candidate pair of participants: not adopted, before the factor fit (#395; D8 on
         # #318 for a pair selection without a testable pair).
         if not testable:
             return None
-        valid = valid_sessions(index, inside)
-        returns, ends = log_returns(index, valid)
+        sector_index = index[:, group.columns]
+        sector_inside = inside[:, group.columns]
+        # The sector mask: every column of the sector, also the instruments that take no part.
+        valid = valid_sessions(sector_index, sector_inside)
+        returns, ends = log_returns(sector_index, valid)
         # Age in calendar sessions from a return's end session to the refit session.
         ages = len(index) - 1 - ends
         match self._factor_model:
@@ -660,50 +821,72 @@ class ResidualPairsTrading:
                 weights = equal_weights(len(returns))
             case _:
                 assert_never(self._factor_model)
-        legs = len(self._eligible)
+        members = len(group.members)
         fit = fit_factor_model(
-            returns[:, list(participants)], returns[:, legs:], weights, self._min_observations
+            returns[:, list(local)], returns[:, members:], weights, self._min_observations
         )
         if fit is None:
             return None
         window_cumulative = window_cumulative_residual_returns(fit)
-        # Cumulative residual return 0 belongs to the first valid session, k to ends[k-1] (D2
-        # on #214). The hedge window is the last hedge.lookback calendar sessions up to the
-        # refit session (D6 on #212); its cumulative residual returns keep the factor window's
-        # origin (D14 on #212).
-        in_hedge_window = np.flatnonzero(valid) >= len(index) - self._hedge_lookback
         factor_state = _FactorState(
             Fit(FACTOR_MODEL, refit_session, fit),
             # The fit's count check leaves at least factor_model.min_observations >= 3 returns.
             sessions[ends[-1]],
             tuple(float(level) for level in window_cumulative[-1]),
-            participants,
+            local,
         )
+        anchor_row = int(ends[-1])
+        # The pair's own levels: on the sessions valid for the pair (D3.3 on #390). The anchor
+        # session is valid for the sector, so for each of its pairs: the legs are participants,
+        # inside their windows over the whole factor window.
+        levels: dict[
+            tuple[int, int], tuple[NDArray[np.float64], NDArray[np.bool_], tuple[float, float]]
+        ] = {}
+        for candidate in testable:
+            computed = self._pair_levels(group, sector_index, factor_state, candidate)
+            if computed is None:
+                continue
+            pair_levels, rows = computed
+            # The hedge window is the last hedge.lookback calendar sessions up to the refit
+            # session (D6 on #212); its cumulative residual returns keep the factor window's
+            # origin (D14 on #212).
+            in_hedge_window = rows >= len(index) - self._hedge_lookback
+            at_anchor = pair_levels[int(np.searchsorted(rows, anchor_row))]
+            levels[candidate] = (
+                pair_levels,
+                in_hedge_window,
+                (float(at_anchor[0]), float(at_anchor[1])),
+            )
         match self._selection:
             case FixedPairSelection():
-                level_fit = fit_levels(
-                    window_cumulative, in_hedge_window, self._hedge_min_observations
-                )
+                (candidate,) = group.candidates
+                if candidate not in levels:
+                    return None
+                pair_levels, in_hedge_window, anchor = levels[candidate]
+                level_fit = fit_levels(pair_levels, in_hedge_window, self._hedge_min_observations)
                 if level_fit is None:
                     return None
                 return _Refit(
                     factor_state,
-                    {0: self._fitted_state(factor_state, refit_session, (0, 1), level_fit)},
+                    {
+                        0: self._fitted_state(
+                            g, factor_state, refit_session, candidate, level_fit, anchor
+                        )
+                    },
                     (),
                 )
             case EngleGrangerPairSelection(lags=lags, max_p_value=max_p_value, max_pairs=max_pairs):
                 # A candidate pair with a leg outside the participants has no test.
-                positions = _positions(participants)
                 tests = tuple(
                     engle_granger(
-                        window_cumulative[:, [positions[a] for a in candidate]],
-                        in_hedge_window,
+                        levels[candidate][0],
+                        levels[candidate][1],
                         lags,
                         self._hedge_min_observations,
                     )
-                    if taking_part.issuperset(candidate)
+                    if candidate in levels
                     else None
-                    for candidate in self._candidates
+                    for candidate in group.candidates
                 )
                 # No testable pair: not adopted, the previous fitted state stays (D8 on #318).
                 if all(test is None for test in tests):
@@ -715,8 +898,14 @@ class ResidualPairsTrading:
                     test = tests[k]
                     # `select` passes only pairs with a test.
                     assert test is not None
+                    candidate = group.candidates[k]
                     fitted[k] = self._fitted_state(
-                        factor_state, refit_session, self._candidates[k], test.level_fit
+                        g,
+                        factor_state,
+                        refit_session,
+                        candidate,
+                        test.level_fit,
+                        levels[candidate][2],
                     )
                 return _Refit(factor_state, fitted, tests)
             case _:
@@ -724,39 +913,64 @@ class ResidualPairsTrading:
 
     def _fitted_state(
         self,
+        g: int,
         factor_state: _FactorState,
         refit_session: Session,
         candidate: tuple[int, int],
         level_fit: LevelFit,
+        anchor: tuple[float, float],
     ) -> _FittedState:
-        """The fitted state of the candidate pair of eligible instruments `candidate`, both
-        participants of the factor state. Both fits are built from the one `refit_session`
-        argument."""
+        """The fitted state of the candidate pair `candidate` (positions among the instruments
+        of sector `g`), both participants of the factor state. Both fits are built from the one
+        `refit_session` argument; `anchor` is the pair's levels at the factor state's anchor."""
+        group = self._groups[g]
         first, second = candidate
         positions = factor_state.positions()
         return _FittedState(
             factor_state,
             Fit(HEDGE, refit_session, level_fit),
-            (self._eligible[first], self._eligible[second]),
+            (self._eligible[group.members[first]], self._eligible[group.members[second]]),
             (positions[first], positions[second]),
-            self._factors,
+            group.factors,
+            g,
+            candidate,
+            anchor,
         )
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
         """The pair signal's decision; writes the `levels` records of the decision session
         (eligible instruments in the configured order) after it."""
         masked = self._windowed(ctx.data_view)
-        # The decision session's row per `factor_model` fit (by fit ID), taken from the
-        # rows the z-scores are computed from, so the `levels` record needs no second pass.
-        decision_rows: dict[FitId, NDArray[np.float64]] = {}
+        sector_indices = [masked.index[:, group.columns] for group in self._groups]
 
         def cumulative_residual_returns_of(
             fitted: _FittedState, sessions: int
         ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-            rows, valid = self._cumulative_residual_returns(
-                masked, ctx, fitted.factor_state, sessions
+            group = self._groups[fitted.group]
+            sector_index = sector_indices[fitted.group]
+            members = len(group.members)
+            # The sessions valid for the pair: both legs and the sector's factors have a close
+            # (a leg outside its eligibility window has none). The sum is taken over all
+            # participants of the sector, as the fit's, so that it rounds as before (#396).
+            cut = [*fitted.legs, *range(members, len(group.columns))]
+            valid = valid_sessions(
+                sector_index[:, cut], np.ones((len(sector_index), len(cut)), np.bool_)
             )
-            decision_rows[fitted.factor_state.factor_model.fit_id] = rows[-1]
+            state = fitted.factor_state
+            anchors = [0.0] * len(state.participants)
+            for column, value in zip(fitted.columns, fitted.anchor, strict=True):
+                anchors[column] = value
+            rows, valid = cumulative_residual_returns(
+                sector_index,
+                valid,
+                state.participants,
+                len(group.factors),
+                ctx.data_view.sessions,
+                state.factor_model,
+                state.anchor_session,
+                tuple(anchors),
+                sessions,
+            )
             # The selected pair's two columns; a leg outside its eligibility window has no
             # level, so the session is not valid for the pair.
             pair_rows = rows[:, list(fitted.columns)]
@@ -765,26 +979,46 @@ class ResidualPairsTrading:
         intents = self._signal.decide(
             ctx, cumulative_residual_returns_of, self._windows.ended(ctx.session)
         )
-        state = self._factor_state
-        # The row under the current `factor_model` fit, the entry z-score's. Without a
-        # selected pair (an empty selection) no z-score reads it, so it is computed here.
-        entry_row = None
-        if state is not None:
-            entry_row = decision_rows.get(state.factor_model.fit_id)
-            if entry_row is None:
-                rows, _ = self._cumulative_residual_returns(
-                    masked, ctx, state, self._signal.sessions
-                )
-                entry_row = rows[-1]
         row = masked.index[-1]
         logs = np.full(row.shape, np.nan)
         np.log(row, out=logs, where=row > 0)
-        valid_session = bool(valid_sessions(masked.index[-1:], masked.inside[-1:])[0])
-        positions = {} if state is None else state.positions()
+        # Per sector: the cumulative residual returns under its current factor state (the
+        # `levels` records follow the sector's mask, under its fit and anchor) and whether the
+        # decision session is valid for it.
+        entry_rows: list[NDArray[np.float64] | None] = []
+        valid_sessions_of: list[bool] = []
+        for g, group in enumerate(self._groups):
+            sector_index = sector_indices[g]
+            sector_inside = masked.inside[:, group.columns]
+            valid = valid_sessions(sector_index, sector_inside)
+            valid_sessions_of.append(bool(valid[-1]))
+            state = self._factor_states[g]
+            if state is None:
+                entry_rows.append(None)
+                continue
+            rows, _ = cumulative_residual_returns(
+                sector_index,
+                valid,
+                state.participants,
+                len(group.factors),
+                ctx.data_view.sessions,
+                state.factor_model,
+                state.anchor_session,
+                state.anchor_cumulative_residual_returns,
+                self._signal.sessions,
+            )
+            entry_rows.append(rows[-1])
+        sector_of = {m: g for g, group in enumerate(self._groups) for m in group.members}
         for k, leg in enumerate(self._eligible):
+            g = sector_of[k]
+            group, entry_row = self._groups[g], entry_rows[g]
+            valid_session = valid_sessions_of[g]
+            state = self._factor_states[g]
             level = None
-            if valid_session and entry_row is not None and k in positions:
-                level = float(entry_row[positions[k]])
+            if valid_session and entry_row is not None and state is not None:
+                position = state.positions().get(group.members.index(k))
+                if position is not None:
+                    level = float(entry_row[position])
             ctx.trace_sink.record(
                 _LEVELS,
                 {
@@ -800,26 +1034,3 @@ class ResidualPairsTrading:
                 },
             )
         return intents
-
-    def _cumulative_residual_returns(
-        self,
-        masked: _Masked,
-        ctx: DecisionContext,
-        state: _FactorState,
-        sessions: int,
-    ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-        """The cumulative residual returns of the participants of a factor state (columns, in
-        its order) over the last `sessions` calendar sessions, and their validity: the
-        session's, over every factor and every eligible instrument inside its window, not only
-        the participants (D3 on #395)."""
-        return cumulative_residual_returns(
-            masked.index,
-            masked.inside,
-            state.participants,
-            len(self._factors),
-            ctx.data_view.sessions,
-            state.factor_model,
-            state.anchor_session,
-            state.anchor_cumulative_residual_returns,
-            sessions,
-        )

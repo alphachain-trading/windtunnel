@@ -316,6 +316,9 @@ def run_config(snapshot_id: str) -> RunConfig:
                 params={
                     "pair_selection": PAIR_SELECTION,
                     "factor_model": FACTOR_MODEL,
+                    # No sector groups: every two stocks form a candidate pair, and the
+                    # factors explain every stock.
+                    "sectors": (),
                     "eligibility_windows": ELIGIBILITY_WINDOWS,
                     "hedge": HEDGE,
                     "z_score": Z_SCORE,
