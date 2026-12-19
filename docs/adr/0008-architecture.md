@@ -77,6 +77,10 @@ Amended: 2026-12-13 ([#297](https://github.com/alphachain-trading/windtunnel/iss
 the Cost model gives the round-trip cost; Run gives the decision pipeline a round-trip
 cost function and the initial capital for the cost estimate of ADR 0005.
 
+Amended: 2026-12-19 ([#188](https://github.com/alphachain-trading/windtunnel/issues/188)):
+Run passes Analysis the last session's marks and the period's cash dividends from the
+snapshot; Analysis still does not import the snapshot.
+
 ## Context
 
 [#4](https://github.com/alphachain-trading/windtunnel/issues/4) decided windtunnel's
@@ -130,7 +134,7 @@ domain term.
 | Intent PnL | `windtunnel.intent_pnl` | Pure module, not a layer: the average-cost arithmetic of the intent book and the replay order of an intent's allocations ([ADR 0005](0005-strategy-interface.md), Intent book). Order management uses it for the intent book, Analysis for `per_intent_pnl` (ADR 0006, Per-intent PnL). | Allocation rows in; per leg filled quantity, average entry price, realized PnL and commission out, and unrealized PnL at a mark. |
 | Run | `windtunnel.run` | The Run layer: takes a run config and returns a run result. It wires everything, writes the run metadata and is the process boundary for parallel runs. | Run config in; run result out (ADR 0004, ADR 0006). |
 | Persistence | `windtunnel.persistence` | Own module: writes and reads run results, artifacts and trace records, with their layout and atomic writes. | Run result, artifacts and trace records (ADR 0006). |
-| Analysis | `windtunnel.analysis` | Reads stored run results only; computes artifacts, owns the current version of each kind and applies the stale rule; Persistence stores them. | Stored run results in; artifacts out (ADR 0006). |
+| Analysis | `windtunnel.analysis` | Reads stored run results, plus the last session's marks and the period's cash dividends that Run takes from the snapshot (ADR 0006, Trade list); computes artifacts, owns the current version of each kind and applies the stale rule; Persistence stores them. | Stored run results, the last session's marks and the period's cash dividends in; artifacts out (ADR 0006). |
 | Report | `windtunnel.report` | Writes reports, derived views of one stored run result, from the current artifacts that Analysis reads. Called by scripts, demos and tests; no framework package imports it. | Run directory in; report file under `<run dir>/reports/` out ([ADR 0006](0006-run-result-contract.md), Reports). |
 | Experiments | `windtunnel.experiments` | On top of the Run layer; never calls the Engine. | Run configs out; run results back. |
 | Components | `windtunnel.components`, e.g. `windtunnel.components.strategy` | Implementations of every component kind: strategies, Portfolio construction, Risk manager, commission, borrow, slippage. The Run layer loads them by their public path (ADR 0004). | Their component kind's interface. |
@@ -197,7 +201,8 @@ cost function that Run builds from the run's commission, slippage and borrow, an
 run's initial capital, for the cost estimate of ADR 0005. It passes Portfolio
 accounting and Order management to the Engine through their own interfaces, runs the
 backend named by the run config's `backend` field, hands the run result to Persistence
-and then calls Analysis on the stored run result, which writes its artifacts through
+and then calls Analysis on the stored run result, with the last session's marks and the
+period's cash dividends from the snapshot, which writes its artifacts through
 Persistence (ADR 0006). Neither Portfolio
 accounting nor the Cost model knows the Engine or any backend.
 
