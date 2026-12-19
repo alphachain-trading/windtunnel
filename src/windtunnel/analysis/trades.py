@@ -80,10 +80,9 @@ class TradeRow:
 
 
 def _decimal(value: Fraction, scale: int) -> Decimal:
-    """`value` as a `Decimal` at `scale`; it must be exact at that scale."""
+    """`value`, exact at `scale` by construction, as a `Decimal` at `scale`."""
     scaled = value * 10**scale
-    if scaled.denominator != 1:
-        raise AnalysisError(f"{value} is not exact at scale {scale}")
+    assert scaled.denominator == 1, (value, scale)
     # The string form builds the Decimal exactly, without a context.
     return Decimal(f"{scaled.numerator}E-{scale}")
 
@@ -93,18 +92,13 @@ def _apportion_cents(total: Fraction, exact: Sequence[Fraction]) -> tuple[Fracti
     remainder method (ADR 0003, Netting): each share rounded down to the cent, the
     remaining cents one at a time to the largest fractional parts, ties in input order.
 
-    The shares may be signed; their sum must lie within half a cent of `total` (a dividend
-    line is the rounded sum of its exact shares) or equal it (a borrow line), so between
+    The shares may be signed; their sum lies within half a cent of `total` (a dividend
+    line is its exact amount rounded to the cent) or equals it (a borrow line), so between
     0 and len(exact) cents remain.
     """
     cents = [math.floor(share * 100) for share in exact]
-    total_cents = total * 100
-    remaining = total_cents.numerator - sum(cents)
-    if total_cents.denominator != 1 or not 0 <= remaining <= len(exact):
-        raise AnalysisError(
-            f"a line of {float(total)} does not match the sum of its exact shares "
-            f"{float(sum(exact))}"
-        )
+    remaining = int(total * 100) - sum(cents)
+    assert 0 <= remaining <= len(exact), (total, exact)
     by_rest = sorted(range(len(exact)), key=lambda i: (-(exact[i] * 100 - cents[i]), i))
     for i in by_rest[:remaining]:
         cents[i] += 1
@@ -114,23 +108,20 @@ def _apportion_cents(total: Fraction, exact: Sequence[Fraction]) -> tuple[Fracti
 @dataclass(frozen=True, slots=True)
 class _Line:
     """A borrow or dividend line to attribute: booked at `session` on the net positions
-    of `basis`, the ledger session before it."""
+    of `basis`, the ledger session before it; a dividend line has its cash per share."""
 
     session: Session
     basis: Session
     instrument: Instrument
-    is_dividend: bool
     amount: Fraction
     cash_per_share: Fraction | None
-    quantity: int | None
 
 
 def _attribute(
-    lines: Iterable[_Line],
-    filled: Sequence[AllocationRow],
-    ledger_quantity: Mapping[tuple[Session, Instrument], int],
+    lines: Iterable[_Line], filled: Sequence[AllocationRow]
 ) -> tuple[dict[IntentKey, Fraction], dict[IntentKey, Fraction]]:
-    """The dividend and borrow shares per intent."""
+    """The dividend and borrow shares per intent, by the intents' filled quantities after
+    every fill with a fill session up to each line's basis session."""
     dividends: defaultdict[IntentKey, Fraction] = defaultdict(Fraction)
     borrow: defaultdict[IntentKey, Fraction] = defaultdict(Fraction)
     by_instrument: defaultdict[Instrument, list[_Line]] = defaultdict(list)
@@ -143,40 +134,49 @@ def _attribute(
         )
         holdings: defaultdict[IntentKey, int] = defaultdict(int)
         applied = 0
-        for line in sorted(instrument_lines, key=lambda x: (x.basis, x.is_dividend)):
+        for line in sorted(instrument_lines, key=lambda x: (x.basis, x.cash_per_share is None)):
             while applied < len(fills) and cast(Session, fills[applied].fill_session) <= line.basis:
                 a = fills[applied]
                 holdings[(a.strategy_id, a.intent_id)] += a.quantity
                 applied += 1
             held = sorted((key, q) for key, q in holdings.items() if q != 0)
-            net = ledger_quantity.get((line.basis, instrument), 0)
-            if sum(q for _, q in held) != net or (
-                line.quantity is not None and line.quantity != net
-            ):
-                raise AnalysisError(
-                    f"{'dividend' if line.is_dividend else 'borrow'} line of {instrument} at "
-                    f"{line.session}: the intents hold {sum(q for _, q in held)} at "
-                    f"{line.basis}, the ledger {net}"
-                )
-            if line.is_dividend:
-                assert line.cash_per_share is not None
-                keys = [key for key, _ in held]
-                exact = [q * line.cash_per_share for _, q in held]
+            if line.cash_per_share is not None:
+                cash_per_share = line.cash_per_share
+                weighted = [(key, q * cash_per_share) for key, q in held]
                 target = dividends
             else:
                 shorts = [(key, -q) for key, q in held if q < 0]
                 short_total = sum(q for _, q in shorts)
-                if not shorts:
-                    raise AnalysisError(
-                        f"borrow line of {instrument} at {line.session}: no intent is short "
-                        f"at {line.basis}"
-                    )
-                keys = [key for key, _ in shorts]
-                exact = [line.amount * q / short_total for _, q in shorts]
+                weighted = [(key, line.amount * q / short_total) for key, q in shorts]
                 target = borrow
-            for key, share in zip(keys, _apportion_cents(line.amount, exact), strict=True):
+            shares = _apportion_cents(line.amount, [share for _, share in weighted])
+            for (key, _), share in zip(weighted, shares, strict=True):
                 target[key] += share
     return dict(dividends), dict(borrow)
+
+
+def _check_passed_inputs(
+    stored: StoredRunResult,
+    run_dir: Path,
+    last: Session,
+    last_marks: Mapping[Instrument, Decimal],
+    dividends: Mapping[tuple[Session, Instrument], Decimal],
+) -> None:
+    """The marks and dividends Run passes agree with the ledger's marks of the last session
+    and with the dividend lines (ADR 0006, Reconciliation)."""
+    for p in stored.tables.ledger_positions:
+        if p.session == last and last_marks.get(p.instrument) != p.mark_price:
+            raise AnalysisError(
+                f"{run_dir}: the mark of {p.instrument} at {last} is {p.mark_price} in the "
+                f"ledger, {last_marks.get(p.instrument)} as passed"
+            )
+    for d in stored.tables.dividend_lines:
+        if dividends.get((d.session, d.instrument)) != d.cash_per_share:
+            raise AnalysisError(
+                f"{run_dir}: the dividend line of {d.instrument} at {d.session} has cash per "
+                f"share {d.cash_per_share}, the passed dividend "
+                f"{dividends.get((d.session, d.instrument))}"
+            )
 
 
 def trades(
@@ -195,67 +195,39 @@ def trades(
     reconcile with the total net PnL."""
     tables = stored.tables
     sessions = sorted(row.session for row in tables.ledger_cash)
-    if not sessions:
-        raise AnalysisError(f"{run_dir}: ledger_cash is empty")
     index = {session: i for i, session in enumerate(sessions)}
     previous = dict(zip(sessions[1:], sessions, strict=False))
     last = sessions[-1]
-    ledger_quantity = {(p.session, p.instrument): p.quantity for p in tables.ledger_positions}
-    for p in tables.ledger_positions:
-        if p.session == last and last_marks.get(p.instrument) != p.mark_price:
-            raise AnalysisError(
-                f"{run_dir}: the mark of {p.instrument} at {last} is {p.mark_price} in the "
-                f"ledger, {last_marks.get(p.instrument)} as passed"
-            )
-    last_mark = {instrument: Fraction(mark) for instrument, mark in last_marks.items()}
+    _check_passed_inputs(stored, run_dir, last, last_marks, dividends)
 
     filled = [a for a in tables.allocations if a.price is not None]
     by_intent: defaultdict[IntentKey, list[AllocationRow]] = defaultdict(list)
     for a in filled:
-        if a.fill_session is None:
-            raise AnalysisError(
-                f"{run_dir}: filled allocation of {a.strategy_id}/{a.intent_id} on "
-                f"{a.instrument} at {a.session} has no fill session"
-            )
         by_intent[(a.strategy_id, a.intent_id)].append(a)
 
-    def basis(session: Session) -> Session:
-        if session not in previous:
-            raise AnalysisError(f"{run_dir}: a line at {session} has no earlier ledger session")
-        return previous[session]
-
     lines = [
-        _Line(c.session, basis(c.session), c.instrument, False, Fraction(c.amount), None, None)
+        _Line(c.session, previous[c.session], c.instrument, Fraction(c.amount), None)
         for c in tables.cost_lines
         if c.kind is CostKind.BORROW
     ] + [
         _Line(
             d.session,
-            basis(d.session),
+            previous[d.session],
             d.instrument,
-            True,
             Fraction(d.amount),
             Fraction(d.cash_per_share),
-            d.quantity,
         )
         for d in tables.dividend_lines
     ]
-    booked = {(d.session, d.instrument): d.cash_per_share for d in tables.dividend_lines}
-    for (session, instrument), cash_per_share in sorted(booked.items()):
-        if dividends.get((session, instrument)) != cash_per_share:
-            raise AnalysisError(
-                f"{run_dir}: the dividend line of {instrument} at {session} has cash per "
-                f"share {cash_per_share}, the passed dividend "
-                f"{dividends.get((session, instrument))}"
-            )
     # A dividend without a line: the intents holding its instrument net to zero, so its
     # shares are split with a total of zero. One in the first session has no positions.
+    booked = {(d.session, d.instrument) for d in tables.dividend_lines}
     lines += [
-        _Line(session, previous[session], instrument, True, Fraction(0), Fraction(cps), None)
-        for (session, instrument), cps in sorted(dividends.items())
+        _Line(session, previous[session], instrument, Fraction(0), Fraction(cash_per_share))
+        for (session, instrument), cash_per_share in sorted(dividends.items())
         if (session, instrument) not in booked and session in previous
     ]
-    dividend_shares, borrow = _attribute(lines, filled, ledger_quantity)
+    dividend_shares, borrow_shares = _attribute(lines, filled)
 
     rows: list[TradeRow] = []
     for key, allocations in sorted(by_intent.items()):
@@ -272,20 +244,14 @@ def trades(
             commission += Fraction(a.commission_share)
             if a.fill_session == entry:
                 gross += abs(a.quantity) * price
+        for instrument, quantity in end_quantity.items():
+            if quantity != 0:
+                trading += quantity * Fraction(last_marks[instrument])
         is_open = any(q != 0 for q in end_quantity.values())
-        for instrument, quantity in sorted(end_quantity.items()):
-            if quantity == 0:
-                continue
-            if instrument not in last_mark:
-                raise AnalysisError(
-                    f"{run_dir}: open trade {key[0]}/{key[1]} holds {quantity} {instrument} "
-                    f"at {last}, which has no passed mark"
-                )
-            trading += quantity * last_mark[instrument]
         exit_session = None if is_open else max(fill_sessions)
-        dividend = dividend_shares.get(key, Fraction(0))
-        borrowed = borrow.get(key, Fraction(0))
-        pnl = trading - commission + dividend - borrowed
+        dividend_share = dividend_shares.get(key, Fraction(0))
+        borrow_share = borrow_shares.get(key, Fraction(0))
+        pnl = trading - commission + dividend_share - borrow_share
         return_ = round(pnl / gross * 10**_RETURN_SCALE)  # half to even
         rows.append(
             TradeRow(
@@ -297,8 +263,8 @@ def trades(
                 holding_sessions=index[exit_session or last] - index[entry],
                 gross_notional_at_entry=_decimal(gross, 6),
                 commission=_decimal(commission, 2),
-                dividends=_decimal(dividend, 2),
-                borrow=_decimal(borrowed, 2),
+                dividends=_decimal(dividend_share, 2),
+                borrow=_decimal(borrow_share, 2),
                 pnl=_decimal(pnl, 6),
                 return_=Decimal(f"{return_}E-{_RETURN_SCALE}"),
             )

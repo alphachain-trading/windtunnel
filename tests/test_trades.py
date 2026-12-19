@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from typing import Final
 
 import pytest
 
@@ -37,6 +38,7 @@ from windtunnel.kernel import (
     AllocationRow,
     CostKind,
     CostLineRow,
+    DividendLineRow,
     FillRow,
     Instrument,
     LedgerCashRow,
@@ -185,21 +187,23 @@ def test_the_trade_list_is_hand_checked_on_crosses_borrow_dividends_and_a_net_ze
 D1, D2, D3 = (Session(date(2026, 3, day)) for day in (2, 3, 4))
 
 
-def two_shorts_run(tmp_path: Path, last_cash: str = "1199.95") -> Path:
+def two_shorts_run(tmp_path: Path, last_cash: str = "1097.95") -> Path:
     """a and b each sell 10 AAA at 10.000000 (one order, no commission), decided at d1 and
-    filled at d2; d3 books borrow 0.05 on the d2 short of 20. Initial capital 1000.00, so
-    the total net PnL is 1199.95 - 20 * 10 - 1000.00 = -0.05."""
+    filled at d2; b buys its 10 back at 10.000000, decided at d2 and filled at d3. d3 books
+    borrow 0.05 and a dividend of 0.100000 (-2.00) on the d2 short of 20, before b's
+    buy-back counts. Initial capital 1000.00: d3 cash 1200.00 - 0.05 - 2.00 - 100.00 =
+    1097.95, total net PnL 1097.95 - 10 * 10 - 1000.00 = -2.05."""
 
-    def allocation(intent: str) -> AllocationRow:
+    def allocation(intent: str, session: Session, quantity: int, order_id: int) -> AllocationRow:
         return AllocationRow(
             "s",
             intent,
-            D1,
+            session,
             AAA,
             AllocationKind.MARKET,
-            -10,
-            1,
-            D2,
+            quantity,
+            order_id,
+            D2 if session == D1 else D3,
             AllocationOutcome.FILLED,
             None,
             Decimal("10.000000"),
@@ -215,39 +219,55 @@ def two_shorts_run(tmp_path: Path, last_cash: str = "1199.95") -> Path:
         ),
         ledger_positions=(
             LedgerPositionRow(D2, AAA, -20, Decimal("10.000000"), False),
-            LedgerPositionRow(D3, AAA, -20, Decimal("10.000000"), False),
+            LedgerPositionRow(D3, AAA, -10, Decimal("10.000000"), False),
         ),
         cost_lines=(CostLineRow(D3, AAA, CostKind.BORROW, None, Decimal("0.05")),),
-        dividend_lines=(),
-        orders=(OrderRow(1, D1, AAA, -20, D2, PriceField.OPEN, OrderStatus.FILLED, None),),
-        fills=(FillRow(1, 1, D2, AAA, -20, Decimal("10.000000"), Decimal("10.000000")),),
-        allocations=(allocation("a"), allocation("b")),
+        dividend_lines=(DividendLineRow(D3, AAA, -20, Decimal("0.100000"), Decimal("-2.00")),),
+        orders=(
+            OrderRow(1, D1, AAA, -20, D2, PriceField.OPEN, OrderStatus.FILLED, None),
+            OrderRow(2, D2, AAA, 10, D3, PriceField.OPEN, OrderStatus.FILLED, None),
+        ),
+        fills=(
+            FillRow(1, 1, D2, AAA, -20, Decimal("10.000000"), Decimal("10.000000")),
+            FillRow(2, 2, D3, AAA, 10, Decimal("10.000000"), Decimal("10.000000")),
+        ),
+        allocations=(
+            allocation("a", D1, -10, 1),
+            allocation("b", D1, -10, 1),
+            allocation("b", D2, 10, 2),
+        ),
     )
     stored = write_run_result(tmp_path / "runs", replace(PERSISTED_RESULT, tables=tables))
     return stored.run_dir
+
+
+MARKS: Final = {AAA: Decimal("10.000000")}
+DIVIDENDS: Final = {(D3, AAA): Decimal("0.100000")}
 
 
 def test_a_tie_in_the_borrow_split_goes_to_the_first_intent_in_key_order(
     tmp_path: Path,
 ) -> None:
     # 0.05 over two shorts of 10 each: 0.025 each, rounded down 0.02 and 0.02; the one
-    # remaining cent goes to a (equal fractional parts, key order). Reverse order -> a 0.02.
+    # remaining cent goes to a (equal fractional parts, key order). The dividend: -1.00
+    # each. Wrong variants: ties in reverse order -> a 0.02, b 0.03; holdings counted up
+    # to d3, the line's own session, so b's buy-back counts -> a 0.05 and -2.00, b none.
     run_dir = two_shorts_run(tmp_path)
 
-    analyse_run(run_dir, {AAA: Decimal("10.000000")}, {})
+    analyse_run(run_dir, MARKS, DIVIDENDS)
 
-    assert [(r.intent_id, r.borrow, r.pnl) for r in read_trades(run_dir)] == [
-        ("a", Decimal("0.03"), Decimal("-0.030000")),
-        ("b", Decimal("0.02"), Decimal("-0.020000")),
+    assert [(r.intent_id, r.borrow, r.dividends, r.pnl) for r in read_trades(run_dir)] == [
+        ("a", Decimal("0.03"), Decimal("-1.00"), Decimal("-1.030000")),
+        ("b", Decimal("0.02"), Decimal("-1.00"), Decimal("-1.020000")),
     ]
 
 
 def test_trades_that_do_not_reconcile_fail_the_analysis(tmp_path: Path) -> None:
-    # One cent more cash than the bookings explain: total net PnL -0.04, trades -0.05.
-    run_dir = two_shorts_run(tmp_path, last_cash="1199.96")
+    # One cent more cash than the bookings explain: total net PnL -2.04, trades -2.05.
+    run_dir = two_shorts_run(tmp_path, last_cash="1097.96")
 
     with pytest.raises(AnalysisError, match="does not reconcile with the total net PnL"):
-        analyse_run(run_dir, {AAA: Decimal("10.000000")}, {})
+        analyse_run(run_dir, MARKS, DIVIDENDS)
 
 
 def test_a_passed_mark_that_differs_from_the_ledger_fails_the_analysis(tmp_path: Path) -> None:
@@ -256,4 +276,19 @@ def test_a_passed_mark_that_differs_from_the_ledger_fails_the_analysis(tmp_path:
     with pytest.raises(
         AnalysisError, match=re.escape("the mark of AAA at 2026-03-04 is 10.000000 in the ledger")
     ):
-        analyse_run(run_dir, {AAA: Decimal("10.010000")}, {})
+        analyse_run(run_dir, {AAA: Decimal("10.010000")}, DIVIDENDS)
+
+
+def test_a_passed_dividend_that_differs_from_the_dividend_line_fails_the_analysis(
+    tmp_path: Path,
+) -> None:
+    run_dir = two_shorts_run(tmp_path)
+
+    with pytest.raises(
+        AnalysisError,
+        match=re.escape(
+            "the dividend line of AAA at 2026-03-04 has cash per share 0.100000, the passed "
+            "dividend 0.200000"
+        ),
+    ):
+        analyse_run(run_dir, MARKS, {(D3, AAA): Decimal("0.200000")})
