@@ -30,8 +30,10 @@ import pytest
 from numpy.typing import NDArray
 
 from tests.pair_selection_support import (
+    ModelParams,
     WindowedRefit,
     WindowSpec,
+    design_bars,
     selected_pairs,
     windowed_levels_at,
     windowed_logs,
@@ -42,12 +44,12 @@ from tests.test_pair_selection import (
     ELIGIBLE,
     FACTOR,
     MODEL,
-    PAIRS,
     SESSIONS,
     Traced,
     approx,
     params,
     refit_rows,
+    selection,
     signals,
     traced_run,
 )
@@ -77,6 +79,8 @@ def assert_run_follows_the_windowed_model(
     spec: WindowSpec,
     max_p_value: float = 0.05,
     max_pairs: int = 1,
+    eligible: tuple[str, ...] = ELIGIBLE,
+    model_params: ModelParams = MODEL,
 ) -> dict[str, int]:
     """Every refit call's `cointegration`, `fit` and `factor_fit` records and every decision's
     `signal` and `levels` records equal the windowed model's, as in
@@ -84,6 +88,7 @@ def assert_run_follows_the_windowed_model(
     refit and the windows: None values for an instrument that is not a participant and for a
     pair with a leg that is not, and for a level outside its window. Returns the counts of
     what the run held."""
+    pairs = list(combinations(eligible, 2))
     by_session = refit_rows(traced)
     fits: dict[Session, list[dict[str, Any]]] = {}
     for fit_row in traced.trace["fit"]:
@@ -94,11 +99,11 @@ def assert_run_follows_the_windowed_model(
     counts = {"adopted": 0, "not_adopted": 0, "z_scores": 0, "partial": 0}
     states: list[tuple[Session, WindowedRefit, tuple[int, ...]]] = []
     for session, rows in by_session.items():
-        model = windowed_model_refit(closes, SESSIONS.index(session), MODEL, spec)
-        assert [(r["first_leg"], r["second_leg"]) for r in rows] == list(PAIRS)
+        model = windowed_model_refit(closes, SESSIONS.index(session), model_params, spec)
+        assert [(r["first_leg"], r["second_leg"]) for r in rows] == [tuple(p) for p in pairs]
         fit_rows, records = fits[session], factor_fits[session]
-        assert [(r["first_leg"], r["second_leg"]) for r in fit_rows] == list(PAIRS)
-        assert [(r["instrument"], r["factor"]) for r in records] == [(e, FACTOR) for e in ELIGIBLE]
+        assert [(r["first_leg"], r["second_leg"]) for r in fit_rows] == [tuple(p) for p in pairs]
+        assert [(r["instrument"], r["factor"]) for r in records] == [(e, FACTOR) for e in eligible]
         if model is None:
             counts["not_adopted"] += 1
             assert all(r["fit_id"] is None and r["selected"] is False for r in rows)
@@ -110,9 +115,9 @@ def assert_run_follows_the_windowed_model(
         selected = selected_pairs(model.tests, max_p_value, max_pairs)
         states.append((session, model, selected))
         counts["adopted"] += 1
-        counts["partial"] += len(model.participants) < len(ELIGIBLE)
+        counts["partial"] += len(model.participants) < len(eligible)
         assert {r["fit_id"] for r in rows} == {f"pair_selection-{session.isoformat()}"}
-        assert [r["selected"] for r in rows] == [k in selected for k in range(len(PAIRS))]
+        assert [r["selected"] for r in rows] == [k in selected for k in range(len(pairs))]
         for row, test in zip(rows, model.tests, strict=True):
             if test is None:
                 assert all(
@@ -145,17 +150,17 @@ def assert_run_follows_the_windowed_model(
         levels.setdefault(row["session"], []).append(row)
     signal_rows = signals(traced)
     decisions = sorted({session for session, _ in signal_rows})
-    assert len(signal_rows) == len(decisions) * len(PAIRS)
-    logs, inside, valid = windowed_logs(closes, MODEL, spec)
+    assert len(signal_rows) == len(decisions) * len(pairs)
+    logs, inside, valid = windowed_logs(closes, model_params, spec)
     for session in decisions:
         current = [state for state in states if state[0] <= session]
         pair_state = current[-1] if current else None
         d = SESSIONS.index(session)
         decision_levels = levels[session]
-        assert [r["instrument"] for r in decision_levels] == list(ELIGIBLE)
-        expected_levels: list[float | None] = [None] * len(ELIGIBLE)
+        assert [r["instrument"] for r in decision_levels] == list(eligible)
+        expected_levels: list[float | None] = [None] * len(eligible)
         if pair_state is not None and valid[d]:
-            values = windowed_levels_at(closes, pair_state[1], MODEL, spec, d)
+            values = windowed_levels_at(closes, pair_state[1], model_params, spec, d)
             for p, k in enumerate(pair_state[1].participants):
                 expected_levels[k] = float(values[p]) if np.isfinite(values[p]) else None
         for k, record in enumerate(decision_levels):
@@ -170,7 +175,7 @@ def assert_run_follows_the_windowed_model(
                 assert record["cumulative_residual_return"] is None
             else:
                 assert record["cumulative_residual_return"] == approx(level)
-        for k, pair in enumerate(PAIRS):
+        for k, pair in enumerate(pairs):
             row = signal_rows[(session, pair)]
             is_selected = pair_state is not None and k in pair_state[2]
             assert row["fit_session"] == (pair_state[0] if is_selected and pair_state else None)
@@ -178,16 +183,16 @@ def assert_run_follows_the_windowed_model(
                 assert row["z_score"] is None
                 continue
             assert pair_state is not None
-            values = windowed_levels_at(closes, pair_state[1], MODEL, spec, d)
+            values = windowed_levels_at(closes, pair_state[1], model_params, spec, d)
             if not np.isfinite(values).all():
                 # A leg of the pair outside its window has no level; the other levels may.
-                i, j = (ELIGIBLE.index(x) for x in pair)
+                i, j = (eligible.index(x) for x in pair)
                 legs = [pair_state[1].participants.index(i), pair_state[1].participants.index(j)]
                 if not np.isfinite(values[legs]).all():
                     assert row["z_score"] is None
                     continue
             counts["z_scores"] += 1
-            z = windowed_z_score(closes, pair_state[1], spec, k, d)
+            z = windowed_z_score(closes, pair_state[1], spec, k, d, eligible, model_params)
             assert row["z_score"] == approx(z)
     return counts
 
@@ -198,18 +203,20 @@ def windowed_z_score(
     spec: WindowSpec,
     pair: int,
     row: int,
+    eligible: tuple[str, ...],
+    model_params: ModelParams,
 ) -> float:
     """The z-score of candidate pair `pair` at `row` under the refit's frozen mean and
     standard deviation, from the windowed levels of its two legs."""
-    i, j = (refit.participants.index(x) for x in _legs_of(pair))
+    i, j = (refit.participants.index(x) for x in _legs_of(pair, eligible))
     test, moments = refit.tests[pair], refit.moments[pair]
     assert test is not None and moments is not None
-    levels = windowed_levels_at(closes, refit, MODEL, spec, row)
+    levels = windowed_levels_at(closes, refit, model_params, spec, row)
     return float((levels[i] - test.hedge_ratio * levels[j] - moments[0]) / moments[1])
 
 
-def _legs_of(pair: int) -> tuple[int, int]:
-    return list(combinations(range(len(ELIGIBLE)), 2))[pair]
+def _legs_of(pair: int, eligible: tuple[str, ...]) -> tuple[int, int]:
+    return list(combinations(range(len(eligible)), 2))[pair]
 
 
 def open_references(traced: Traced) -> list[dict[str, Any]]:
@@ -223,18 +230,24 @@ def open_references(traced: Traced) -> list[dict[str, Any]]:
 
 
 def assert_references_follow_the_model(
-    traced: Traced, closes: Mapping[str, NDArray[np.float64]], spec: WindowSpec
+    traced: Traced,
+    closes: Mapping[str, NDArray[np.float64]],
+    spec: WindowSpec,
+    eligible: tuple[str, ...] = ELIGIBLE,
+    model_params: ModelParams = MODEL,
 ) -> int:
     """Each `open`'s strategy reference holds the constants and loadings of its legs under the
     model of its refit session, at the participant position of each leg."""
     references = open_references(traced)
     for reference in references:
         refit_session = date.fromisoformat(reference["refit_session"])
-        model = windowed_model_refit(closes, SESSIONS.index(Session(refit_session)), MODEL, spec)
+        model = windowed_model_refit(
+            closes, SESSIONS.index(Session(refit_session)), model_params, spec
+        )
         assert model is not None
-        assert set(reference["legs"]) <= set(ELIGIBLE)
+        assert set(reference["legs"]) <= set(eligible)
         for leg, values in reference["legs"].items():
-            p = model.participants.index(ELIGIBLE.index(leg))
+            p = model.participants.index(eligible.index(leg))
             assert values["constant"] == approx(model.constants[p])
             assert values["loadings"] == {FACTOR: approx(model.loadings[p][0])}
     return len(references)
@@ -582,3 +595,76 @@ def test_a_last_session_closes_the_intents_and_ends_the_participation(
         if r.lifecycle.value == "open" and r.session >= cutoff:
             assert "AA" not in json.loads(r.strategy_reference or "{}")["legs"]
     assert assert_references_follow_the_model(e1, e1_closes, E1) > 0
+
+
+# --- T10: a gap in an instrument that is inside its window but not yet a participant -----
+#
+# J1 with MM also missing in rows 120..122, inside MM's window (it has listed at row 100) and
+# before MM joins (R = 164). The validity mask is one over every factor and every eligible
+# instrument inside its window (D3 on #395), at a refit and at a decision alike: rows 120..122
+# are invalid for every pair, so no z-score there, and the returns of the legs between the
+# valid rows 119 and 123 are one multi-session return, in the levels of every later decision.
+# A mask over the participants and the factors only gives the legs three more returns and the
+# sessions 120..122 a z-score.
+
+
+@pytest.fixture(scope="module")
+def j3_closes(j1_closes: dict[str, NDArray[np.float64]]) -> dict[str, NDArray[np.float64]]:
+    closes = {k: v.copy() for k, v in j1_closes.items()}
+    closes["MM"][120:123] = np.nan
+    return closes
+
+
+def test_a_gap_in_a_non_participant_inside_its_window_voids_the_session_for_every_pair(
+    tmp_path: Path, j3_closes: dict[str, NDArray[np.float64]]
+) -> None:
+    result = traced_run(tmp_path / "data", j3_closes, params())
+    spec = WindowSpec({}, {})
+    counts = assert_run_follows_the_windowed_model(result, j3_closes, spec)
+    assert counts["partial"] > 0 and counts["z_scores"] > 0
+    rows = [r for r in result.trace["signal"] if r["session"] in SESSIONS[120:123]]
+    assert rows and all(r["z_score"] is None for r in rows)
+    assert assert_references_follow_the_model(result, j3_closes, spec) > 0
+
+
+# --- T11: a non-participant before the participants -----------------------------------------
+#
+# Four eligible instruments (XX, ZZ, AA, MM), XX listed at row 150: it takes part in no refit
+# (R <= 199, a window start of 150 needs R >= 211), so the participants ZZ, AA, MM are at
+# positions 0..2 of the fit and the eligible indices 1..3. A position taken as the eligible
+# index is in range for the pairs of ZZ and AA (it reads AA and MM): the factor fit records and
+# the opens' strategy references then hold another instrument's values.
+
+E4: Final = ("XX", "ZZ", "AA", "MM")
+MODEL4: Final = ModelParams(
+    eligible=E4,
+    factors=(FACTOR,),
+    factor_lookback=60,
+    factor_min_observations=40,
+    half_life=30,
+    hedge_lookback=61,
+    hedge_min_observations=40,
+    lags=1,
+)
+
+
+def test_a_non_participant_before_the_participants_leaves_their_positions_alone(
+    tmp_path: Path,
+) -> None:
+    closes = closes_copy()
+    extra = design_bars(SESSIONS, ("XX", "Y1", "Y2"), FACTOR, seed=2)
+    closes["XX"] = extra["XX"].copy()
+    closes["XX"][:150] = np.nan
+    strategy_params = params(
+        pair_selection=selection(eligible=list(E4), max_pairs=2),
+    )
+    result = traced_run(tmp_path / "data", closes, strategy_params, instruments=(*E4, FACTOR))
+    spec = WindowSpec({}, {})
+    counts = assert_run_follows_the_windowed_model(
+        result, closes, spec, max_pairs=2, eligible=E4, model_params=MODEL4
+    )
+    assert counts["adopted"] > 0 and counts["partial"] == counts["adopted"]
+    opens = assert_references_follow_the_model(
+        result, closes, spec, eligible=E4, model_params=MODEL4
+    )
+    assert opens > 0

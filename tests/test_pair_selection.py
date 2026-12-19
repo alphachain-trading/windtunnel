@@ -165,12 +165,13 @@ def traced_run(
     end: int = 199,
     kinds: frozenset[str] = TRACE,
     dividends: Sequence[Dividend] = (),
+    instruments: tuple[str, ...] = (*ELIGIBLE, FACTOR),
 ) -> Traced:
     snapshot_id = build_snapshot(
         data_root / "snapshots", SESSIONS, bars_of(SESSIONS, closes), dividends
     )
     run_dir = run(
-        config(snapshot_id, strategy_params, end), data_root=data_root, trace=kinds
+        config(snapshot_id, strategy_params, end, instruments), data_root=data_root, trace=kinds
     ).run_dir
     return Traced(
         read_run_result(run_dir).tables,
