@@ -32,8 +32,9 @@ removed.
 9. Money is `Decimal`; products are exact; round only where an ADR says, with its scale and
    mode, and never with a rounding `quantize` in a context that traps `Inexact`.
 10. A rounded total is apportioned by the largest-remainder method, ties in processing
-    order: the shares add up exactly and none is negative. Never "the last takes the
-    difference".
+    order: the shares add up exactly and none has a sign its exact share lacks (a
+    non-negative total split by non-negative weights gives no negative share). Never "the
+    last takes the difference".
 11. A float enters exact arithmetic only through the conversion an ADR names:
     `price_from_float` for prices (ADR 0006), its stored decimal form
     (`Fraction(repr(f))`) for the scale factor (ADR 0003, ADR 0005); never through a
