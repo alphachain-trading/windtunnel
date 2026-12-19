@@ -9,18 +9,19 @@ limits the rate, run the demo again: the download cache resumes where it stopped
 data stays local and is for personal use only. Do not share or publish it. The demo uses
 the normal data root. Its snapshot and its download cache are kept. It runs no strategy.
 
-Selection rule. For each of the 11 SPDR sector ETFs, the ten largest holdings with the
-filing's asset category `EC` (equity common), by percentage of net assets, as reported in
-its Form N-PORT for the period ending 2025-12-31 (SEC EDGAR, the accession in each block
-below), one line per issuer and share class as reported. Ties would be broken by the larger
-market value; none occurs (equal values at two decimals, for example XLC ranks 7 and 8,
-differ in the filing's full precision). Tickers are spelled as Yahoo knows them. The share
-classes are derived from the CUSIPs, the filings name only the issuers. Alphabet has two
-lines in XLC, class A `GOOGL` and class C `GOOG`, so XLC has ten lines from nine issuers.
-Berkshire Hathaway class B is `BRK-B` on Yahoo (`BRK.B` in holdings files). The fund names
-are those of the filings, "State Street <Sector> Select Sector SPDR ETF"; "SPDR sector
-ETFs" is the collective term here. Per ETF, the ten tickers in rank order with their share
-of net assets in percent:
+Selection rule. For each of the 11 SPDR sector ETFs, the ten largest issuers still listed
+at the snapshot's end, among the holdings with the filing's asset category `EC` (equity
+common), by percentage of net assets, as reported in its Form N-PORT for the period ending
+2025-12-31 (SEC EDGAR, the accession in each block below). Each issuer counts once, with
+its largest line: Alphabet has two lines in XLC, class A and class C, and only class A
+`GOOGL` is chosen. Ties would be broken by the larger market value; none occurs (equal
+values at two decimals, for example XLC ranks 6 and 7, differ in the filing's full
+precision). Tickers are spelled as Yahoo knows them. The share classes are derived from
+the CUSIPs, the filings name only the issuers. Berkshire Hathaway class B is `BRK-B` on
+Yahoo (`BRK.B` in holdings files). The fund names are those of the filings, "State Street
+<Sector> Select Sector SPDR ETF"; "SPDR sector ETFs" is the collective term here. Per ETF,
+the ten tickers in rank order with their
+share of net assets in percent:
 
 XLB Materials (accession 0001410368-26-020021):
   LIN 13.81, NEM 7.56, CRH 5.80, SHW 5.18, FCX 5.06,
@@ -28,9 +29,11 @@ XLB Materials (accession 0001410368-26-020021):
   Together 59.8 %; next: Vulcan Materials 4.20 %.
 
 XLC Communication Services (accession 0001410368-26-020123):
-  META 19.75, GOOGL 10.63, GOOG 8.52, NFLX 5.46, CMCSA 4.82,
-  DIS 4.65, TTWO 4.62, TMUS 4.62, VZ 4.53, T 4.53.
-  Together 72.1 %; next: Electronic Arts 4.46 %.
+  META 19.75, GOOGL 10.63, NFLX 5.46, CMCSA 4.82, DIS 4.65,
+  TTWO 4.62, TMUS 4.62, VZ 4.53, T 4.53, OMC 3.31.
+  Together 66.9 %; next: Live Nation Entertainment 2.89 %.
+  Electronic Arts (4.46 %) and Warner Bros. Discovery (4.34 %) rank above OMC but were
+  delisted in 2026.
 
 XLE Energy (accession 0001410368-26-019987):
   XOM 23.70, CVX 17.60, COP 7.06, WMB 4.58, SLB 4.09,
@@ -81,13 +84,14 @@ Each stock is in exactly one top ten. The 11 ETFs are the sector factors, SPY is
 market factor.
 
 Listing and calendar: the stocks are listed on NYSE or Nasdaq, SPY and the 11 ETFs on NYSE
-Arca. Each stock is on NYSE or Nasdaq today. Each was on NYSE or Nasdaq in the first annual
-report filed from 2010 on, or from its listing on. For LIN, GOOGL, GOOG, DIS, XOM, ETN and
-AVGO that report is a predecessor registrant's. A few stocks were also listed abroad then,
-for example on the London Stock Exchange. The ticker is the US line. Only the two ends of
-the range were checked, not the listing history between them. All instruments are
-requested on the XNYS calendar. NYSE, Nasdaq and NYSE Arca share its sessions and time
-zone. The request's `exchange` names that calendar, not a listing venue. Its sessions and
+Arca. Each stock is on NYSE or Nasdaq today. Each stock except OMC was on NYSE or Nasdaq
+in the first annual report filed from 2010 on, or from its listing on. OMC's report was
+not checked. For LIN, GOOGL, DIS, XOM, ETN and AVGO that report is a predecessor
+registrant's. A few stocks were also listed abroad then, for example on the London Stock
+Exchange. The ticker is the US line. Otherwise only the two ends of the range were
+checked, not the listing history between them. All instruments are requested on the XNYS
+calendar. NYSE, Nasdaq and NYSE Arca share its sessions and time zone. The request's
+`exchange` names that calendar, not a listing venue. Its sessions and
 time zone must fit every ticker, wherever it is listed.
 
 Sessions: 4267, from 2010-01-04 to 2026-12-18, the last session that had closed when the
@@ -105,10 +109,10 @@ Known limits:
   and Ross (1992), "Survivorship bias in performance studies", Review of Financial Studies
   5(4)).
 - Static sector membership. Each stock counts in its 2025 sector for the whole history.
-  Real estate was in Financials until the GICS change of September 2016, META and
-  GOOGL/GOOG were outside Communication Services before September 2018, and V and MA were
-  Information Technology before the 2023 GICS change. Sector migration is not observable
-  with this snapshot.
+  Real estate was in Financials until the GICS change of September 2016, META and GOOGL,
+  for example, were outside Communication Services before September 2018, and V and MA
+  were Information Technology before the 2023 GICS change. Sector migration is not
+  observable with this snapshot.
 - The ten stocks are a large share of their sector factor, from 38.9 % (XLI) to 75.6 %
   (XLE) of net assets on 2025-12-31, so their loadings on it are inflated.
 - Yahoo records some distributions as stock splits, for example XLF's real-estate
@@ -139,7 +143,7 @@ from windtunnel.snapshot import (
 # groups. The request sorts the instruments.
 HOLDINGS: dict[str, tuple[str, ...]] = {
     "XLB": ("LIN", "NEM", "CRH", "SHW", "FCX", "ECL", "APD", "CTVA", "MLM", "NUE"),
-    "XLC": ("META", "GOOGL", "GOOG", "NFLX", "CMCSA", "DIS", "TTWO", "TMUS", "VZ", "T"),
+    "XLC": ("META", "GOOGL", "NFLX", "CMCSA", "DIS", "TTWO", "TMUS", "VZ", "T", "OMC"),
     "XLE": ("XOM", "CVX", "COP", "WMB", "SLB", "EOG", "KMI", "PSX", "VLO", "MPC"),
     "XLF": ("BRK-B", "JPM", "V", "MA", "BAC", "WFC", "GS", "MS", "C", "AXP"),
     "XLI": ("GE", "CAT", "RTX", "GEV", "BA", "UBER", "UNP", "HON", "ETN", "DE"),
