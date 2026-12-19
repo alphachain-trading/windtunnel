@@ -447,10 +447,11 @@ def _assert_the_sector_run_shows_the_cells(run_dir: Path, namespace: dict[str, A
 PREPARATIONS: dict[str, Callable[[Path, Path, pytest.MonkeyPatch], pa.Table]] = {
     "yfinance_snapshot": _prepare_yfinance_snapshot,
     "financials_snapshot": _prepare_yfinance_snapshot,
+    "sectors_snapshot": _prepare_yfinance_snapshot,
 }
 
 # Demos that build a snapshot and execute no run.
-SNAPSHOT_ONLY = frozenset({"yfinance_snapshot", "financials_snapshot"})
+SNAPSHOT_ONLY = frozenset({"yfinance_snapshot", "financials_snapshot", "sectors_snapshot"})
 
 
 @dataclass(frozen=True, slots=True)
