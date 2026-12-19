@@ -45,6 +45,14 @@ a valid close and whatever the z-score, since a `close` needs no price. It never
 an `open`, and opens nothing on a pair while an intent on that pair is active; the unwind
 of one intent blocks only its own pair (#319).
 
+End of eligibility (#395; D1.4, D3.1 on #390): `decide` gets the instruments `ended`, those
+whose eligibility window's last session is at or before the decision session (module
+`eligibility_windows`). An active intent with a leg in `ended` gets a `close` with exit reason
+`end_of_eligibility` unless a `close` of it was sent already (then the unwind's resend, reason
+`unwind`), also when a leg of its `open` expired, and before the z-score exit and the exit
+specs. A pair with a leg in `ended` opens nothing: with the entry rule firing, the `signal`
+record has `blocked` `end_of_eligibility`.
+
 Exits (#193; D3 to D9 on #189): at a decision with an active intent, an intent being
 unwound gets only the unwind's `close`; otherwise the z-score exit, which needs a valid
 close and has no cooldown; otherwise the exit specs in array order (module `exits`), the
@@ -55,8 +63,9 @@ pairs are not blocked (#319); a refit that keeps the previous state does not lif
 `close` sent again by the unwind keeps it.
 
 Exit reasons (#224): a `close` states `z_score_exit` for the z-score exit, the kind of the
-exit spec that fired (`time_stop`), or `unwind` for every `close` the unwind policy sends,
-including one sent again.
+exit spec that fired (`time_stop`), `end_of_eligibility` for the first `close` of an intent
+on an instrument at its last session or later (#395), or `unwind` for every `close` the
+unwind policy sends, including one sent again.
 
 Trace kind `fit` (#226; D3 on #236), declared by every user, with its builder `fit_record`:
 one record per refit call and candidate pair, valid or not, in candidate-pair order. Its
@@ -77,8 +86,10 @@ selected); `z_score`, `mean` and `standard_deviation`, the z-score of the decisi
 under the current fitted state (the entry rule's) and the mean and standard deviation it
 used; `side`,
 `long` or `short` if the entry rule fires, i.e. every entry condition passes; `blocked`, set
-exactly when `side` is set and the decision opened nothing: `unwind`, `active_intent` or
-`cooldown`, in that precedence; `exit_z_score`, the z-score under the active intent's fitted
+exactly when `side` is set and the decision opened nothing: `unwind`, `active_intent`,
+`end_of_eligibility` or `cooldown`, in that precedence (a decision that closes an intent with
+`end_of_eligibility` has an active intent, so it is `unwind` for an intent being unwound,
+otherwise `active_intent`); `exit_z_score`, the z-score under the active intent's fitted
 state, None without an active intent, while it is unwound, or without a z-score; `action`,
 `open`, `close` or `none`.
 The entry z-score is computed also while an intent is active, during the cooldown and
@@ -141,6 +152,7 @@ from windtunnel.strategy_interface import (
 # The exit reasons of the z-score exit and of the unwind; an exit spec's is its kind.
 _Z_SCORE_EXIT: Final = "z_score_exit"
 _UNWIND: Final = "unwind"
+_END_OF_ELIGIBILITY: Final = "end_of_eligibility"
 _OLS: Final = "ols"
 # The fit name of the level fit: the name of its parameter group (glossary: Fit).
 HEDGE: Final = "hedge"
@@ -472,6 +484,21 @@ class _Unwind:
 
 
 @dataclass(frozen=True, slots=True)
+class _EndOfEligibility:
+    """A leg of the active intent's pair reached its last session: its first `close` states
+    `end_of_eligibility`. `unwinding` tells whether a leg of its `open` expired, which only
+    decides the `blocked` value of the `signal` record."""
+
+    intent_id: str
+    unwinding: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _EndedBlock:
+    """A leg of the pair is at or after its last session, which suppresses an entry."""
+
+
+@dataclass(frozen=True, slots=True)
 class _ZScoreExit:
     """The z-score exit closes the active intent."""
 
@@ -508,7 +535,14 @@ class _NoAction:
 
 # Which rule acted at a decision; its evaluation changes no state (D2 on #225).
 type _Evaluation[F: FittedState] = (
-    _Unwind | _ZScoreExit | _ExitSpec | _Entry[F] | _CooldownBlock | _NoAction
+    _Unwind
+    | _EndOfEligibility
+    | _ZScoreExit
+    | _ExitSpec
+    | _Entry[F]
+    | _EndedBlock
+    | _CooldownBlock
+    | _NoAction
 )
 
 
@@ -571,8 +605,12 @@ class PairSignal[F: FittedState]:
         if fitted is not None:
             self._fitted = {state.pair: state for state in fitted}
 
-    def decide(self, ctx: DecisionContext, levels_of: LevelsOf[F]) -> Sequence[Intent]:
-        """The intents of a decision, the pairs' in candidate-pair order. `levels_of` gives
+    def decide(
+        self, ctx: DecisionContext, levels_of: LevelsOf[F], ended: frozenset[Instrument]
+    ) -> Sequence[Intent]:
+        """The intents of a decision, the pairs' in candidate-pair order. `ended` holds the
+        instruments at or after their last session (module `eligibility_windows`; empty for a
+        strategy without eligibility windows). `levels_of` gives
         both legs' levels over the last n + 1 calendar sessions (`sessions`) up to and
         including the decision session under a fitted state, and their validity; it is
         called at most twice per pair: under the pair's current fitted state, if there is
@@ -588,7 +626,7 @@ class PairSignal[F: FittedState]:
         assert active.keys() <= set(self._pairs)
         intents: list[Intent] = []
         for pair in self._pairs:
-            intents.extend(self._decide_pair(ctx, pair, active.get(pair, ()), levels_of))
+            intents.extend(self._decide_pair(ctx, pair, active.get(pair, ()), levels_of, ended))
         return intents
 
     def _decide_pair(
@@ -597,6 +635,7 @@ class PairSignal[F: FittedState]:
         pair: Pair,
         active: Sequence[IntentBookEntry],
         levels_of: LevelsOf[F],
+        ended: frozenset[Instrument],
     ) -> Sequence[Intent]:
         """The decision on one candidate pair, from the active intents it holds."""
         # At most one per pair: no open on a pair while an intent on it is active (D4 on
@@ -617,7 +656,7 @@ class PairSignal[F: FittedState]:
         exit_z = None
         if entry is not None and not unwinding:
             exit_z = self._z(self._opened[entry.intent_id].fitted, levels_of)
-        evaluation = self._evaluate(ctx, pair, entry, unwinding, entry_z, conditions, exit_z)
+        evaluation = self._evaluate(ctx, pair, entry, unwinding, entry_z, conditions, exit_z, ended)
         intents = self._emit(ctx.session, evaluation)
         self._record(ctx, pair, entry, entry_z, conditions, exit_z, evaluation, intents)
         return intents
@@ -655,16 +694,26 @@ class PairSignal[F: FittedState]:
         entry_z: _ZScore | None,
         conditions: EntryEvaluation | None,
         exit_z: _ZScore | None,
+        ended: frozenset[Instrument],
     ) -> _Evaluation[F]:
         """Which rule acts at the decision on `pair`, from its active intent, whether it is
         being unwound, the entry z-score under the pair's current fitted state, the entry
-        conditions evaluated on it and the exit z-score under the active intent's; changes
-        no state (D2 on #225)."""
+        conditions evaluated on it, the exit z-score under the active intent's and the
+        instruments at or after their last session; changes no state (D2 on #225).
+
+        An active intent: the unwind's resend (a `close` was sent, strength None) first, then
+        the end of eligibility of a leg of the intent's pair, then the unwind of an expired
+        `open` leg, then the exits (#395)."""
         if entry is not None:
+            resent = entry.strength is None
+            if unwinding and resent:
+                return _Unwind(entry.intent_id)
+            if not ended.isdisjoint(self._opened[entry.intent_id].fitted.pair):
+                return _EndOfEligibility(entry.intent_id, unwinding)
             if unwinding:
                 return _Unwind(entry.intent_id)
             return self._evaluate_exit(ctx, entry, exit_z)
-        return self._evaluate_entry(pair, entry_z, conditions)
+        return self._evaluate_entry(pair, entry_z, conditions, ended)
 
     def _z_before(
         self,
@@ -712,14 +761,20 @@ class PairSignal[F: FittedState]:
         return _ExitSpec(entry.intent_id, fired)
 
     def _evaluate_entry(
-        self, pair: Pair, z: _ZScore | None, conditions: EntryEvaluation | None
+        self,
+        pair: Pair,
+        z: _ZScore | None,
+        conditions: EntryEvaluation | None,
+        ended: frozenset[Instrument],
     ) -> _Evaluation[F]:
-        """The cooldown, then the entry rule: every entry condition passes on `z`, the
-        z-score under the pair's current fitted state, with the side the `z_threshold`
-        gives."""
+        """The end of eligibility of a leg, then the cooldown, then the entry rule: every
+        entry condition passes on `z`, the z-score under the pair's current fitted state, with
+        the side the `z_threshold` gives."""
         fitted = self._fitted.get(pair)
         if fitted is None:
             return _NoAction()
+        if not ended.isdisjoint(pair):
+            return _EndedBlock()
         stopped_on = self._cooldown_session.get(pair)
         if stopped_on is not None and fitted.refit_session <= stopped_on:
             return _CooldownBlock()
@@ -737,6 +792,8 @@ class PairSignal[F: FittedState]:
         match evaluation:
             case _Unwind(intent_id):
                 return (CloseIntent(intent_id, _UNWIND),)
+            case _EndOfEligibility(intent_id):
+                return (CloseIntent(intent_id, _END_OF_ELIGIBILITY),)
             case _ZScoreExit(intent_id):
                 return (CloseIntent(intent_id, _Z_SCORE_EXIT),)
             case _ExitSpec(intent_id, spec):
@@ -749,7 +806,7 @@ class PairSignal[F: FittedState]:
                 legs = self._legs(long, fitted)
                 reference = fitted.strategy_reference(z.mean, z.standard_deviation)
                 return (OpenIntent(intent_id, legs, 1.0, reference),)
-            case _CooldownBlock() | _NoAction():
+            case _EndedBlock() | _CooldownBlock() | _NoAction():
                 return ()
             case _:
                 assert_never(evaluation)
@@ -798,15 +855,21 @@ def _blocked(evaluation: _Evaluation[Any]) -> str | None:
 
     With the entry rule firing there is a fitted state and a z-score, so without an active
     intent and outside the cooldown the entry acts: `_NoAction` then means an active intent
-    that no exit closes. The precedence unwind, active intent, cooldown is `_evaluate`'s
-    order."""
+    that no exit closes. The precedence unwind, active intent, end of eligibility, cooldown is
+    `_evaluate`'s order; a decision that closes an intent with `end_of_eligibility` has an
+    active intent, so it is `unwind` if the intent is being unwound, otherwise
+    `active_intent`."""
     match evaluation:
         case _Entry():
             return None
         case _Unwind():
             return "unwind"
+        case _EndOfEligibility(unwinding=unwinding):
+            return "unwind" if unwinding else "active_intent"
         case _ZScoreExit() | _ExitSpec() | _NoAction():
             return "active_intent"
+        case _EndedBlock():
+            return _END_OF_ELIGIBILITY
         case _CooldownBlock():
             return "cooldown"
         case _:

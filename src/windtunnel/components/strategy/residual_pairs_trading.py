@@ -648,7 +648,7 @@ class ResidualPairsTrading:
             # The selected pair's two columns.
             return rows[:, list(fitted.columns)], valid
 
-        intents = self._signal.decide(ctx, cumulative_residual_returns_of)
+        intents = self._signal.decide(ctx, cumulative_residual_returns_of, frozenset())
         state = self._factor_state
         # The row under the current `factor_model` fit, the entry z-score's. Without a
         # selected pair (an empty selection) no z-score reads it, so it is computed here.

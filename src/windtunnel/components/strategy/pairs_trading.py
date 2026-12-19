@@ -240,4 +240,5 @@ class PairsTrading:
                 _LEVELS,
                 {"instrument": str(leg), "level": None if np.isnan(level) else float(level)},
             )
-        return self._signal.decide(ctx, lambda _fitted, _sessions: (logs, valid))
+        # No eligibility windows: no instrument has reached a last session (#395).
+        return self._signal.decide(ctx, lambda _fitted, _sessions: (logs, valid), frozenset())
