@@ -536,13 +536,11 @@ class ResidualPairsTrading:
         legs = len(self._eligible)
         common = tuple(range(legs, legs + len(self._common_factors)))
         position = {str(i): k for k, i in enumerate(self._eligible)}
-        group_of: dict[int, int] = {}
+        group_of = {position[i]: g for g, sector in enumerate(groups) for i in sector.instruments}
         built: list[_Group] = []
         next_sector_factor = legs + len(common)
         for g, sector in enumerate(groups):
             members = tuple(position[i] for i in sector.instruments)
-            for m in members:
-                group_of[m] = g
             column = None
             factors = self._common_factors
             if sector.sector_factor is not None:

@@ -477,3 +477,65 @@ def bars_of(
         for session, price in zip(sessions, series.tolist(), strict=True)
         if math.isfinite(price)
     )
+
+
+SECTOR_ELIGIBLE: Final = ("QQ", "ZZ", "AA", "BB", "MM", "NN")
+SECTOR_SPECS: Final = (
+    SectorSpec("tech", "SF1", ("ZZ", "AA", "MM")),
+    SectorSpec("energy", "SF2", ("QQ", "BB", "NN")),
+)
+_SECTOR_LOADINGS: Final = {
+    "ZZ": (1.0, 0.5),
+    "AA": (0.8, 0.7),
+    "MM": (1.2, 0.3),
+    "QQ": (0.9, 0.6),
+    "BB": (1.1, 0.4),
+    "NN": (0.7, 0.8),
+}
+
+
+def sector_design(sessions: tuple[Session, ...], seed: int = 7) -> dict[str, NDArray[np.float64]]:
+    """Closes of six eligible instruments in two sectors, the market factor MKT and the sector
+    factors SF1 and SF2 (#396), no dividends. The residual levels are those of `design_bars`
+    for the sector tech (ZZ, AA, MM; trend T1) and for the sector energy (BB = T2, NN =
+    (T2 - AR(0.3)) / 1.2; trend T2); QQ, listed first and in energy, is cointegrated with the
+    tech instruments' trend T1 (T1 + AR(0.2)), so a test that ignores the sectors selects
+    QQ across them. Each log return is the instrument's loading times the market factor's
+    return and its second loading times its sector factor's return, plus the difference of its
+    residual level."""
+    n = len(sessions)
+    rng = np.random.default_rng(seed)
+    market = 0.0004 + 0.01 * rng.standard_normal(n - 1)
+    sector_returns = {
+        "SF1": 0.008 * rng.standard_normal(n - 1),
+        "SF2": 0.008 * rng.standard_normal(n - 1),
+    }
+    t1 = np.r_[0.0, np.cumsum(0.02 * rng.standard_normal(n - 1))]
+    t2 = np.r_[0.0, np.cumsum(0.02 * rng.standard_normal(n - 1))]
+
+    def ar1(phi: float) -> NDArray[np.float64]:
+        noise = 0.003 * rng.standard_normal(n)
+        out = np.empty(n)
+        out[0] = noise[0]
+        for t in range(1, n):
+            out[t] = phi * out[t - 1] + noise[t]
+        return out
+
+    level = {
+        "ZZ": (t1 - ar1(0.8)) / 0.9,
+        "AA": t1,
+        "MM": (t1 - ar1(0.3)) / 1.2,
+        "BB": t2,
+        "NN": (t2 - ar1(0.3)) / 1.2,
+        "QQ": t1 + ar1(0.2),
+    }
+    out: dict[str, NDArray[np.float64]] = {}
+    for name in SECTOR_ELIGIBLE:
+        sector_factor = "SF1" if name in SECTOR_SPECS[0].instruments else "SF2"
+        on_market, on_sector = _SECTOR_LOADINGS[name]
+        r = on_market * market + on_sector * sector_returns[sector_factor] + np.diff(level[name])
+        out[name] = 100.0 * np.exp(np.r_[0.0, np.cumsum(r)])
+    out["MKT"] = 100.0 * np.exp(np.r_[0.0, np.cumsum(market)])
+    for name, returns in sector_returns.items():
+        out[name] = 50.0 * np.exp(np.r_[0.0, np.cumsum(returns)])
+    return out
