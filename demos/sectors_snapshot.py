@@ -84,15 +84,14 @@ Each stock is in exactly one top ten. The 11 ETFs are the sector factors, SPY is
 market factor.
 
 Listing and calendar: the stocks are listed on NYSE or Nasdaq, SPY and the 11 ETFs on NYSE
-Arca. Each stock is on NYSE or Nasdaq today. Each stock except OMC was on NYSE or Nasdaq
-in the first annual report filed from 2010 on, or from its listing on. OMC's report was
-not checked. For LIN, GOOGL, DIS, XOM, ETN and AVGO that report is a predecessor
-registrant's. A few stocks were also listed abroad then, for example on the London Stock
-Exchange. The ticker is the US line. Otherwise only the two ends of the range were
-checked, not the listing history between them. All instruments are requested on the XNYS
-calendar. NYSE, Nasdaq and NYSE Arca share its sessions and time zone. The request's
-`exchange` names that calendar, not a listing venue. Its sessions and
-time zone must fit every ticker, wherever it is listed.
+Arca. Each stock is on NYSE or Nasdaq today. Each was on NYSE or Nasdaq in the first annual
+report filed from 2010 on, or from its listing on. For LIN, GOOGL, DIS, XOM, ETN and AVGO
+that report is a predecessor registrant's. A few stocks were also listed abroad then, for
+example on the London Stock Exchange. The ticker is the US line. Only the two ends of the
+range were checked, not the listing history between them. All instruments are requested on
+the XNYS calendar. NYSE, Nasdaq and NYSE Arca share its sessions and time zone. The
+request's `exchange` names that calendar, not a listing venue. Its sessions and time zone
+must fit every ticker, wherever it is listed.
 
 Sessions: 4267, from 2010-01-04 to 2026-12-18, the last session that had closed when the
 demo was written. A later end is a new request and builds a new snapshot; edit the date to
