@@ -72,12 +72,11 @@ one record per refit call and candidate pair, valid or not, in candidate-pair or
 fields: `first_leg` and `second_leg`, the candidate pair; `valid`, whether the refit was
 adopted (a valid factor model where there is one and, if it selects pairs, a valid level fit
 of at least one pair, and every other condition of its refit), the same on every record of
-a call (for `ResidualPairsTrading` of a sector: the unit of adoption is the sector, and
-`valid` is the same on the records of a sector within a call); `hedge_ratio`, `mean` and
-`standard_deviation`, the pair's level fit, None if
-`valid` is False or if the refit did not select the pair. A refit that selects no pair is
-adopted (`refit` with no fitted state), so `valid` is True with three None values (ADR
-0010: a refit that keeps the previous fit has `valid` False).
+a call (of a sector, in a strategy with sectors); `hedge_ratio`, `mean` and
+`standard_deviation`, the pair's level fit, None if `valid` is False or if the refit did not
+select the pair. A refit that selects no pair is adopted (`refit` with no fitted state), so
+`valid` is True with three None values (ADR 0010: a refit that keeps the previous fit has
+`valid` False).
 
 Trace kind `signal` (#226; D12 on #220), declared by every user: one record per decision and
 candidate pair, in candidate-pair order, written after the pair's intents are fixed, with the

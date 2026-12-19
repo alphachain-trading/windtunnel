@@ -37,11 +37,10 @@ _KEYS: Final = frozenset({"name", "sector_factor", "instruments"})
 
 @dataclass(frozen=True, slots=True)
 class Sector:
-    """A sector, or the one group of all eligible instruments of a strategy without sectors
-    (`sector_factor` None, `name` empty): its instruments in `eligible` order."""
+    """A sector: its name, its sector factor and its instruments in `eligible` order."""
 
     name: str
-    sector_factor: str | None
+    sector_factor: str
     instruments: tuple[str, ...]
 
 
@@ -54,29 +53,24 @@ class Sectors:
     def normalized(self) -> tuple[Mapping[str, ParamValue], ...]:
         """The parameter in its normalized form: the sectors sorted by name, each with its
         instruments in `eligible` order."""
-        # A sector of the parameter has a sector factor; only the group of a strategy without
-        # sectors has none.
         return tuple(
             {
                 "name": s.name,
-                "sector_factor": str(s.sector_factor),
+                "sector_factor": s.sector_factor,
                 "instruments": s.instruments,
             }
             for s in self.sectors
         )
 
-    def groups(self, eligible: Sequence[str]) -> tuple[Sector, ...]:
-        """The sectors, or without sectors one group of all `eligible` instruments."""
-        return self.sectors or (Sector("", None, tuple(eligible)),)
-
     def candidate_pairs(self, eligible: Sequence[str]) -> tuple[tuple[int, int], ...]:
         """The candidate pairs as indices into `eligible`: every two instruments of one
-        group, in lexicographic order of the indices (the earlier one the first leg)."""
-        group_of = {i: k for k, g in enumerate(self.groups(eligible)) for i in g.instruments}
+        sector (without sectors, of all `eligible`), in lexicographic order of the indices
+        (the earlier one the first leg)."""
+        sector_of = {i: k for k, s in enumerate(self.sectors) for i in s.instruments}
         return tuple(
             (a, b)
             for a, b in combinations(range(len(eligible)), 2)
-            if group_of[eligible[a]] == group_of[eligible[b]]
+            if not self.sectors or sector_of[eligible[a]] == sector_of[eligible[b]]
         )
 
 

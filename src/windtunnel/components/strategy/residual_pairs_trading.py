@@ -198,7 +198,7 @@ from windtunnel.components.strategy.pair_signal import (
     pair_trace_kinds,
     z_score_param,
 )
-from windtunnel.components.strategy.sectors import Sector, Sectors, sectors_param
+from windtunnel.components.strategy.sectors import Sectors, sectors_param
 from windtunnel.kernel import (
     Instrument,
     ParamValue,
@@ -354,8 +354,8 @@ class _Masked:
 
 @dataclass(frozen=True, slots=True)
 class _Group:
-    """A sector, or the one group of a strategy without sectors: the unit of mask, factor fit
-    and adoption (glossary: Sector).
+    """A sector, or the one group of all eligible instruments of a strategy without sectors:
+    the unit of mask, factor fit and adoption (glossary: Sector).
 
     `members` are its instruments as indices into the eligible instruments, `columns` the
     columns of the strategy's total-return index that make its own index: the members, the
@@ -364,13 +364,39 @@ class _Group:
     pairs as positions among the members and `candidate_indices` their indices among all
     candidate pairs."""
 
-    sector: Sector
     members: tuple[int, ...]
     columns: tuple[int, ...]
     factors: tuple[Instrument, ...]
     sector_factor_column: int | None
     candidates: tuple[tuple[int, int], ...]
     candidate_indices: tuple[int, ...]
+
+    def sector_valid(
+        self, index: NDArray[np.float64], inside: NDArray[np.bool_]
+    ) -> NDArray[np.bool_]:
+        """The sessions valid for the sector (the sector mask, D3.3 on #390): every column of
+        the sector, also an instrument that takes no part, has a close > 0 where it is inside
+        its eligibility window. `index` and `inside` are over all columns of the strategy."""
+        return valid_sessions(index[:, self.columns], inside[:, self.columns])
+
+    def pair_valid(
+        self, sector_index: NDArray[np.float64], legs: tuple[int, int]
+    ) -> NDArray[np.bool_]:
+        """The sessions valid for a pair (the pair mask, D3.3 on #390): both legs (positions
+        among the members) and the sector's factors have a close > 0; a leg outside its
+        eligibility window has none. `sector_index` is the index of the sector's `columns`."""
+        cut = [*legs, *range(len(self.members), len(self.columns))]
+        return valid_sessions(sector_index[:, cut], np.ones((len(sector_index), len(cut)), bool))
+
+
+@dataclass(frozen=True, slots=True)
+class _PairLevels:
+    """A candidate pair's cumulative residual returns on its valid sessions, which of them
+    lie in the hedge window, and the levels at the sector's anchor."""
+
+    levels: NDArray[np.float64]
+    in_hedge_window: NDArray[np.bool_]
+    anchor: tuple[float, float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -579,36 +605,43 @@ class ResidualPairsTrading:
         # of `eligible` (its first leg the earlier one), within a sector.
         self._candidates = p.sectors.candidate_pairs(p.pair_selection.eligible)
         self._common_factors = tuple(Instrument(f) for f in p.factor_model.factors)
-        groups = p.sectors.groups(p.pair_selection.eligible)
-        sector_factors = tuple(Instrument(s.sector_factor) for s in groups if s.sector_factor)
+        # The groups: each sector as its instruments and sector factor, or without sectors one
+        # group of all eligible instruments without a sector factor.
+        groups: tuple[tuple[tuple[str, ...], str | None], ...] = tuple(
+            (s.instruments, s.sector_factor) for s in p.sectors.sectors
+        ) or ((tuple(p.pair_selection.eligible), None),)
+        sector_factors = tuple(Instrument(f) for _, f in groups if f is not None)
         # The columns of the total-return index: the eligible instruments, the common factors,
         # then the sector factors in sector order.
         self._instruments = (*self._eligible, *self._common_factors, *sector_factors)
         legs = len(self._eligible)
         common = tuple(range(legs, legs + len(self._common_factors)))
         position = {str(i): k for k, i in enumerate(self._eligible)}
-        group_of = {position[i]: g for g, sector in enumerate(groups) for i in sector.instruments}
+        group_of = {position[i]: g for g, (ids, _) in enumerate(groups) for i in ids}
+        self._group_of = group_of
         built: list[_Group] = []
         next_sector_factor = legs + len(common)
-        for g, sector in enumerate(groups):
-            members = tuple(position[i] for i in sector.instruments)
+        for g, (ids, sector_factor) in enumerate(groups):
+            members = tuple(position[i] for i in ids)
             column = None
             factors = self._common_factors
-            if sector.sector_factor is not None:
+            if sector_factor is not None:
                 column = next_sector_factor
                 next_sector_factor += 1
-                factors = (*factors, Instrument(sector.sector_factor))
-            local = {m: k for k, m in enumerate(members)}
+                factors = (*factors, Instrument(sector_factor))
+            among_members = {m: k for k, m in enumerate(members)}
             indices = tuple(c for c, (a, _) in enumerate(self._candidates) if group_of[a] == g)
             built.append(
                 _Group(
-                    sector,
                     members,
                     (*members, *common, *(() if column is None else (column,))),
                     factors,
                     column,
                     tuple(
-                        (local[self._candidates[c][0]], local[self._candidates[c][1]])
+                        (
+                            among_members[self._candidates[c][0]],
+                            among_members[self._candidates[c][1]],
+                        )
                         for c in indices
                     ),
                     indices,
@@ -616,9 +649,9 @@ class ResidualPairsTrading:
             )
         self._groups = tuple(built)
         homes: dict[int, tuple[int, int]] = {}
-        for gi, grp in enumerate(self._groups):
-            for slot, c in enumerate(grp.candidate_indices):
-                homes[c] = (gi, slot)
+        for g, group in enumerate(self._groups):
+            for slot, c in enumerate(group.candidate_indices):
+                homes[c] = (g, slot)
         self._homes = homes
         self._lookback = p.factor_model.lookback
         self._min_observations = p.factor_model.min_observations
@@ -715,10 +748,6 @@ class ResidualPairsTrading:
                 first_bars[column] = view.sessions[int(rows[0])] if len(rows) else None
         return _Masked(np.where(inside, index, np.nan), inside, first_sessions, first_bars)
 
-    def _home(self, candidate: int) -> tuple[int, int]:
-        """The sector and the index among its candidate pairs of a candidate pair."""
-        return self._homes[candidate]
-
     def _fit_records(self, refits: Sequence[_Refit | None]) -> list[dict[str, TraceScalar | None]]:
         """The values of the `fit` records of a refit call, one per candidate pair in
         candidate-pair order: `valid` is whether the refit of the pair's sector was adopted,
@@ -726,11 +755,11 @@ class ResidualPairsTrading:
         records: list[dict[str, TraceScalar | None]] = []
         for c, (first, second) in enumerate(self._candidates):
             pair = (self._eligible[first], self._eligible[second])
-            g, local = self._home(c)
+            g, slot = self._homes[c]
             refit = refits[g]
             hedge = None
-            if refit is not None and local in refit.fitted:
-                hedge = refit.fitted[local].hedge
+            if refit is not None and slot in refit.fitted:
+                hedge = refit.fitted[slot].hedge
             records.append(fit_record(pair, hedge, refit is not None))
         return records
 
@@ -742,10 +771,9 @@ class ResidualPairsTrading:
         factors, then its sector factor), the instrument's constant repeated per factor; None
         values if the refit of its sector is invalid (not adopted), whatever the cause, and for
         an instrument that is not a participant of the adopted refit (#395)."""
-        sector_of = {m: g for g, group in enumerate(self._groups) for m in group.members}
         records: list[dict[str, TraceScalar | None]] = []
         for k, leg in enumerate(self._eligible):
-            g = sector_of[k]
+            g = self._group_of[k]
             group, refit = self._groups[g], refits[g]
             parameters = None if refit is None else refit.factor_state.factor_model.parameters
             positions = {} if refit is None else refit.factor_state.positions()
@@ -775,9 +803,9 @@ class ResidualPairsTrading:
         adopted) and whether the pair was selected."""
         records: list[dict[str, TraceScalar | None]] = []
         for c, (first, second) in enumerate(self._candidates):
-            g, local = self._home(c)
+            g, slot = self._homes[c]
             refit = refits[g]
-            test = None if refit is None else refit.tests[local]
+            test = None if refit is None else refit.tests[slot]
             records.append(
                 {
                     "fit_id": None if refit is None else _pair_selection_fit_id(refit_session),
@@ -787,7 +815,7 @@ class ResidualPairsTrading:
                     "observations": None if test is None else test.observations,
                     "statistic": None if test is None else test.statistic,
                     "p_value": None if test is None else test.p_value,
-                    "selected": refit is not None and local in refit.fitted,
+                    "selected": refit is not None and slot in refit.fitted,
                 }
             )
         return records
@@ -798,16 +826,17 @@ class ResidualPairsTrading:
         sector_index: NDArray[np.float64],
         factor_state: _FactorState,
         candidate: tuple[int, int],
-    ) -> tuple[NDArray[np.float64], NDArray[np.intp]] | None:
+        anchor_row: int,
+        window_start: int,
+    ) -> _PairLevels | None:
         """The cumulative residual returns of a candidate pair (positions among the sector's
         instruments, both participants) over the factor window `sector_index`, on the sessions
-        valid for the pair (both legs and the sector's factors have a close > 0), under the
-        sector's constants and loadings: one row per valid session, row 0 is 0, and the rows of
-        `sector_index` they belong to; None without a valid session."""
+        valid for the pair, under the sector's constants and loadings: one row per valid
+        session, row 0 is 0; the sessions from row `window_start` on are in the hedge window,
+        and the anchor is the pair's levels at row `anchor_row`. None without a valid
+        session."""
         members = len(group.members)
-        factor_columns = list(range(members, len(group.columns)))
-        cut = [*candidate, *factor_columns]
-        valid = valid_sessions(sector_index[:, cut], np.ones((len(sector_index), len(cut)), bool))
+        valid = group.pair_valid(sector_index, candidate)
         rows = np.flatnonzero(valid)
         if len(rows) == 0:
             return None
@@ -823,7 +852,11 @@ class ResidualPairsTrading:
             parameters.loadings[fitted_rows],
         )
         levels: NDArray[np.float64] = np.vstack([np.zeros((1, 2)), np.cumsum(residuals, axis=0)])
-        return levels, rows
+        # The hedge window is the last hedge.lookback calendar sessions up to the refit
+        # session (D6 on #212); its cumulative residual returns keep the factor window's
+        # origin (D14 on #212).
+        at_anchor = levels[int(np.searchsorted(rows, anchor_row))]
+        return _PairLevels(levels, rows >= window_start, (float(at_anchor[0]), float(at_anchor[1])))
 
     def _fit(
         self,
@@ -849,17 +882,15 @@ class ResidualPairsTrading:
             if first_bar is None or first_bar > sessions[0]:
                 return None
         taking_part = set(participants)
-        local = tuple(k for k, m in enumerate(group.members) if m in taking_part)
-        in_sector = set(local)
+        participating = tuple(k for k, m in enumerate(group.members) if m in taking_part)
+        in_sector = set(participating)
         testable = [c for c in group.candidates if in_sector.issuperset(c)]
         # No candidate pair of participants: not adopted, before the factor fit (#395; D8 on
         # #318 for a pair selection without a testable pair).
         if not testable:
             return None
         sector_index = index[:, group.columns]
-        sector_inside = inside[:, group.columns]
-        # The sector mask: every column of the sector, also the instruments that take no part.
-        valid = valid_sessions(sector_index, sector_inside)
+        valid = group.sector_valid(index, inside)
         returns, ends = log_returns(sector_index, valid)
         # Age in calendar sessions from a return's end session to the refit session.
         ages = len(index) - 1 - ends
@@ -872,7 +903,7 @@ class ResidualPairsTrading:
                 assert_never(self._factor_model)
         members = len(group.members)
         fit = fit_factor_model(
-            returns[:, list(local)], returns[:, members:], weights, self._min_observations
+            returns[:, list(participating)], returns[:, members:], weights, self._min_observations
         )
         if fit is None:
             return None
@@ -882,44 +913,40 @@ class ResidualPairsTrading:
             # The fit's count check leaves at least factor_model.min_observations >= 3 returns.
             sessions[ends[-1]],
             tuple(float(level) for level in window_cumulative[-1]),
-            local,
+            participating,
         )
         anchor_row = int(ends[-1])
         # The pair's own levels: on the sessions valid for the pair (D3.3 on #390). The anchor
         # session is valid for the sector, so for each of its pairs: the legs are participants,
         # inside their windows over the whole factor window.
-        levels: dict[
-            tuple[int, int], tuple[NDArray[np.float64], NDArray[np.bool_], tuple[float, float]]
-        ] = {}
+        levels: dict[tuple[int, int], _PairLevels] = {}
         for candidate in testable:
-            computed = self._pair_levels(group, sector_index, factor_state, candidate)
-            if computed is None:
-                continue
-            pair_levels, rows = computed
-            # The hedge window is the last hedge.lookback calendar sessions up to the refit
-            # session (D6 on #212); its cumulative residual returns keep the factor window's
-            # origin (D14 on #212).
-            in_hedge_window = rows >= len(index) - self._hedge_lookback
-            at_anchor = pair_levels[int(np.searchsorted(rows, anchor_row))]
-            levels[candidate] = (
-                pair_levels,
-                in_hedge_window,
-                (float(at_anchor[0]), float(at_anchor[1])),
+            computed = self._pair_levels(
+                group,
+                sector_index,
+                factor_state,
+                candidate,
+                anchor_row,
+                len(index) - self._hedge_lookback,
             )
+            if computed is not None:
+                levels[candidate] = computed
         match self._selection:
             case FixedPairSelection():
                 (candidate,) = group.candidates
                 if candidate not in levels:
                     return None
-                pair_levels, in_hedge_window, anchor = levels[candidate]
-                level_fit = fit_levels(pair_levels, in_hedge_window, self._hedge_min_observations)
+                pair = levels[candidate]
+                level_fit = fit_levels(
+                    pair.levels, pair.in_hedge_window, self._hedge_min_observations
+                )
                 if level_fit is None:
                     return None
                 return _Refit(
                     factor_state,
                     {
                         0: self._fitted_state(
-                            g, factor_state, refit_session, candidate, level_fit, anchor
+                            g, factor_state, refit_session, candidate, level_fit, pair.anchor
                         )
                     },
                     (),
@@ -928,8 +955,8 @@ class ResidualPairsTrading:
                 # A candidate pair with a leg outside the participants has no test.
                 tests = tuple(
                     engle_granger(
-                        levels[candidate][0],
-                        levels[candidate][1],
+                        levels[candidate].levels,
+                        levels[candidate].in_hedge_window,
                         lags,
                         self._hedge_min_observations,
                     )
@@ -954,7 +981,7 @@ class ResidualPairsTrading:
                         refit_session,
                         candidate,
                         test.level_fit,
-                        levels[candidate][2],
+                        levels[candidate].anchor,
                     )
                 return _Refit(factor_state, fitted, tests)
             case _:
@@ -997,14 +1024,9 @@ class ResidualPairsTrading:
         ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
             group = self._groups[fitted.group]
             sector_index = sector_indices[fitted.group]
-            members = len(group.members)
-            # The sessions valid for the pair: both legs and the sector's factors have a close
-            # (a leg outside its eligibility window has none). The sum is taken over all
-            # participants of the sector, as the fit's, so that it rounds as before (#396).
-            cut = [*fitted.legs, *range(members, len(group.columns))]
-            valid = valid_sessions(
-                sector_index[:, cut], np.ones((len(sector_index), len(cut)), np.bool_)
-            )
+            # The sum is taken over all participants of the sector, as the fit's, so that it
+            # rounds as before (#396).
+            valid = group.pair_valid(sector_index, fitted.legs)
             state = fitted.factor_state
             anchors = [0.0] * len(state.participants)
             for column, value in zip(fitted.columns, fitted.anchor, strict=True):
@@ -1038,8 +1060,7 @@ class ResidualPairsTrading:
         valid_sessions_of: list[bool] = []
         for g, group in enumerate(self._groups):
             sector_index = sector_indices[g]
-            sector_inside = masked.inside[:, group.columns]
-            valid = valid_sessions(sector_index, sector_inside)
+            valid = group.sector_valid(masked.index, masked.inside)
             valid_sessions_of.append(bool(valid[-1]))
             state = self._factor_states[g]
             if state is None:
@@ -1057,9 +1078,8 @@ class ResidualPairsTrading:
                 self._signal.sessions,
             )
             entry_rows.append(rows[-1])
-        sector_of = {m: g for g, group in enumerate(self._groups) for m in group.members}
         for k, leg in enumerate(self._eligible):
-            g = sector_of[k]
+            g = self._group_of[k]
             group, entry_row = self._groups[g], entry_rows[g]
             valid_session = valid_sessions_of[g]
             state = self._factor_states[g]
