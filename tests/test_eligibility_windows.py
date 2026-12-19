@@ -467,7 +467,7 @@ def j3_closes(j1_closes: dict[str, NDArray[np.float64]]) -> dict[str, NDArray[np
     return closes
 
 
-def test_a_gap_in_a_non_participant_voids_the_sector_sessions_of_the_fit_not_of_the_pairs(
+def test_a_gap_in_a_non_participant_inside_its_window_voids_the_sector_sessions_of_the_fit_but_not_of_the_pairs(  # noqa: E501  # the name states the whole case
     tmp_path: Path, j3_closes: dict[str, NDArray[np.float64]]
 ) -> None:
     result = traced_run(tmp_path / "data", j3_closes, params())
