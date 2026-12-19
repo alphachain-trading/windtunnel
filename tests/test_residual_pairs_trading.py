@@ -297,6 +297,7 @@ def params(two_factors: bool = False, **changes: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "pair_selection": {"kind": "fixed", "pair": ["BBB", "AAA"]},
         "factor_model": factor_model(two_factors),
+        "eligibility_windows": {"first_sessions": {}, "last_sessions": {}},
         "hedge": hedge(),
         "z_score": {"kind": "frozen"},
         "entry_conditions": [{"kind": "z_threshold", "entry_z": "2"}],
@@ -1239,8 +1240,9 @@ def test_parameters_other_than_exactly_the_keys_fail_before_the_run_id(
 ) -> None:
     snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
     message = (
-        "parameters must be exactly ['entry_conditions', 'exit_z', 'exits', 'factor_model', "
-        f"'hedge', 'pair_selection', 'z_score'], got {sorted(strategy_params)}"
+        "parameters must be exactly ['eligibility_windows', 'entry_conditions', 'exit_z', "
+        "'exits', 'factor_model', 'hedge', 'pair_selection', 'z_score'], "
+        f"got {sorted(strategy_params)}"
     )
     with pytest.raises(
         RunConfigError,

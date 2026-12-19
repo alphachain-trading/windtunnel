@@ -8,11 +8,12 @@ pairs of its eligible instruments: the configured pair under `"fixed"`, the up t
 under `"engle_granger"` (#318; #319). Each selected pair has its own fitted state and
 at most one active intent at a time; pairs are independent (D4 on #161, per pair). A refit
 takes the last `factor_model.lookback` + 1 calendar sessions of the data view; a session is
-valid if every eligible instrument and every factor has a close > 0 (D11 on #19; one mask
-for all, so a gap in one eligible instrument removes the session for every candidate pair).
-Its returns are the log returns of the total-return index (D3 on #19; D1 on #195) between
-consecutive valid sessions, a multi-session return over invalid ones.
-Per eligible instrument one
+valid if every factor and every eligible instrument inside its eligibility window there has a
+close > 0 (D11 on #19, applied to the instruments in their window; #395; one mask for all, so
+a gap in one of them removes the session for every candidate pair). Its returns are the log
+returns of the total-return index (D3 on #19; D1 on #195) between consecutive valid sessions,
+a multi-session return over invalid ones.
+Per participating eligible instrument (below) one
 weighted least-squares regression on a constant and the factors' returns with decay
 weights (`"wls"`) or unit weights (`"ols"`; the parameter group in module `factor_model`, the
 fit in module `features`); the cumulative residual
@@ -30,11 +31,24 @@ Those cumulative residual returns keep the factor window's origin (D6, D14 on #2
 with the unwind policy and the exits come from the pair signal (module `pair_signal`; #194,
 #215), on the cumulative residual returns.
 
+Eligibility windows (glossary: Eligibility window; module `eligibility_windows`; #395): an
+instrument's window starts at its first bar, or its first session set in the parameter
+`eligibility_windows` if later, and ends at its last session set there, if any. The
+total-return index is NaN outside the window, masked after the index is computed, so the
+returns from the window's first session on are those of data starting there. An instrument
+takes part in a refit iff its window covers the factor window, i.e. its first session is
+at or before the factor window's first session (so it joins `lookback` sessions after its
+first session, at the next refit), and the refit session is at or before its last session;
+a candidate pair takes part iff both legs do. All participants share the factor window's rows
+and one factor fit; a refit without a candidate pair of participants is not adopted. At a
+decision session at or after an instrument's last session no `open` follows on a pair with it,
+and its active intents close with exit reason `end_of_eligibility` (module `pair_signal`).
+
 The fitted state keeps one fit per fit name, `factor_model` (the constants and loadings of
-every eligible instrument), and a `hedge` fit (the level fit) per selected pair, each with
-its fit ID (module `features`; ADR 0010; the `hedge` fit of a pair is identified by its
+every participating eligible instrument), and a `hedge` fit (the level fit) per selected pair,
+each with its fit ID (module `features`; ADR 0010; the `hedge` fit of a pair is identified by its
 pair and its fit ID), the selected pairs, and the anchor: the factor window's last valid
-session and the eligible instruments' cumulative residual returns there. All selected
+session and the participants' cumulative residual returns there. All selected
 pairs share the refit's `factor_model` fit, anchor and refit session. Under
 `"engle_granger"` the pair selection is a fit of its own, `pair_selection`, with the fit ID
 `pair_selection-<refit session>` carried by the `cointegration` records. A pair selection with
@@ -54,21 +68,26 @@ Trace kinds (#272; D1, D3 on #236; #226), all written whatever the selection:
   `log_total_return_index`, the log of the total-return index, and
   `cumulative_residual_return`, the instrument's cumulative residual return
   under the current fitted state (the entry z-score's); both None on a session that is not
-  valid, the cumulative residual return None also before the first valid refit.
+  valid, and for an instrument outside its eligibility window there (the session's validity
+  ignores it); the cumulative residual return None also before the first valid refit and for
+  an instrument that is not a participant of the current fitted state. The
+  `log_total_return_index` keeps the index's base and the dividends before the window's first
+  session (the mask is applied after the index).
 - `fit`: the pair signal's (module `pair_signal`): one record per refit call and candidate
   pair, in candidate-pair order, with the pair's legs; `valid` False and three None values
   for an invalid refit; `valid` True with the pair's level fit's values if the refit
   selected the pair and with three None values otherwise (also for an adopted empty
-  selection).
+  selection and a pair with a leg that is not a participant).
 - `factor_fit`: one record per refit call, eligible instrument (in the configured order) and
   factor (in factor order): `constant` (the instrument's, repeated per factor) and `loading`;
-  None values for an invalid refit.
+  None values for an invalid refit and for an instrument that is not a participant.
 - `cointegration`, declared only under `"engle_granger"`: one record per refit call and
   candidate pair, in candidate-pair order (lexicographic in `eligible` order): `fit_id` (the
   `pair_selection` fit ID, also on an empty selection; None on a refit that is not adopted),
   `first_leg`, `second_leg`, `hedge_ratio`, `observations` (the valid levels in the hedge
   window), `statistic`, `p_value` and `selected`. The values are None for a pair without a
-  valid level fit and for every pair of a refit that is not adopted. `selected` is True for
+  valid level fit (also one with a leg that is not a participant) and for every pair of a
+  refit that is not adopted. `selected` is True for
   every selected pair. A `signal` record is joined to its `cointegration` record by
   (`fit_session`, `first_leg`, `second_leg`); this join works only when `cointegration` is
   in the trace selection.
@@ -91,6 +110,10 @@ from typing import Final, assert_never
 import numpy as np
 from numpy.typing import NDArray
 
+from windtunnel.components.strategy.eligibility_windows import (
+    EligibilityWindows,
+    eligibility_windows_param,
+)
 from windtunnel.components.strategy.entry_conditions import (
     EntryCondition,
     entry_conditions,
@@ -116,7 +139,6 @@ from windtunnel.components.strategy.features import (
     fit_factor_model,
     fit_levels,
     log_returns,
-    log_total_return_index,
     total_return_index,
     valid_sessions,
     window_cumulative_residual_returns,
@@ -154,6 +176,7 @@ from windtunnel.kernel import (
     check_param_keys,
 )
 from windtunnel.strategy_interface import (
+    DataView,
     DecisionContext,
     Intent,
     PriceBasis,
@@ -162,7 +185,16 @@ from windtunnel.strategy_interface import (
 )
 
 _KEYS: Final = frozenset(
-    {"pair_selection", "factor_model", "hedge", "z_score", "entry_conditions", "exit_z", "exits"}
+    {
+        "pair_selection",
+        "factor_model",
+        "eligibility_windows",
+        "hedge",
+        "z_score",
+        "entry_conditions",
+        "exit_z",
+        "exits",
+    }
 )
 _LEVELS: Final = "levels"
 _FACTOR_FIT: Final = "factor_fit"
@@ -200,6 +232,7 @@ class _Params:
 
     pair_selection: PairSelectionParams
     factor_model: FactorModelParams
+    eligibility_windows: EligibilityWindows
     hedge: HedgeParams
     z_score: ZScoreParams
     entry_conditions: tuple[EntryCondition, ...]
@@ -211,6 +244,7 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
     check_param_keys(params, _KEYS)
     pair_selection = pair_selection_param(params["pair_selection"])
     factor_model = factor_model_param(params["factor_model"], pair_selection.eligible)
+    windows = eligibility_windows_param(params["eligibility_windows"], pair_selection.eligible)
     hedge = hedge_param(params["hedge"])
     check_hedge_window(pair_selection, hedge.min_observations)
     # The hedge window lies inside the factor window, which spans factor_model.lookback + 1
@@ -226,6 +260,7 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
     return _Params(
         pair_selection,
         factor_model,
+        windows,
         hedge,
         z_score,
         conditions,
@@ -237,21 +272,28 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
 @dataclass(frozen=True, slots=True)
 class _FactorState:
     """The adopted factor-model fit of a refit with its anchor: the factor window's last
-    valid session and the cumulative residual returns of every eligible instrument there.
-    The levels records and the cumulative residual returns of a decision follow it."""
+    valid session and the cumulative residual returns of every participating eligible
+    instrument there. The levels records and the cumulative residual returns of a decision
+    follow it.
+
+    `participants` are the eligible instruments (as indices into the eligible instruments, in
+    the configured order) whose eligibility window covered the factor window at the refit
+    (#395); the fit and the anchor hold one column per participant, in that order."""
 
     factor_model: Fit[FactorModelFit]
     anchor_session: Session
     anchor_cumulative_residual_returns: tuple[float, ...]
+    participants: tuple[int, ...]
 
 
 @dataclass(frozen=True, slots=True)
 class _FittedState:
     """A refit's fitted state of one selected pair: one fit per fit name, `factor_model` (per
-    eligible instrument the constant and loadings, in the factor state) and `hedge` (the
-    pair's level fit of the cumulative residual returns), both with the refit's session and
-    their fit IDs, the anchor (in the factor state), the pair and its columns among the
-    eligible instruments. The leg and factor IDs key the strategy reference."""
+    participating eligible instrument the constant and loadings, in the factor state) and
+    `hedge` (the pair's level fit of the cumulative residual returns), both with the refit's
+    session and their fit IDs, the anchor (in the factor state), the pair and its columns
+    among the factor state's participants. The leg and factor IDs key the strategy
+    reference."""
 
     factor_state: _FactorState
     hedge: Fit[LevelFit]
@@ -268,7 +310,7 @@ class _FittedState:
         object with sorted keys, no whitespace, floats in their shortest round-trip form.
         `mean` and `standard_deviation` are those of the `open`'s decision (D16 on #212).
         `legs` holds the selected pair's constants and loadings. The anchor follows from
-        the snapshot, `refit_session` and `factor_model.lookback`."""
+        the snapshot, `refit_session`, `factor_model.lookback` and the eligibility windows."""
         parameters = self.factor_state.factor_model.parameters
         constants = parameters.constants.tolist()
         loadings = parameters.loadings.tolist()
@@ -341,6 +383,11 @@ class ResidualPairsTrading:
         `lookback`, the returns a refit needs.
       - `half_life`: int ≥ 1, the decay half-life in calendar sessions (D3 on #195); only
         under `"wls"`, refused under `"ols"`.
+    - `eligibility_windows`: a table with exactly the keys `first_sessions` and
+      `last_sessions`, each a table from an eligible instrument's ID to a `datetime.date`
+      (a date in TOML); `{}` is the explicit value for an end that is not narrowed (module
+      `eligibility_windows`). First <= last for an instrument in both. There is no check
+      against the snapshot: a window beyond an instrument's data has no effect (D3.2 on #390).
     - `hedge`: a table with `kind` `"ols"`, OLS with intercept on the cumulative residual
       returns, the only kind so far; `lookback` and `min_observations` as in `PairsTrading`,
       counted in levels, and `lookback` ≤ `factor_model.lookback` + 1: the hedge window, the
@@ -403,6 +450,7 @@ class ResidualPairsTrading:
         return {
             "pair_selection": p.pair_selection.normalized(),
             "factor_model": p.factor_model.normalized(),
+            "eligibility_windows": p.eligibility_windows.normalized(),
             "hedge": p.hedge.normalized(),
             "z_score": p.z_score.normalized(),
             "entry_conditions": tuple(c.normalized() for c in p.entry_conditions),
@@ -422,6 +470,8 @@ class ResidualPairsTrading:
         self._lookback = p.factor_model.lookback
         self._min_observations = p.factor_model.min_observations
         self._factor_model = p.factor_model
+        self._windows = p.eligibility_windows
+        self._eligible_ids = p.pair_selection.eligible
         own = (
             {**_TRACE_KINDS, _COINTEGRATION: _COINTEGRATION_SCHEMA}
             if isinstance(p.pair_selection, EngleGrangerPairSelection)
@@ -468,9 +518,13 @@ class ResidualPairsTrading:
         the `factor_fit` records and, under `"engle_granger"`, the `cointegration` records of
         the call."""
         window = self._lookback + 1
-        index = total_return_index(ctx.data_view, self._instruments)[-window:]
+        masked, inside, first_sessions = self._windowed(ctx.data_view)
+        index, inside = masked[-window:], inside[-window:]
         sessions = ctx.data_view.sessions[-window:]
-        refit = self._fit(index, sessions, ctx.session)
+        participants = self._windows.participants(
+            first_sessions, self._eligible_ids, sessions[0], ctx.session
+        )
+        refit = self._fit(index, inside, sessions, ctx.session, participants)
         for record in self._fit_records(refit):
             ctx.trace_sink.record(FIT, record)
         for record in self._factor_fit_records(refit):
@@ -482,6 +536,25 @@ class ResidualPairsTrading:
             return
         self._factor_state = refit.factor_state
         self._signal.refit(tuple(refit.fitted.values()))
+
+    def _windowed(
+        self, view: DataView
+    ) -> tuple[NDArray[np.float64], NDArray[np.bool_], tuple[Session | None, ...]]:
+        """The total-return index of the whole data view, NaN outside the eligibility window
+        of an eligible instrument (the mask is applied after the index: returns from the window's
+        first session on are those of data starting there, while the index keeps its base and
+        dividends before it), where each column is inside its window (always for a factor), and
+        the effective first sessions of the eligible instruments."""
+        index = total_return_index(view, self._instruments)
+        legs = len(self._eligible)
+        first_sessions = self._windows.first_sessions_of(
+            index[:, :legs] > 0, view.sessions, self._eligible_ids
+        )
+        inside = np.ones(index.shape, dtype=np.bool_)
+        inside[:, :legs] = self._windows.in_window(
+            first_sessions, view.sessions, self._eligible_ids
+        )
+        return np.where(inside, index, np.nan), inside, first_sessions
 
     def _fit_records(self, refit: _Refit | None) -> list[dict[str, TraceScalar | None]]:
         """The values of the `fit` records of a refit call, one per candidate pair in
@@ -500,18 +573,26 @@ class ResidualPairsTrading:
         """The values of the `factor_fit` records of a refit call, eligible-instrument-major
         (in the configured order, factors in factor order), the instrument's constant
         repeated per factor; None values if the refit is invalid (not adopted), whatever the
-        cause."""
+        cause, and for an instrument that is not a participant of the adopted refit (#395)."""
         parameters = None if refit is None else refit.factor_state.factor_model.parameters
-        return [
-            {
-                "instrument": str(leg),
-                "factor": str(factor),
-                "constant": None if parameters is None else float(parameters.constants[k]),
-                "loading": None if parameters is None else float(parameters.loadings[k, j]),
-            }
-            for k, leg in enumerate(self._eligible)
-            for j, factor in enumerate(self._factors)
-        ]
+        participants = () if refit is None else refit.factor_state.participants
+        records: list[dict[str, TraceScalar | None]] = []
+        for k, leg in enumerate(self._eligible):
+            row = participants.index(k) if k in participants else None
+            for j, factor in enumerate(self._factors):
+                constant = loading = None
+                if parameters is not None and row is not None:
+                    constant = float(parameters.constants[row])
+                    loading = float(parameters.loadings[row, j])
+                records.append(
+                    {
+                        "instrument": str(leg),
+                        "factor": str(factor),
+                        "constant": constant,
+                        "loading": loading,
+                    }
+                )
+        return records
 
     def _cointegration_records(
         self, refit: _Refit | None, refit_session: Session
@@ -540,11 +621,24 @@ class ResidualPairsTrading:
         return records
 
     def _fit(
-        self, index: NDArray[np.float64], sessions: Sequence[Session], refit_session: Session
+        self,
+        index: NDArray[np.float64],
+        inside: NDArray[np.bool_],
+        sessions: Sequence[Session],
+        refit_session: Session,
+        participants: tuple[int, ...],
     ) -> _Refit | None:
-        """The adopted refit of a window's total-return index, or None if it is not adopted:
-        an invalid factor model, or no candidate pair with a valid level fit."""
-        valid = valid_sessions(index)
+        """The adopted refit of a window's total-return index (NaN outside the eligibility
+        windows, `inside` where each column is inside its window), or None if it is not
+        adopted: no candidate pair of two `participants`, an invalid factor model, or no
+        candidate pair with a valid level fit."""
+        taking_part = set(participants)
+        testable = [c for c in self._candidates if taking_part.issuperset(c)]
+        # No candidate pair of participants: not adopted, before the factor fit (#395; D8 on
+        # #318 for a pair selection without a testable pair).
+        if not testable:
+            return None
+        valid = valid_sessions(index, inside)
         returns, ends = log_returns(index, valid)
         # Age in calendar sessions from a return's end session to the refit session.
         ages = len(index) - 1 - ends
@@ -557,7 +651,7 @@ class ResidualPairsTrading:
                 assert_never(self._factor_model)
         legs = len(self._eligible)
         fit = fit_factor_model(
-            returns[:, :legs], returns[:, legs:], weights, self._min_observations
+            returns[:, list(participants)], returns[:, legs:], weights, self._min_observations
         )
         if fit is None:
             return None
@@ -572,6 +666,7 @@ class ResidualPairsTrading:
             # The fit's count check leaves at least factor_model.min_observations >= 3 returns.
             sessions[ends[-1]],
             tuple(float(level) for level in window_cumulative[-1]),
+            participants,
         )
         match self._selection:
             case FixedPairSelection():
@@ -586,14 +681,18 @@ class ResidualPairsTrading:
                     (),
                 )
             case EngleGrangerPairSelection(lags=lags, max_p_value=max_p_value, max_pairs=max_pairs):
+                # A candidate pair with a leg outside the participants has no test.
                 tests = tuple(
                     engle_granger(
-                        window_cumulative[:, list(columns)],
+                        window_cumulative[:, [participants.index(a), participants.index(b)]],
                         in_hedge_window,
                         lags,
                         self._hedge_min_observations,
                     )
+                    if taking_part.issuperset(columns)
+                    else None
                     for columns in self._candidates
+                    for a, b in (columns,)
                 )
                 # No testable pair: not adopted, the previous fitted state stays (D8 on #318).
                 if all(test is None for test in tests):
@@ -616,24 +715,26 @@ class ResidualPairsTrading:
         self,
         factor_state: _FactorState,
         refit_session: Session,
-        columns: tuple[int, int],
+        candidate: tuple[int, int],
         level_fit: LevelFit,
     ) -> _FittedState:
-        """The fitted state of the pair in `columns` of the eligible instruments. Both fits
-        are built from the one `refit_session` argument."""
-        first, second = columns
+        """The fitted state of the candidate pair of eligible instruments `candidate`, both
+        participants of the factor state. Both fits are built from the one `refit_session`
+        argument."""
+        first, second = candidate
+        participants = factor_state.participants
         return _FittedState(
             factor_state,
             Fit(HEDGE, refit_session, level_fit),
             (self._eligible[first], self._eligible[second]),
-            columns,
+            (participants.index(first), participants.index(second)),
             self._factors,
         )
 
     def decide(self, ctx: DecisionContext) -> Sequence[Intent]:
         """The pair signal's decision; writes the `levels` records of the decision session
         (eligible instruments in the configured order) after it."""
-        index = total_return_index(ctx.data_view, self._instruments)
+        masked, inside, _ = self._windowed(ctx.data_view)
         # The decision session's row per `factor_model` fit (by fit ID), taken from the
         # rows the z-scores are computed from, so the `levels` record needs no second pass.
         decision_rows: dict[FitId, NDArray[np.float64]] = {}
@@ -642,13 +743,17 @@ class ResidualPairsTrading:
             fitted: _FittedState, sessions: int
         ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
             rows, valid = self._cumulative_residual_returns(
-                index, ctx, fitted.factor_state, sessions
+                masked, inside, ctx, fitted.factor_state, sessions
             )
             decision_rows[fitted.factor_state.factor_model.fit_id] = rows[-1]
-            # The selected pair's two columns.
-            return rows[:, list(fitted.columns)], valid
+            # The selected pair's two columns; a leg outside its eligibility window has no
+            # level, so the session is not valid for the pair.
+            pair_rows = rows[:, list(fitted.columns)]
+            return pair_rows, valid & np.isfinite(pair_rows).all(axis=1)
 
-        intents = self._signal.decide(ctx, cumulative_residual_returns_of, frozenset())
+        intents = self._signal.decide(
+            ctx, cumulative_residual_returns_of, self._windows.ended(ctx.session)
+        )
         state = self._factor_state
         # The row under the current `factor_model` fit, the entry z-score's. Without a
         # selected pair (an empty selection) no z-score reads it, so it is computed here.
@@ -657,32 +762,49 @@ class ResidualPairsTrading:
             entry_row = decision_rows.get(state.factor_model.fit_id)
             if entry_row is None:
                 rows, _ = self._cumulative_residual_returns(
-                    index, ctx, state, self._signal.sessions
+                    masked, inside, ctx, state, self._signal.sessions
                 )
                 entry_row = rows[-1]
-        logs, valid_row = log_total_return_index(index[-1:])
-        valid_session = bool(valid_row[0])
+        row = masked[-1]
+        logs = np.full(row.shape, np.nan)
+        np.log(row, out=logs, where=row > 0)
+        valid_session = bool(valid_sessions(masked[-1:], inside[-1:])[0])
+        positions = {} if state is None else {k: i for i, k in enumerate(state.participants)}
         for k, leg in enumerate(self._eligible):
+            level = None
+            if valid_session and entry_row is not None and k in positions:
+                level = float(entry_row[positions[k]])
             ctx.trace_sink.record(
                 _LEVELS,
                 {
                     "instrument": str(leg),
-                    "log_total_return_index": float(logs[0, k]) if valid_session else None,
+                    # None outside the instrument's eligibility window; the session's
+                    # validity ignores the instruments outside theirs.
+                    "log_total_return_index": (
+                        float(logs[k]) if valid_session and inside[-1, k] else None
+                    ),
                     "cumulative_residual_return": (
-                        float(entry_row[k]) if valid_session and entry_row is not None else None
+                        level if level is not None and np.isfinite(level) else None
                     ),
                 },
             )
         return intents
 
-    @staticmethod
     def _cumulative_residual_returns(
-        index: NDArray[np.float64], ctx: DecisionContext, state: _FactorState, sessions: int
+        self,
+        masked: NDArray[np.float64],
+        inside: NDArray[np.bool_],
+        ctx: DecisionContext,
+        state: _FactorState,
+        sessions: int,
     ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-        """The cumulative residual returns of all eligible instruments (columns) under a factor
-        state, over the last `sessions` calendar sessions, and their validity."""
+        """The cumulative residual returns of the participants of a factor state (columns, in
+        its order) over the last `sessions` calendar sessions, and their validity."""
+        legs = len(self._eligible)
+        columns = [*state.participants, *range(legs, masked.shape[1])]
         return cumulative_residual_returns(
-            index,
+            masked[:, columns],
+            inside[:, columns],
             ctx.data_view.sessions,
             state.factor_model,
             state.anchor_session,
