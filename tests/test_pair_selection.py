@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
@@ -61,7 +61,7 @@ from windtunnel.persistence import read_run_result
 from windtunnel.persistence.trace_store import read_trace
 from windtunnel.run import RunError, run
 from windtunnel.run.normalization import normalize_run_config
-from windtunnel.snapshot import Bar
+from windtunnel.snapshot import Bar, Dividend
 
 pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
 
@@ -107,6 +107,7 @@ def params(**changes: Any) -> dict[str, Any]:
             "min_observations": 40,
             "half_life": 30,
         },
+        "eligibility_windows": {"first_sessions": {}, "last_sessions": {}},
         "hedge": {"kind": "ols", "lookback": 61, "min_observations": 40},
         "z_score": {"kind": "frozen"},
         "entry_conditions": [{"kind": "z_threshold", "entry_z": "1"}],
@@ -163,10 +164,14 @@ def traced_run(
     strategy_params: Mapping[str, Any],
     end: int = 199,
     kinds: frozenset[str] = TRACE,
+    dividends: Sequence[Dividend] = (),
+    instruments: tuple[str, ...] = (*ELIGIBLE, FACTOR),
 ) -> Traced:
-    snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, bars_of(SESSIONS, closes))
+    snapshot_id = build_snapshot(
+        data_root / "snapshots", SESSIONS, bars_of(SESSIONS, closes), dividends
+    )
     run_dir = run(
-        config(snapshot_id, strategy_params, end), data_root=data_root, trace=kinds
+        config(snapshot_id, strategy_params, end, instruments), data_root=data_root, trace=kinds
     ).run_dir
     return Traced(
         read_run_result(run_dir).tables,
@@ -950,6 +955,7 @@ def test_the_constructed_pair_is_selected_at_most_refits(tmp_path: Path) -> None
             "min_observations": 250,
             "half_life": 126,
         },
+        "eligibility_windows": {"first_sessions": {}, "last_sessions": {}},
         "hedge": {"kind": "ols", "lookback": 126, "min_observations": 126},
         "z_score": {"kind": "frozen"},
         "entry_conditions": ({"kind": "z_threshold", "entry_z": "1.0"},),

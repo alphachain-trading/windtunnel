@@ -101,6 +101,12 @@ FACTOR_MODEL: dict[str, ParamValue] = {
     "half_life": 126,
 }
 
+# ---- Eligibility windows -----------------------------------------------------------------
+# A first or last session narrows an instrument's window of taking part in the fits and
+# pairs; the empty tables below leave every window at the instrument's first bar with no
+# end. Nothing is narrowed because every instrument trades over the whole period.
+ELIGIBILITY_WINDOWS: dict[str, ParamValue] = {"first_sessions": {}, "last_sessions": {}}
+
 # ---- Hedge and z-score -------------------------------------------------------------------
 # The window of the hedge fit on the cumulative residual returns: about a quarter of a year of
 # sessions, as in Avellaneda and Lee (2010). A fit needs most of the window: a single missing
@@ -221,6 +227,7 @@ def run_config(snapshot_id: str) -> RunConfig:
                 params={
                     "pair_selection": {"kind": "fixed", "pair": PAIR},
                     "factor_model": FACTOR_MODEL,
+                    "eligibility_windows": ELIGIBILITY_WINDOWS,
                     "hedge": HEDGE,
                     "z_score": Z_SCORE,
                     "entry_conditions": ({"kind": "z_threshold", "entry_z": ENTRY_Z},),

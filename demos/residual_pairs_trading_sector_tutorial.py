@@ -116,6 +116,12 @@ PAIR_SELECTION: dict[str, ParamValue] = {
 # whole window.
 HEDGE: dict[str, ParamValue] = {"kind": "ols", "lookback": 126, "min_observations": 125}
 
+# ---- Eligibility windows -----------------------------------------------------------------
+# A first or last session narrows an instrument's window of taking part in the fits and
+# pairs; the empty tables below leave every window at the instrument's first bar with no
+# end. Nothing is narrowed because every instrument trades over the whole period.
+ELIGIBILITY_WINDOWS: dict[str, ParamValue] = {"first_sessions": {}, "last_sessions": {}}
+
 # ---- Signal, entries and exits -----------------------------------------------------------
 # The z-score of the spread, from an exponentially weighted mean and standard deviation, as
 # in `demos/residual_pairs_trading_tutorial.py`.
@@ -310,6 +316,7 @@ def run_config(snapshot_id: str) -> RunConfig:
                 params={
                     "pair_selection": PAIR_SELECTION,
                     "factor_model": FACTOR_MODEL,
+                    "eligibility_windows": ELIGIBILITY_WINDOWS,
                     "hedge": HEDGE,
                     "z_score": Z_SCORE,
                     "entry_conditions": ENTRY_CONDITIONS,

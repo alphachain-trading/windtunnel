@@ -91,24 +91,27 @@ def total_return_index(view: DataView, instruments: Sequence[Instrument]) -> NDA
     return index
 
 
-def valid_sessions(index: NDArray[np.float64]) -> NDArray[np.bool_]:
+def valid_sessions(index: NDArray[np.float64], in_window: NDArray[np.bool_]) -> NDArray[np.bool_]:
     """The validity mask of the rows of a total-return index: a session is valid if every
-    column (leg and factor) has a close > 0 (D2 on #161; D11 on #19).
+    column (leg and factor) inside its eligibility window there has a close > 0 (D2 on #161;
+    D11 on #19; #395).
 
-    The index is NaN where an instrument has no close, which compares as False, and with
-    dividends >= 0 positive where it has one. Run refuses closes <= 0 before the first step
+    `in_window` has the shape of `index` and tells where a column is inside its window (glossary:
+    Eligibility window; always True for a factor). The index is NaN where an instrument has no
+    close, which compares as False, and with dividends >= 0 positive where it has one. A cell
+    outside its window does not void the session. Run refuses closes <= 0 before the first step
     (ADR 0002); the mask stays, because it also masks missing closes."""
-    return np.asarray((index > 0).all(axis=1), dtype=np.bool_)
+    return np.asarray(((index > 0) | ~in_window).all(axis=1), dtype=np.bool_)
 
 
 def log_total_return_index(
     index: NDArray[np.float64],
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
     """The log of a total-return index, rows as given, NaN where a session is invalid, and
-    the validity mask (`valid_sessions`).
+    the validity mask (`valid_sessions`, every column inside its window).
 
     The log is taken only where valid, so a missing close raises no RuntimeWarning."""
-    valid = valid_sessions(index)
+    valid = valid_sessions(index, np.ones(index.shape, dtype=np.bool_))
     logs = np.full(index.shape, np.nan)
     np.log(index, out=logs, where=valid[:, None])
     return logs, valid
@@ -372,18 +375,24 @@ def window_cumulative_residual_returns(fit: FactorModelFit) -> NDArray[np.float6
 
 def cumulative_residual_returns(
     index: NDArray[np.float64],
+    in_window: NDArray[np.bool_],
+    leg_columns: Sequence[int],
+    factors: int,
     view_sessions: Sequence[Session],
     factor_model: Fit[FactorModelFit],
     anchor_session: Session,
     anchor_values: tuple[float, ...],
     sessions: int,
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    """The cumulative residual returns of the legs (the first `len(anchor_values)` columns of
-    `index`; the other columns are the factors) under the `factor_model` fit over the last
+    """The cumulative residual returns of the legs (the columns `leg_columns` of `index`; the
+    last `factors` columns are the factors) under the `factor_model` fit over the last
     `sessions` calendar sessions of the data view (rows), NaN where a session is invalid, and
-    the validity mask: a session is valid if every column has a close > 0.
+    the validity mask: a session is valid if every column of `index` inside its eligibility
+    window there has a close > 0 (`valid_sessions`), also the columns that are no leg.
 
-    `index` is the total-return index of all sessions `view_sessions` of the data view. The
+    `index` is the total-return index of all sessions `view_sessions` of the data view, NaN
+    outside a column's window, and `in_window` tells where each column is inside its window
+    (#395); a leg outside its window has NaN cumulative residual returns. The
     cumulative residual returns are anchored at `anchor_session` with the legs' values
     `anchor_values` there, one per leg (D14 on #212; D4 on #215): at a valid session s at or
     after the anchor, the anchor value plus the residual returns, under the fit's constants and
@@ -394,12 +403,16 @@ def cumulative_residual_returns(
     first = max(len(view_sessions) - sessions, 0)
     start = min(anchor, first)
     window = index[start:]
-    valid = valid_sessions(window)
+    valid = valid_sessions(window, in_window[start:])
     returns, ends = log_returns(window, valid)
     parameters = factor_model.parameters
     legs = len(anchor_values)
     residuals = residual_returns(
-        returns[:, :legs], returns[:, legs:], parameters.constants, parameters.loadings
+        returns[:, list(leg_columns)],
+        # A slice, not a copy: the matrix product with a strided view rounds as before #395.
+        returns[:, returns.shape[1] - factors :],
+        parameters.constants,
+        parameters.loadings,
     )
     anchor_cumulative_residual_returns = np.array(anchor_values)
     # Rows of `window`; the returns are ordered by the row they end at.

@@ -428,12 +428,27 @@ _Avoid_: couple
 
 **Pair selection**:
 The part of a refit at which a strategy chooses, from its eligible instruments (the
-instruments it may form pairs from; every two of them form a candidate pair), the
-pairs, possibly none, on which it may open intents, e.g. those passing a cointegration test.
+instruments it may form pairs from; every two of them in the same sector form a
+candidate pair), the pairs, possibly none, on which it may open intents, e.g. those
+passing a cointegration test.
 Part of the fitted state: it holds until a later refit adopts a new one, and an intent
 keeps the pair of its entry. Industry terms: pairs selection (Krauss 2017), formation
 (Gatev, Goetzmann and Rouwenhorst 2006).
 _Avoid_: activation, screening
+
+**Eligibility window**:
+The sessions, from its first to its last, both included, in which an eligible instrument
+may take part in a strategy's fits and candidate pairs. By default it starts at the
+instrument's first bar and has no end; the strategy's parameters may set a first session,
+a last session or both per instrument. A session without a bar inside the window stays
+missing data, and the part of a window beyond the instrument's data has no effect. The
+effective windows are derived data, recomputable from the run config and the snapshot.
+Minimum history and lookback count from its first session. Only a last session set in the
+strategy's parameters ends the window: at its close the strategy closes every open intent
+on the instrument, with exit reason `end_of_eligibility`. Distinct from Universe, which is
+fixed for the run. Industry terms: point-in-time universe membership; CRSP security begin
+and end dates.
+_Avoid_: listing date, start date
 
 **Spread**:
 A weighted sum Σ wᵢ·xᵢ of one value xᵢ per instrument, with weights from the strategy's
@@ -506,6 +521,13 @@ factor model regresses an instrument's return on a constant and factor returns; 
 coefficient on a factor is the instrument's loading. Distinct from the Risk manager's
 scale factor.
 _Avoid_: proxy, benchmark
+
+**Sector**:
+A group of a strategy's eligible instruments that shares one sector factor; every eligible
+instrument is in exactly one sector, and candidate pairs form only within a sector. The
+market factor is common to all sectors. Industry terms: sector (GICS); sector-neutral pairs
+with sector ETFs as factors (Avellaneda and Lee 2010).
+_Avoid_: industry, group, bucket, proxy
 
 **Residual return**:
 The part of an instrument's return that a factor model does not explain: the return minus

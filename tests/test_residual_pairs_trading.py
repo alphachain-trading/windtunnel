@@ -65,6 +65,7 @@ from tests.test_pairs_trading import (
     Traced,
     allocations,
     assert_actions_follow_the_audit_trail,
+    closes,
     filled,
     open_record,
     open_weights,
@@ -94,7 +95,7 @@ from windtunnel.kernel import (
     price_from_float,
 )
 from windtunnel.persistence import read_run_result
-from windtunnel.run import RunError, run
+from windtunnel.run import RunError, run, run_config_id
 from windtunnel.run.normalization import normalize_run_config
 from windtunnel.snapshot import Bar, Dividend, read_snapshot
 
@@ -297,6 +298,7 @@ def params(two_factors: bool = False, **changes: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "pair_selection": {"kind": "fixed", "pair": ["BBB", "AAA"]},
         "factor_model": factor_model(two_factors),
+        "eligibility_windows": {"first_sessions": {}, "last_sessions": {}},
         "hedge": hedge(),
         "z_score": {"kind": "frozen"},
         "entry_conditions": [{"kind": "z_threshold", "entry_z": "2"}],
@@ -304,6 +306,13 @@ def params(two_factors: bool = False, **changes: Any) -> dict[str, Any]:
         "exits": [],
     }
     return base | changes
+
+
+def windows(
+    first: Mapping[str, Any] | None = None, last: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """The parameter `eligibility_windows` (#395): the tables of first and last sessions."""
+    return {"first_sessions": dict(first or {}), "last_sessions": dict(last or {})}
 
 
 def config(
@@ -1211,6 +1220,46 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
             "factor_model: min_observations must satisfy number of factors + 3 = 5 <= "
             "min_observations <= lookback (6), got 4",
         ),
+        # #395: the eligibility windows are a table of exactly two tables of dates.
+        ({"eligibility_windows": 3}, "eligibility_windows must be a table, got 3"),
+        (
+            {"eligibility_windows": {"first_sessions": {}}},
+            "eligibility_windows: parameters must be exactly ['first_sessions', "
+            "'last_sessions'], got ['first_sessions']",
+        ),
+        (
+            {"eligibility_windows": {"first_sessions": {}, "last_sessions": {}, "extra": {}}},
+            "eligibility_windows: parameters must be exactly ['first_sessions', "
+            "'last_sessions'], got ['extra', 'first_sessions', 'last_sessions']",
+        ),
+        (
+            {"eligibility_windows": {"first_sessions": 3, "last_sessions": {}}},
+            "eligibility_windows: first_sessions must be a table, got 3",
+        ),
+        (
+            {"eligibility_windows": windows(first={"AAA": "2026-03-06"})},
+            "eligibility_windows: first_sessions: 'AAA' must be a datetime.date, got '2026-03-06'",
+        ),
+        (
+            {"eligibility_windows": windows(last={"BBB": 20260306})},
+            "eligibility_windows: last_sessions: 'BBB' must be a datetime.date, got 20260306",
+        ),
+        # A factor and an unknown ID are not eligible instruments.
+        (
+            {"eligibility_windows": windows(first={"MKT": day(6)})},
+            "eligibility_windows: first_sessions: 'MKT' is not an eligible instrument "
+            "(one of ['BBB', 'AAA'])",
+        ),
+        (
+            {"eligibility_windows": windows(last={"XXX": day(6)})},
+            "eligibility_windows: last_sessions: 'XXX' is not an eligible instrument "
+            "(one of ['BBB', 'AAA'])",
+        ),
+        (
+            {"eligibility_windows": windows(first={"AAA": day(10)}, last={"AAA": day(9)})},
+            "eligibility_windows: 'AAA' must have first <= last session, got "
+            "2026-03-10 > 2026-03-09",
+        ),
     ],
 )
 def test_invalid_parameters_fail_before_the_run_id(
@@ -1239,8 +1288,9 @@ def test_parameters_other_than_exactly_the_keys_fail_before_the_run_id(
 ) -> None:
     snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
     message = (
-        "parameters must be exactly ['entry_conditions', 'exit_z', 'exits', 'factor_model', "
-        f"'hedge', 'pair_selection', 'z_score'], got {sorted(strategy_params)}"
+        "parameters must be exactly ['eligibility_windows', 'entry_conditions', 'exit_z', "
+        "'exits', 'factor_model', 'hedge', 'pair_selection', 'z_score'], "
+        f"got {sorted(strategy_params)}"
     )
     with pytest.raises(
         RunConfigError,
@@ -1763,3 +1813,260 @@ def test_the_cost_filter_composes_for_residual_pairs_trading(data_root: Path) ->
         10,
     )
     assert cost["expected_cost"] == float(expected.total)
+
+
+# --- #395: eligibility windows ------------------------------------------------------------
+#
+# Case a with the fixed pair (BBB, AAA); the refit of 03-13 takes the sessions 03-05..03-13
+# (the factor window, 7 sessions), so an instrument whose window starts after 03-05 does not
+# take part in it. Values of test 1 (case a): z 03-16 -3.58675195485636, 03-17
+# -3.112170604515406, 03-18 +0.2098988478712685; the refit of 03-20 (STEPS_3) has β
+# -1.7255096927911324, mean -0.000521151165281813, sd 0.0015140847486290582.
+
+WINDOW_KINDS: Final = frozenset({"fit", "factor_fit", "levels", "signal"})
+Z_16: Final = -3.58675195485636
+Z_17: Final = -3.112170604515406
+
+
+def rows_at(
+    rows: tuple[dict[str, object], ...], session: Session, **fields: object
+) -> list[dict[str, object]]:
+    """The rows of a trace kind at `session` whose `fields` match."""
+    return [
+        r for r in rows if r["session"] == session and all(r[k] == v for k, v in fields.items())
+    ]
+
+
+def traced_windows(
+    data_root: Path,
+    design: Design,
+    period_end: Session,
+    eligibility_windows: dict[str, Any],
+    **changes: Any,
+) -> Traced:
+    snapshot_id = snapshot(data_root, design)
+    strategy_params = params(eligibility_windows=eligibility_windows, **changes)
+    return traced(data_root, config(snapshot_id, period_end, strategy_params), WINDOW_KINDS)
+
+
+def test_the_normalized_windows_are_sorted_by_id_and_belong_to_the_run_config_id() -> None:
+    first = {"BBB": day(6), "AAA": day(5)}
+    ordered = config("a" * 64, day(19), params(eligibility_windows=windows(first=first)))
+    reversed_ = config(
+        "a" * 64, day(19), params(eligibility_windows=windows(first=dict(reversed(first.items()))))
+    )
+    other = config(
+        "a" * 64,
+        day(19),
+        params(eligibility_windows=windows(first={"BBB": day(6), "AAA": day(9)})),
+    )
+    with_last = config(
+        "a" * 64,
+        day(19),
+        params(eligibility_windows=windows(first=first, last={"BBB": day(17), "AAA": day(18)})),
+    )
+    normalized = normalize_run_config(with_last).strategies[0].params["eligibility_windows"]
+    assert normalized == {
+        "first_sessions": {"AAA": day(5), "BBB": day(6)},
+        "last_sessions": {"AAA": day(18), "BBB": day(17)},
+    }
+    assert isinstance(normalized, Mapping)
+    for table in normalized.values():
+        assert isinstance(table, Mapping)
+        assert list(table) == sorted(table)
+    assert run_config_id(ordered) == run_config_id(reversed_)
+    assert run_config_id(ordered) != run_config_id(other)
+    assert run_config_id(ordered) != run_config_id(with_last)
+
+
+# --- Joining: the window covers the factor window ----------------------------------------
+
+
+def test_an_instrument_whose_window_starts_at_the_factor_window_start_takes_part(
+    data_root: Path,
+) -> None:
+    result = traced_windows(
+        data_root, Design(CASE_A, STEPS_1), day(19), windows(first={"AAA": day(5)})
+    )
+    assert records(result.tables) == [
+        ("pair-1", day(16), OPEN, PASSED),
+        ("pair-1", day(18), CLOSE, PASSED),
+    ]
+
+
+def test_an_instrument_whose_window_starts_inside_the_factor_window_joins_a_later_refit(
+    data_root: Path,
+) -> None:
+    result = traced_windows(
+        data_root, Design(CASE_A, STEPS_3), day(25), windows(first={"AAA": day(6)})
+    )
+    assert records(result.tables) == []
+    # The refit of 03-13 (window from 03-05): AAA takes no part, so the fixed pair has no
+    # level fit, and nothing is fitted for BBB either.
+    (fit,) = rows_at(result.trace["fit"], day(13))
+    assert (fit["valid"], fit["hedge_ratio"], fit["mean"], fit["standard_deviation"]) == (
+        False,
+        None,
+        None,
+        None,
+    )
+    factor_fits = rows_at(result.trace["factor_fit"], day(13))
+    assert [(r["instrument"], r["constant"], r["loading"]) for r in factor_fits] == [
+        ("BBB", None, None),
+        ("AAA", None, None),
+    ]
+    # The refit of 03-20 (window from 03-12) holds the whole window of both legs.
+    (fit,) = rows_at(result.trace["fit"], day(20))
+    assert fit["valid"] is True
+    assert (fit["hedge_ratio"], fit["mean"], fit["standard_deviation"]) == pytest.approx(
+        FIT_3_AT_20, rel=REL
+    )
+    assert all(r["constant"] is not None for r in rows_at(result.trace["factor_fit"], day(20)))
+
+
+# --- The last session closes the intents on the instrument -------------------------------
+
+
+def last_session(instrument: str, session: Session) -> dict[str, Any]:
+    return windows(last={instrument: session})
+
+
+def test_the_close_at_the_last_session_of_a_leg_states_end_of_eligibility(
+    data_root: Path,
+) -> None:
+    result = traced_windows(
+        data_root, Design(CASE_A, STEPS_1), day(19), last_session("AAA", day(17))
+    )
+    assert closes(result.tables) == [("pair-1", day(17), "end_of_eligibility")]
+    # The decision of 03-17 closes an intent that is not being unwound: `blocked` follows the
+    # precedence unwind, active_intent (the entry rule fires), and the exit z-score is the
+    # intent's.
+    (signal,) = rows_at(result.trace["signal"], day(17))
+    assert signal["z_score"] == pytest.approx(Z_17, rel=REL)
+    assert (signal["side"], signal["blocked"], signal["action"]) == (
+        "long",
+        "active_intent",
+        "close",
+    )
+    assert signal["exit_z_score"] == pytest.approx(Z_17, rel=REL)
+    # After its last session the leg has no level, the other leg keeps its own.
+    expected = {day(18): 4.03733125, day(19): 4.03953125}
+    for session, log_index in expected.items():
+        (bbb,) = rows_at(result.trace["levels"], session, instrument="BBB")
+        (aaa,) = rows_at(result.trace["levels"], session, instrument="AAA")
+        assert bbb["log_total_return_index"] == pytest.approx(log_index, rel=REL)
+        assert bbb["cumulative_residual_return"] == pytest.approx(0.00353125, rel=REL)
+        assert (aaa["log_total_return_index"], aaa["cumulative_residual_return"]) == (None, None)
+
+
+def test_the_last_session_of_the_second_leg_closes_the_intent_too(data_root: Path) -> None:
+    result = traced_windows(
+        data_root, Design(CASE_A, STEPS_1), day(19), last_session("BBB", day(17))
+    )
+    assert closes(result.tables) == [("pair-1", day(17), "end_of_eligibility")]
+
+
+def test_the_end_of_eligibility_ranks_above_the_z_score_exit(data_root: Path) -> None:
+    result = traced_windows(
+        data_root, Design(CASE_A, STEPS_1), day(19), last_session("AAA", day(18))
+    )
+    assert closes(result.tables) == [("pair-1", day(18), "end_of_eligibility")]
+
+
+def test_no_open_at_the_last_session_of_a_leg(data_root: Path) -> None:
+    # The entry rule fires on 03-16 (z -3.587), the leg's last session: no open, and the
+    # `signal` record says why.
+    result = traced_windows(
+        data_root, Design(CASE_A, STEPS_1), day(19), last_session("AAA", day(16))
+    )
+    assert records(result.tables) == []
+    (signal,) = rows_at(result.trace["signal"], day(16))
+    assert signal["z_score"] == pytest.approx(Z_16, rel=REL)
+    assert (signal["side"], signal["blocked"], signal["action"]) == (
+        "long",
+        "end_of_eligibility",
+        "none",
+    )
+    # The session after has no z-score: the leg's data after its window is masked.
+    (after,) = rows_at(result.trace["signal"], day(17))
+    assert after["z_score"] is None
+
+
+def test_a_last_session_after_the_exit_changes_nothing(data_root: Path) -> None:
+    result = traced_windows(
+        data_root, Design(CASE_A, STEPS_1), day(19), last_session("AAA", day(19))
+    )
+    assert records(result.tables) == [
+        ("pair-1", day(16), OPEN, PASSED),
+        ("pair-1", day(18), CLOSE, PASSED),
+    ]
+    assert closes(result.tables) == [("pair-1", day(18), "z_score_exit")]
+
+
+def test_a_last_session_that_is_not_a_session_closes_at_the_first_session_after_it(
+    data_root: Path,
+) -> None:
+    # Saturday 03-21, inside the holding period 03-16..03-24 of STEPS_3.
+    result = traced_windows(
+        data_root,
+        Design(CASE_A, STEPS_3),
+        day(25),
+        last_session("AAA", day(21)),
+    )
+    assert closes(result.tables) == [("pair-1", day(23), "end_of_eligibility")]
+    # The refit of 03-20 is at or before the last session: both legs take part.
+    (fit,) = rows_at(result.trace["fit"], day(20))
+    assert fit["valid"] is True
+    assert (fit["hedge_ratio"], fit["mean"], fit["standard_deviation"]) == pytest.approx(
+        FIT_3_AT_20, rel=REL
+    )
+
+
+def test_an_intent_with_an_expired_open_leg_closes_with_end_of_eligibility(
+    data_root: Path,
+) -> None:
+    # Test 6's design: AAA's allocation of the open of 03-16 expires, the intent is being
+    # unwound at the decision of 03-17, AAA's last session. Its first close states
+    # `end_of_eligibility` (D1.4); without the window the same decision states `unwind`.
+    design = Design(CASE_A, STEPS_1, null_open=(AAA, day(17)))
+    control = traced_windows(data_root, design, day(18), windows())
+    assert closes(control.tables) == [("pair-1", day(17), "unwind")]
+    result = traced_windows(data_root, design, day(18), last_session("AAA", day(17)))
+    assert closes(result.tables) == [("pair-1", day(17), "end_of_eligibility")]
+    # `blocked` and `exit_z_score` are those of the unwind (the same decision without a window).
+    (signal,) = rows_at(result.trace["signal"], day(17))
+    (control_signal,) = rows_at(control.trace["signal"], day(17))
+    assert signal["z_score"] == pytest.approx(Z_17, rel=REL)
+    assert (signal["side"], signal["blocked"], signal["exit_z_score"], signal["action"]) == (
+        "long",
+        "unwind",
+        None,
+        "close",
+    )
+    assert signal == control_signal
+
+
+def test_a_close_sent_again_at_the_last_session_states_unwind(data_root: Path) -> None:
+    # The z-score exit of 03-18 fills BBB at the open of 03-19, AAA's leg expires (null open):
+    # the intent is still active with its close sent, and 03-19, AAA's last session, resends it.
+    design = Design(CASE_A, STEPS_1, null_open=(AAA, day(19)))
+    control = traced_windows(data_root, design, day(19), windows())
+    expected = [("pair-1", day(18), "z_score_exit"), ("pair-1", day(19), "unwind")]
+    assert closes(control.tables) == expected
+    result = traced_windows(data_root, design, day(19), last_session("AAA", day(19)))
+    assert closes(result.tables) == expected
+
+
+def test_a_window_beyond_the_data_has_no_effect(data_root: Path) -> None:
+    # BBB's first session is before the history start, AAA's last session after the period
+    # end, a session that is not in the snapshot: nothing differs from the run without windows.
+    design = Design(CASE_A, STEPS_3)
+    plain = traced_windows(data_root, design, day(25), windows())
+    beyond = traced_windows(
+        data_root,
+        design,
+        day(25),
+        windows(first={"BBB": date(2026, 3, 2)}, last={"AAA": date(2026, 3, 28)}),
+    )
+    assert records(beyond.tables) == records(plain.tables) != []
+    assert beyond.trace == plain.trace
