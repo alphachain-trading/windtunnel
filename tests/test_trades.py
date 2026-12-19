@@ -1,0 +1,259 @@
+"""The trade list through Run: `trades` v1 (#188; ADR 0006, Trade list, Attribution of
+borrow and dividends, Reconciliation).
+
+All tickers and prices are invented.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import replace
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from tests.cost_configs import borrow, commission, slippage
+from tests.synthetic_snapshots import build_snapshot
+from tests.test_intent_book_feedback import (
+    S1,
+    S2,
+    S4,
+    S6,
+    SESSIONS,
+    bar,
+    close,
+    equal_size,
+    make_config,
+    open_,
+)
+from tests.test_persistence import RESULT as PERSISTED_RESULT
+from tests.test_persistence import TABLES as PERSISTED_TABLES
+from windtunnel.analysis import AnalysisError, TradeRow, analyse_run, read_trades
+from windtunnel.kernel import (
+    AllocationKind,
+    AllocationOutcome,
+    AllocationRow,
+    CostKind,
+    CostLineRow,
+    FillRow,
+    Instrument,
+    LedgerCashRow,
+    LedgerPositionRow,
+    OrderRow,
+    OrderStatus,
+    PriceField,
+    Session,
+)
+from windtunnel.persistence import write_run_result
+from windtunnel.run import run
+from windtunnel.snapshot.request import Dividend
+
+AAA, BBB = Instrument("AAA"), Instrument("BBB")
+S5 = SESSIONS[5]
+
+
+@pytest.fixture
+def data_root(tmp_path: Path) -> Path:
+    return tmp_path / "data"
+
+
+def trade(
+    intent: str,
+    entry: str,
+    exit_: str | None,
+    holding: int,
+    gross: str,
+    fee: str,
+    dividends: str,
+    borrowed: str,
+    pnl: str,
+    return_: str,
+) -> TradeRow:
+    return TradeRow(
+        strategy_id="scripted",
+        intent_id=intent,
+        entry_session=Session(date.fromisoformat(entry)),
+        exit_session=None if exit_ is None else Session(date.fromisoformat(exit_)),
+        open=exit_ is None,
+        holding_sessions=holding,
+        gross_notional_at_entry=Decimal(gross),
+        commission=Decimal(fee),
+        dividends=Decimal(dividends),
+        borrow=Decimal(borrowed),
+        pnl=Decimal(pnl),
+        return_=Decimal(return_),
+    )
+
+
+def test_the_trade_list_is_hand_checked_on_crosses_borrow_dividends_and_a_net_zero_end(
+    data_root: Path,
+) -> None:
+    # EqualSize 1000, slippage 10 bps, brokerage 0.01 per share, borrow 3.65 % ACT/365
+    # (0.0001 of the short value per calendar day), fill convention (1, open). AAA closes
+    # at 10.00 and opens at 10.00 except the open of S2 (10.01) and the close of S6
+    # (10.50); BBB at 20.00 except the open of S5 (21.00). Dividends on AAA: 0.20 at S4,
+    # 0.10 at S6. The period is S1 (03-03) .. S6 (03-10).
+    # S1: x AAA 0.5, BBB 0.5 -> AAA +50, BBB +25; y AAA -1 -> -100. AAA: x +50 crosses y's
+    #   -50 at the S2 open 10.010000; y sells 50 at 10.01 * 0.999 = 9.999990 (brokerage
+    #   0.50); x buys 25 BBB at 20.020000 (0.25). Net AAA -50 from S2 (03-04).
+    # Borrow on the net short -50 at 10.00: S3 0.05 (1 day), S4 0.05, S5 0.15 (Fri ->
+    #   Mon, 3 days); all of it to y, the only short intent, although x's long offsets half
+    #   (the convention of ADR 0006).
+    # S4 dividend 0.20 on the S3 holdings: line -50 * 0.20 = -10.00; x +50 * 0.20 = 10.00,
+    #   y -100 * 0.20 = -20.00.
+    # S4: close x, open v AAA 1 -> +100. AAA: x's -50 crosses v's +50 at 10.000000; v buys
+    #   50 at 10.010000 (0.50); x sells 25 BBB at 21 * 0.999 = 20.979000 (0.25). From S5
+    #   (03-09) AAA nets to zero (y -100, v +100): no ledger row, so Run passes the marks.
+    # S6 dividend 0.10 on the S5 holdings: no line (net zero), split with a total of zero:
+    #   y -10.00, v +10.00.
+    # x: trading -500.50 - 500.50 + 500.00 + 524.475 = 23.475; - 0.50 + 10.00 = 32.975;
+    #   gross at entry 500.50 + 500.50 = 1001.00; return 32.975 / 1001 = 0.032942057942.
+    # y: 500.50 + 499.9995 - 100 * 10.50 = -49.5005; - 0.50 - 30.00 - 0.25 = -80.2505;
+    #   gross 500.50 + 499.9995; open, valued at the S6 close 10.50.
+    # v: -500.00 - 500.50 + 100 * 10.50 = 49.50; - 0.50 + 10.00 = 59.00; gross 1000.50.
+    # Reconciliation: 32.975 - 80.2505 + 59.00 = 11.7245 = total net PnL 11.73 + the fills'
+    #   rounding (-500.00 + 499.9995) + (-524.48 + 524.475) = -0.0055.
+    # Wrong variants and what they change: borrow split over all intents by |q| -> x 0.08,
+    #   y 0.17; borrow by signed q -> a negative x borrow; dividend share by pro rata of the
+    #   line -> x -5.00, y 10.00 at S4; holdings counted after the line session's fills ->
+    #   no change here, caught in the tie test; no dividend without a line -> y -20.00,
+    #   v 0.00 and the reconciliation still holds; average-cost PnL -> y differs by cents;
+    #   entry counted in holding sessions -> x 4; gross over all fills -> x 2025.475;
+    #   unmarked open leg valued at 0 -> y and v off by 1050.
+    aaa = tuple(
+        bar("AAA", s, 10.01 if s == S2 else 10.0, 10.5 if s == S6 else 10.0) for s in SESSIONS
+    )
+    bbb = tuple(bar("BBB", s, 21.0 if s == S5 else 20.0, 20.0) for s in SESSIONS)
+    snapshot_id = build_snapshot(
+        data_root / "snapshots",
+        SESSIONS,
+        aaa + bbb,
+        (Dividend(AAA, S4, 0.20), Dividend(AAA, S6, 0.10)),
+    )
+    config = make_config(
+        snapshot_id,
+        (AAA, BBB),
+        (
+            (S1, (open_("x", ("AAA", 0.5), ("BBB", 0.5)), open_("y", ("AAA", -1.0)))),
+            (S4, (close("x"), open_("v", ("AAA", 1.0)))),
+        ),
+        (),
+        portfolio_construction=equal_size("1000"),
+        commission=commission(per_share="0.01", max_pct_of_trade_value="1"),
+        slippage=slippage("10"),
+        borrow=borrow("0.0365", "ACT/365"),
+    )
+
+    completed = run(config, data_root=data_root)
+
+    assert read_trades(completed.run_dir) == (
+        trade(
+            "v", "2026-03-09", None, 1, "1000.5", "0.50", "10.00", "0.00", "59", "0.058970514743"
+        ),
+        trade(
+            "x",
+            "2026-03-04",
+            "2026-03-09",
+            3,
+            "1001",
+            "0.50",
+            "10.00",
+            "0.00",
+            "32.975",
+            "0.032942057942",
+        ),
+        trade(
+            "y",
+            "2026-03-04",
+            None,
+            4,
+            "1000.4995",
+            "0.50",
+            "-30.00",
+            "0.25",
+            "-80.2505",
+            "-0.080210434888",
+        ),
+    )
+    assert completed.performance_metrics.total_net_pnl == Decimal("11.73")
+
+
+# --- attribution and guards on a run result written directly ---------------------------
+
+D1, D2, D3 = (Session(date(2026, 3, day)) for day in (2, 3, 4))
+
+
+def two_shorts_run(tmp_path: Path, last_cash: str = "1199.95") -> Path:
+    """a and b each sell 10 AAA at 10.000000 (one order, no commission), decided at d1 and
+    filled at d2; d3 books borrow 0.05 on the d2 short of 20. Initial capital 1000.00, so
+    the total net PnL is 1199.95 - 20 * 10 - 1000.00 = -0.05."""
+
+    def allocation(intent: str) -> AllocationRow:
+        return AllocationRow(
+            "s",
+            intent,
+            D1,
+            AAA,
+            AllocationKind.MARKET,
+            -10,
+            1,
+            D2,
+            AllocationOutcome.FILLED,
+            None,
+            Decimal("10.000000"),
+            Decimal("0.00"),
+        )
+
+    tables = replace(
+        PERSISTED_TABLES,
+        ledger_cash=(
+            LedgerCashRow(D1, Decimal("1000.00")),
+            LedgerCashRow(D2, Decimal("1200.00")),
+            LedgerCashRow(D3, Decimal(last_cash)),
+        ),
+        ledger_positions=(
+            LedgerPositionRow(D2, AAA, -20, Decimal("10.000000"), False),
+            LedgerPositionRow(D3, AAA, -20, Decimal("10.000000"), False),
+        ),
+        cost_lines=(CostLineRow(D3, AAA, CostKind.BORROW, None, Decimal("0.05")),),
+        dividend_lines=(),
+        orders=(OrderRow(1, D1, AAA, -20, D2, PriceField.OPEN, OrderStatus.FILLED, None),),
+        fills=(FillRow(1, 1, D2, AAA, -20, Decimal("10.000000"), Decimal("10.000000")),),
+        allocations=(allocation("a"), allocation("b")),
+    )
+    stored = write_run_result(tmp_path / "runs", replace(PERSISTED_RESULT, tables=tables))
+    return stored.run_dir
+
+
+def test_a_tie_in_the_borrow_split_goes_to_the_first_intent_in_key_order(
+    tmp_path: Path,
+) -> None:
+    # 0.05 over two shorts of 10 each: 0.025 each, rounded down 0.02 and 0.02; the one
+    # remaining cent goes to a (equal fractional parts, key order). Reverse order -> a 0.02.
+    run_dir = two_shorts_run(tmp_path)
+
+    analyse_run(run_dir, {AAA: Decimal("10.000000")}, {})
+
+    assert [(r.intent_id, r.borrow, r.pnl) for r in read_trades(run_dir)] == [
+        ("a", Decimal("0.03"), Decimal("-0.030000")),
+        ("b", Decimal("0.02"), Decimal("-0.020000")),
+    ]
+
+
+def test_trades_that_do_not_reconcile_fail_the_analysis(tmp_path: Path) -> None:
+    # One cent more cash than the bookings explain: total net PnL -0.04, trades -0.05.
+    run_dir = two_shorts_run(tmp_path, last_cash="1199.96")
+
+    with pytest.raises(AnalysisError, match="does not reconcile with the total net PnL"):
+        analyse_run(run_dir, {AAA: Decimal("10.000000")}, {})
+
+
+def test_a_passed_mark_that_differs_from_the_ledger_fails_the_analysis(tmp_path: Path) -> None:
+    run_dir = two_shorts_run(tmp_path)
+
+    with pytest.raises(
+        AnalysisError, match=re.escape("the mark of AAA at 2026-03-04 is 10.000000 in the ledger")
+    ):
+        analyse_run(run_dir, {AAA: Decimal("10.010000")}, {})

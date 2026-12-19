@@ -48,10 +48,12 @@ from windtunnel.analysis import (
     read_equity_curve,
     read_per_intent_pnl,
     read_performance_metrics,
+    read_trades,
 )
 from windtunnel.analysis import equity_curve as equity_curve_module
 from windtunnel.analysis import per_intent_pnl as per_intent_pnl_module
 from windtunnel.analysis import performance_metrics as performance_metrics_module
+from windtunnel.analysis import trades as trades_module
 from windtunnel.kernel import (
     AllocationKind,
     AllocationOutcome,
@@ -83,6 +85,7 @@ AAA, BBB = Instrument("AAA"), Instrument("BBB")
 PER_INTENT = Path("artifacts/per_intent_pnl")
 METRICS = Path("artifacts/performance_metrics")
 EQUITY_CURVE = Path("artifacts/equity_curve")
+TRADES = Path("artifacts/trades")
 
 
 @pytest.fixture
@@ -476,7 +479,12 @@ def pin_run_dir(tmp_path: Path) -> Path:
         ),
     )
     stored = write_run_result(tmp_path / "runs", replace(PERSISTED_RESULT, tables=tables))
-    analyse_run(stored.run_dir)
+    # What Run would pass from the snapshot: the marks of d3 and the dividend of d3.
+    analyse_run(
+        stored.run_dir,
+        {AAA: Decimal("9.876543"), BBB: Decimal("20.123456")},
+        {(d3, AAA): Decimal("0.250000")},
+    )
     return stored.run_dir
 
 
@@ -539,3 +547,25 @@ def test_the_equity_curve_schema_is_pinned_to_its_version(tmp_path: Path) -> Non
         Decimal("-0.009000000000"),
         Decimal("-0.000394660949"),
     ]
+
+
+def test_the_trades_schema_is_pinned_to_its_version(tmp_path: Path) -> None:
+    run_dir = pin_run_dir(tmp_path)
+    module = trades_module
+
+    assert (
+        module.TRADES_VERSION,
+        artifact_schema_digest(module.TRADES_KIND, module.COLUMNS),
+        artifact_content_digest(run_dir / TRADES / "v1"),
+    ) == (
+        1,
+        "428bee2a1b7b68bec13d2f7f730d56ee2c11d5d3cd6291821980da99389e6ef4",
+        "1de3761ccbaafe41ddc856af1f90adfe20e54802473f26fb5ae241a825667045",
+    ), pin_message("trades", "TRADES_VERSION", "ADR 0006, Artifacts")
+    # The input stays non-trivial: a closed and an open trade, dividends, borrow, a
+    # negative PnL.
+    rows = read_trades(run_dir)
+    assert {r.open for r in rows} == {True, False}
+    assert all(r.dividends != 0 for r in rows)
+    assert any(r.borrow != 0 for r in rows)
+    assert any(r.pnl < 0 for r in rows)
