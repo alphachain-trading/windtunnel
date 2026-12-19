@@ -10,6 +10,11 @@ Amended: 2026-12-16 ([#319](https://github.com/alphachain-trading/windtunnel/iss
 the `hedge` fit of a pair is identified by its pair and its fit ID; the fitted state holds
 one `hedge` fit per pair the strategy may open intents on.
 
+Amended: 2026-12-19 ([#396](https://github.com/alphachain-trading/windtunnel/issues/396)):
+in a strategy with sectors, the `factor_model` and `pair_selection` fits of a sector are
+identified by their sector and their fit ID, the fitted state holds one of each per
+sector, and each sector adopts or keeps its fits on its own.
+
 ## Context
 
 The pair strategies compute their derived series inline: `PairsTrading` and
@@ -122,18 +127,22 @@ refit schedule, as before; the strategy calls the fit-based feature functions th
   within a strategy, since a refit runs at most once per session (ADR 0001), except that
   the `hedge` fit of a pair, one per pair the strategy may open intents on, is unique only
   within its pair and is identified by (pair, fit ID), its pair entering trace records as
-  ordinary fields (Trace). A refit that keeps the previous fit issues none; its `fit`
-  trace record with `valid` False stays.
+  ordinary fields (Trace); likewise the `factor_model` and `pair_selection` fits of a
+  sector, one per sector, are unique only within their sector and identified by (sector, fit
+  ID), the sector following from the run config. A refit that keeps the previous fit issues
+  none; its `fit` trace record with `valid` False stays.
 - A fit-based feature is keyed by the fit ID of the last fit it depends on. While a
   strategy has one refit schedule, a fit shares its refit session with the fits it was
   fitted on, so their fit IDs follow from its own and no fit records them. Precedent for
   the ID format: none (it names the identity the code already uses, the refit session).
 - A new fit invalidates the fits fitted on it: they are refit at the same refit, or the
   new fit is not adopted. A downstream fit is therefore refit at least as often as the
-  fits it depends on. Adoption stays joint, as today.
-- The fitted state is the set of current fits, one per fit name and, for the `hedge`
-  fit, one per pair the strategy may open intents on. An intent keeps the fitted state of
-  its entry. The refit session stays an attribute of each fit.
+  fits it depends on. Adoption stays joint, as today; in a strategy with sectors it is joint
+  within each sector, and sectors adopt or keep their fits independently.
+- The fitted state is the set of current fits, one per fit name and, for the `hedge` fit,
+  one per pair the strategy may open intents on, and, in a strategy with sectors, for the
+  `factor_model` and `pair_selection` fits, one per sector. An intent keeps the fitted
+  state of its entry. The refit session stays an attribute of each fit.
 
 Keying by fit ID names a distinction the code already makes: after a refit while an
 intent is open, the z-score is computed at one session under the intent's fit and under

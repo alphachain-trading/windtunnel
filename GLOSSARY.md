@@ -428,12 +428,12 @@ _Avoid_: couple
 
 **Pair selection**:
 The part of a refit at which a strategy chooses, from its eligible instruments (the
-instruments it may form pairs from; every two of them in the same sector form a
-candidate pair), the pairs, possibly none, on which it may open intents, e.g. those
-passing a cointegration test.
-Part of the fitted state: it holds until a later refit adopts a new one, and an intent
-keeps the pair of its entry. Industry terms: pairs selection (Krauss 2017), formation
-(Gatev, Goetzmann and Rouwenhorst 2006).
+instruments it may form pairs from; every two of them in the same sector, or every two of
+them in a strategy without sectors, form a candidate pair), the pairs, possibly none, on
+which it may open intents, e.g. those passing a cointegration test. Part of the fitted
+state: it holds until a later refit adopts a new one, and an intent keeps the pair of its
+entry. Industry terms: pairs selection (Krauss 2017), formation (Gatev, Goetzmann and
+Rouwenhorst 2006).
 _Avoid_: activation, screening
 
 **Eligibility window**:
@@ -485,27 +485,32 @@ _Avoid_: input, factor (see Factor), indicator (for the series), alpha
 **Fit**:
 One estimation at a refit that the strategy adopts, e.g. a factor model's constants and
 loadings, or the hedge ratio, mean and standard deviation of a level fit. Its fit name is
-its parameter group (`factor_model`, `pair_selection`, `hedge`); its fit ID, with its
-pair for the `hedge` fit of a pair, identifies it. Its parameters are constant for its
+its parameter group (`factor_model`, `pair_selection`, `hedge`); its fit ID, with its pair
+for the `hedge` fit of a pair and with its sector for the `factor_model` and
+`pair_selection` fits of a sector, identifies it. Its parameters are constant for its
 whole life, and each is also a fit-based feature, constant in t under that fit ID.
 _Avoid_: model, calibration, fit (for a rejected estimation)
 
 **Fitted state**:
 The fits a strategy currently uses, one per fit name and, for the `hedge` fit, one per
-pair the strategy may open intents on, e.g. a factor model's constants and loadings and a
-hedge ratio, each identified by its fit ID, the `hedge` fit with its pair. A new fit
-invalidates the fits fitted on it; they are refit at the same refit or the new fit is not
-adopted. An intent keeps the fitted state of its entry.
+pair the strategy may open intents on, and, in a strategy with sectors, for the
+`factor_model` and `pair_selection` fits, one per sector, e.g. a factor model's constants
+and loadings and a hedge ratio, each identified by its fit ID, the `hedge` fit with its
+pair, a fit of a sector with its sector. A new fit invalidates the fits fitted on it; they
+are refit at the same refit or the new fit is not adopted. An intent keeps the fitted
+state of its entry.
 _Avoid_: model, calibration
 
 **Fit ID**:
 The identifier of one adopted fit: its fit name and refit session,
 `<fit name>-<refit session>`, e.g. `factor_model-2026-03-31`; unique within a strategy,
 since a refit runs at most once per session, except that the `hedge` fit of a pair is
-unique only within its pair and is identified by its pair and its fit ID. While a
-strategy has one refit schedule, a fit shares its refit session with the fits it was
-fitted on. A refit that keeps the previous fit issues none. Every fit-based feature is
-keyed by the fit ID of the last fit it depends on.
+unique only within its pair and is identified by its pair and its fit ID, and the
+`factor_model` and `pair_selection` fits of a sector are unique only within their sector
+and are identified by their sector and their fit ID. While a strategy has one refit
+schedule, a fit shares its refit session with the fits it was fitted on. A refit that
+keeps the previous fit issues none. Every fit-based feature is keyed by the fit ID of the
+last fit it depends on.
 _Avoid_: fit date, fit number
 
 **Total return**:
@@ -523,10 +528,10 @@ scale factor.
 _Avoid_: proxy, benchmark
 
 **Sector**:
-A group of a strategy's eligible instruments that shares one sector factor; every eligible
-instrument is in exactly one sector, and candidate pairs form only within a sector. The
-market factor is common to all sectors. Industry terms: sector (GICS); sector-neutral pairs
-with sector ETFs as factors (Avellaneda and Lee 2010).
+A group of a strategy's eligible instruments that shares one sector factor; in a strategy
+with sectors, every eligible instrument is in exactly one sector and candidate pairs form
+only within a sector. The market factor is common to all sectors. Industry terms: sector
+(GICS); sector-neutral pairs with sector ETFs as factors (Avellaneda and Lee 2010).
 _Avoid_: industry, group, bucket, proxy
 
 **Residual return**:
