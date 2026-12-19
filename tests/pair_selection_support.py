@@ -175,6 +175,156 @@ def frozen_z_score(
     return float((levels[i] - test.hedge_ratio * levels[j] - mean) / standard_deviation)
 
 
+@dataclass(frozen=True, slots=True)
+class WindowSpec:
+    """Eligibility windows in rows of the closes (#395): per eligible instrument the first
+    and the last row of its window, for the instruments that have one."""
+
+    first: Mapping[str, int]
+    last: Mapping[str, int]
+
+
+NO_WINDOWS: Final = WindowSpec({}, {})
+_NO_END: Final = 10**9
+
+
+@dataclass(frozen=True, slots=True)
+class WindowedRefit(ModelRefit):
+    """The refit of the windowed model: `participants` are the eligible instruments (indices
+    into `ModelParams.eligible`) whose window covers the factor window and has not ended; the
+    `constants`, `loadings` and `anchor_levels` hold one row per participant, in that order,
+    and a candidate pair's test is None unless both its legs are participants."""
+
+    participants: tuple[int, ...]
+
+
+def window_rows(
+    closes: Mapping[str, NDArray[np.float64]], params: ModelParams, windows: WindowSpec
+) -> tuple[list[int | None], list[int]]:
+    """F_i and L_i per eligible instrument as rows: F_i the later of the first row set and
+    the first row with a close (None without a bar); L_i the last row set, else no end."""
+    first: list[int | None] = []
+    last: list[int] = []
+    for name in params.eligible:
+        bars = np.flatnonzero(np.isfinite(closes[name]))
+        first.append(None if len(bars) == 0 else max(windows.first.get(name, 0), int(bars[0])))
+        last.append(windows.last.get(name, _NO_END))
+    return first, last
+
+
+def windowed_logs(
+    closes: Mapping[str, NDArray[np.float64]], params: ModelParams, windows: WindowSpec
+) -> tuple[NDArray[np.float64], NDArray[np.bool_], NDArray[np.bool_]]:
+    """The log closes (eligible instruments, then factors), NaN outside an instrument's
+    window; per row and column whether it is inside its window; and the validity of the rows:
+    every factor and every instrument inside its window has a close."""
+    names = (*params.eligible, *params.factors)
+    first, last = window_rows(closes, params, windows)
+    n = len(closes[names[0]])
+    rows = np.arange(n)[:, None]
+    inside = np.ones((n, len(names)), dtype=np.bool_)
+    for k in range(len(params.eligible)):
+        f = first[k]
+        inside[:, k] = False if f is None else (rows[:, 0] >= f) & (rows[:, 0] <= last[k])
+    with np.errstate(invalid="ignore", divide="ignore"):
+        logs = np.column_stack([np.log(closes[x]) for x in names])
+    logs = np.where(inside, logs, np.nan)
+    valid = np.all(np.isfinite(logs) | ~inside, axis=1)
+    return logs, inside, valid
+
+
+def windowed_model_refit(
+    closes: Mapping[str, NDArray[np.float64]],
+    end: int,
+    params: ModelParams,
+    windows: WindowSpec,
+) -> WindowedRefit | None:
+    """The refit at row `end` under eligibility windows, or None if it is not adopted: an
+    instrument takes part iff its first row is at or before the factor window's first row and
+    `end` is at or before its last row; a candidate pair is tested iff both legs take part;
+    one factor fit over the participants' returns between consecutive valid rows (the mask
+    ignores the instruments outside their windows)."""
+    first, last = window_rows(closes, params, windows)
+    logs, _, valid = windowed_logs(closes, params, windows)
+    legs = len(params.eligible)
+    start = max(end + 1 - (params.factor_lookback + 1), 0)
+    participants = tuple(
+        k
+        for k in range(legs)
+        if first[k] is not None and first[k] <= start and end <= last[k]  # type: ignore[operator]  # not None
+    )
+    pairs = list(combinations(range(legs), 2))
+    if not any(i in participants and j in participants for i, j in pairs):
+        return None
+    rows = np.flatnonzero(valid[start : end + 1]) + start
+    if len(rows) - 1 < params.factor_min_observations:
+        return None
+    columns = [*participants, *range(legs, logs.shape[1])]
+    returns = np.diff(logs[rows][:, columns], axis=0)
+    ends = rows[1:]
+    ages = (end + 1 - start) - 1 - (ends - start)
+    weights = 0.5 ** (ages / params.half_life)
+    count = len(participants)
+    design = np.column_stack([np.ones(len(returns)), returns[:, count:]])
+    scaled = design * np.sqrt(weights)[:, None]
+    residuals = np.empty((len(returns), count))
+    coefficients = np.empty((count, design.shape[1]))
+    for k in range(count):
+        b, *_ = np.linalg.lstsq(scaled, returns[:, k] * np.sqrt(weights), rcond=None)
+        coefficients[k] = b
+        residuals[:, k] = returns[:, k] - design @ b
+    cumulative = np.vstack([np.zeros(count), np.cumsum(residuals, axis=0)])
+    in_hedge = rows >= (end + 1) - params.hedge_lookback
+    tests: list[ModelTest | None] = []
+    moments: list[tuple[float, float] | None] = []
+    for i, j in pairs:
+        if (
+            i not in participants
+            or j not in participants
+            or in_hedge.sum() < (params.hedge_min_observations)
+        ):
+            tests.append(None)
+            moments.append(None)
+            continue
+        a, b = participants.index(i), participants.index(j)
+        test = engle_granger(cumulative[in_hedge, a], cumulative[in_hedge, b], params.lags)
+        tests.append(test)
+        spread = cumulative[in_hedge, a] - test.hedge_ratio * cumulative[in_hedge, b]
+        moments.append((float(spread.mean()), float(spread.std(ddof=1))))
+    if all(t is None for t in tests):
+        return None
+    return WindowedRefit(
+        tuple(tests),
+        tuple(moments),
+        coefficients[:, 0],
+        coefficients[:, 1:],
+        int(ends[-1]),
+        cumulative[-1],
+        participants,
+    )
+
+
+def windowed_levels_at(
+    closes: Mapping[str, NDArray[np.float64]],
+    refit: WindowedRefit,
+    params: ModelParams,
+    windows: WindowSpec,
+    row: int,
+) -> NDArray[np.float64]:
+    """The cumulative residual returns of the refit's participants at the row `row` after the
+    anchor: the anchor's plus the residual returns between consecutive valid rows up to `row`;
+    NaN for a participant outside its window at any row of those returns."""
+    logs, _, valid = windowed_logs(closes, params, windows)
+    legs = len(params.eligible)
+    columns = [*refit.participants, *range(legs, logs.shape[1])]
+    sub = logs[refit.anchor_row : row + 1][:, columns]
+    kept = sub[valid[refit.anchor_row : row + 1]]
+    returns = np.diff(kept, axis=0)
+    count = len(refit.participants)
+    residuals = returns[:, :count] - refit.constants - returns[:, count:] @ refit.loadings.T
+    return refit.anchor_levels + residuals.sum(axis=0)
+
+
 def selected_pairs(
     tests: Sequence[ModelTest | None], max_p_value: float, max_pairs: int
 ) -> tuple[int, ...]:

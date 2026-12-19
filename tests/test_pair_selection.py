@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
@@ -61,7 +61,7 @@ from windtunnel.persistence import read_run_result
 from windtunnel.persistence.trace_store import read_trace
 from windtunnel.run import RunError, run
 from windtunnel.run.normalization import normalize_run_config
-from windtunnel.snapshot import Bar
+from windtunnel.snapshot import Bar, Dividend
 
 pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
 
@@ -164,8 +164,11 @@ def traced_run(
     strategy_params: Mapping[str, Any],
     end: int = 199,
     kinds: frozenset[str] = TRACE,
+    dividends: Sequence[Dividend] = (),
 ) -> Traced:
-    snapshot_id = build_snapshot(data_root / "snapshots", SESSIONS, bars_of(SESSIONS, closes))
+    snapshot_id = build_snapshot(
+        data_root / "snapshots", SESSIONS, bars_of(SESSIONS, closes), dividends
+    )
     run_dir = run(
         config(snapshot_id, strategy_params, end), data_root=data_root, trace=kinds
     ).run_dir
