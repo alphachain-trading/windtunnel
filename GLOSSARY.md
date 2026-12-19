@@ -289,8 +289,18 @@ _Avoid_: portfolio, position book
 **Intent PnL**:
 The trading PnL of one intent: over its legs, realized PnL plus unrealized PnL at the
 marks of the decision's session, minus commission. Stale if a leg with nonzero filled
-quantity has a stale mark. Borrow and dividends are not attributed to intents.
-_Avoid_: trade PnL, candidate PnL
+quantity has a stale mark. Borrow and dividends are not attributed to intents here; see
+Trade PnL.
+_Avoid_: candidate PnL
+
+**Trade**:
+One intent with its legs, from its first filled allocation until every leg is flat, or
+to the period end (an open trade). Industry synonym: round trip.
+
+**Trade PnL**:
+The net PnL of one trade: the exact PnL of its filled allocations and, for an open
+trade, the last session's marks, minus commission, plus its dividend shares, minus its
+borrow shares.
 
 **Average entry price**:
 Per leg of an intent, the quantity-weighted price of the filled allocations, crossed or
