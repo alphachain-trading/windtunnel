@@ -812,12 +812,11 @@ class ResidualPairsTrading:
         its order) over the last `sessions` calendar sessions, and their validity: the
         session's, over every factor and every eligible instrument inside its window, not only
         the participants (D3 on #395)."""
-        legs = len(self._eligible)
         return cumulative_residual_returns(
             masked.index,
             masked.inside,
             state.participants,
-            range(legs, masked.index.shape[1]),
+            len(self._factors),
             ctx.data_view.sessions,
             state.factor_model,
             state.anchor_session,

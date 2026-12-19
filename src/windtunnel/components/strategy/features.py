@@ -377,7 +377,7 @@ def cumulative_residual_returns(
     index: NDArray[np.float64],
     in_window: NDArray[np.bool_],
     leg_columns: Sequence[int],
-    factor_columns: Sequence[int],
+    factors: int,
     view_sessions: Sequence[Session],
     factor_model: Fit[FactorModelFit],
     anchor_session: Session,
@@ -385,7 +385,7 @@ def cumulative_residual_returns(
     sessions: int,
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
     """The cumulative residual returns of the legs (the columns `leg_columns` of `index`; the
-    columns `factor_columns` are the factors) under the `factor_model` fit over the last
+    last `factors` columns are the factors) under the `factor_model` fit over the last
     `sessions` calendar sessions of the data view (rows), NaN where a session is invalid, and
     the validity mask: a session is valid if every column of `index` inside its eligibility
     window there has a close > 0 (`valid_sessions`), also the columns that are no leg.
@@ -409,7 +409,8 @@ def cumulative_residual_returns(
     legs = len(anchor_values)
     residuals = residual_returns(
         returns[:, list(leg_columns)],
-        returns[:, list(factor_columns)],
+        # A slice, not a copy: the matrix product with a strided view rounds as before #395.
+        returns[:, returns.shape[1] - factors :],
         parameters.constants,
         parameters.loadings,
     )
