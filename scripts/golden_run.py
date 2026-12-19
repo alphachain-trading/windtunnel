@@ -46,6 +46,7 @@ ARTIFACT_KEYS: Final[Mapping[str, tuple[str, ...]]] = {
     "equity_curve": ("session",),
     "per_intent_pnl": ("strategy_id", "intent_id", "instrument"),
     "performance_metrics": (),
+    "trades": ("strategy_id", "intent_id"),
 }
 
 

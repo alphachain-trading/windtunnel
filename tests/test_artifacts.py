@@ -48,18 +48,27 @@ from windtunnel.analysis import (
     read_equity_curve,
     read_per_intent_pnl,
     read_performance_metrics,
+    read_trades,
 )
 from windtunnel.analysis import equity_curve as equity_curve_module
 from windtunnel.analysis import per_intent_pnl as per_intent_pnl_module
 from windtunnel.analysis import performance_metrics as performance_metrics_module
+from windtunnel.analysis import trades as trades_module
 from windtunnel.kernel import (
     AllocationKind,
     AllocationOutcome,
     AllocationRow,
+    CostKind,
+    CostLineRow,
+    DividendLineRow,
     ExpiryReason,
+    FillRow,
     Instrument,
     LedgerCashRow,
     LedgerPositionRow,
+    OrderRow,
+    OrderStatus,
+    PriceField,
     RunConfig,
     RunOutcome,
     Session,
@@ -76,6 +85,7 @@ AAA, BBB = Instrument("AAA"), Instrument("BBB")
 PER_INTENT = Path("artifacts/per_intent_pnl")
 METRICS = Path("artifacts/performance_metrics")
 EQUITY_CURVE = Path("artifacts/equity_curve")
+TRADES = Path("artifacts/trades")
 
 
 @pytest.fixture
@@ -377,12 +387,27 @@ def pin_run_dir(tmp_path: Path) -> Path:
 
     Intent x trades AAA 10 in and out (negative PnL, closed: no average entry price), y
     holds AAA long and BBB short, an expired allocation of z has no row. The last session
-    has a non-zero total net PnL.
+    has a non-zero total net PnL. The tables are consistent with each other, so the trade
+    list reconciles with the total net PnL (ADR 0006, Trade list; T1 on #188):
+
+    - d1 decides x AAA +10, y AAA +5, y BBB -4, filled at d2: one AAA order of 15 at
+      10.000000 (brokerage 1.00, 0.50 each), one BBB order of -4 at 20.000000 (0.50).
+      d2 cash 1000.00 - 150.00 + 80.00 - 1.50 = 928.50.
+    - d2 decides x AAA -10, filled at d3 at 9.000000 (0.50). d3 books borrow 0.03 on the
+      BBB short of d2 and a dividend of 0.250000 on the AAA 15 of d2 (3.75).
+      d3 cash 928.50 + 90.00 - 0.50 - 0.03 + 3.75 = 1021.72.
+    - z decides CCC +3 at d3, its fill slot after the period end.
     """
     d1, d2, d3 = (Session(date(2026, 3, day)) for day in (2, 3, 4))
+    next_session = {d1: d2, d2: d3}  # the fill slot of a decision
 
     def allocation(
-        intent: str, session: Session, instrument: Instrument, quantity: int, price: str | None
+        intent: str,
+        session: Session,
+        instrument: Instrument,
+        quantity: int,
+        price: str | None,
+        order_id: int | None,
     ) -> AllocationRow:
         filled = price is not None
         return AllocationRow(
@@ -392,31 +417,74 @@ def pin_run_dir(tmp_path: Path) -> Path:
             instrument=instrument,
             kind=AllocationKind.MARKET,
             quantity=quantity,
-            order_id=None,
-            fill_session=None,
+            order_id=order_id,
+            fill_session=next_session[session] if filled else None,
             outcome=AllocationOutcome.FILLED if filled else AllocationOutcome.EXPIRED,
             expiry_reason=None if filled else ExpiryReason.AFTER_END_OF_PERIOD,
             price=Decimal(price) if price else None,
             commission_share=Decimal("0.50") if filled else Decimal("0.00"),
         )
 
+    def order(order_id: int, session: Session, instrument: Instrument, quantity: int) -> OrderRow:
+        return OrderRow(
+            order_id,
+            session,
+            instrument,
+            quantity,
+            next_session[session],
+            PriceField.OPEN,
+            OrderStatus.FILLED,
+            None,
+        )
+
+    def fill(
+        order_id: int, session: Session, instrument: Instrument, quantity: int, price: str
+    ) -> FillRow:
+        return FillRow(
+            order_id, order_id, session, instrument, quantity, Decimal(price), Decimal(price)
+        )
+
     tables = replace(
         PERSISTED_TABLES,
-        ledger_cash=(LedgerCashRow(d1, Decimal("1000.00")), LedgerCashRow(d3, Decimal("913.50"))),
+        ledger_cash=(
+            LedgerCashRow(d1, Decimal("1000.00")),
+            LedgerCashRow(d2, Decimal("928.50")),
+            LedgerCashRow(d3, Decimal("1021.72")),
+        ),
         ledger_positions=(
+            LedgerPositionRow(d2, AAA, 15, Decimal("9.500000"), False),
+            LedgerPositionRow(d2, BBB, -4, Decimal("20.000000"), False),
             LedgerPositionRow(d3, AAA, 5, Decimal("9.876543"), False),
             LedgerPositionRow(d3, BBB, -4, Decimal("20.123456"), False),
         ),
+        cost_lines=(
+            CostLineRow(d2, AAA, CostKind.BROKERAGE, 1, Decimal("1.00")),
+            CostLineRow(d2, BBB, CostKind.BROKERAGE, 2, Decimal("0.50")),
+            CostLineRow(d3, AAA, CostKind.BROKERAGE, 3, Decimal("0.50")),
+            CostLineRow(d3, BBB, CostKind.BORROW, None, Decimal("0.03")),
+        ),
+        dividend_lines=(DividendLineRow(d3, AAA, 15, Decimal("0.250000"), Decimal("3.75")),),
+        orders=(order(1, d1, AAA, 15), order(2, d1, BBB, -4), order(3, d2, AAA, -10)),
+        fills=(
+            fill(1, d2, AAA, 15, "10.000000"),
+            fill(2, d2, BBB, -4, "20.000000"),
+            fill(3, d3, AAA, -10, "9.000000"),
+        ),
         allocations=(
-            allocation("x", d1, AAA, 10, "10.000000"),
-            allocation("x", d2, AAA, -10, "9.000000"),
-            allocation("y", d1, AAA, 5, "10.000000"),
-            allocation("y", d1, BBB, -4, "20.000000"),
-            allocation("z", d2, Instrument("CCC"), 3, None),
+            allocation("x", d1, AAA, 10, "10.000000", 1),
+            allocation("x", d2, AAA, -10, "9.000000", 3),
+            allocation("y", d1, AAA, 5, "10.000000", 1),
+            allocation("y", d1, BBB, -4, "20.000000", 2),
+            allocation("z", d3, Instrument("CCC"), 3, None, None),
         ),
     )
     stored = write_run_result(tmp_path / "runs", replace(PERSISTED_RESULT, tables=tables))
-    analyse_run(stored.run_dir)
+    # What Run would pass from the snapshot: the marks of d3 and the dividend of d3.
+    analyse_run(
+        stored.run_dir,
+        {AAA: Decimal("9.876543"), BBB: Decimal("20.123456")},
+        {(d3, AAA): Decimal("0.250000")},
+    )
     return stored.run_dir
 
 
@@ -451,9 +519,9 @@ def test_the_performance_metrics_schema_is_pinned_to_its_version(tmp_path: Path)
     ) == (
         1,
         "db194e153019dadf75db6eeb93d313d12b02965c834573505fe1e808dba27c61",
-        "ad1b27ae523886b299174f4c88fede205e97d6f9fcc6d95f9e433964ad166157",
+        "c4179b1b534ee4e4fde4b642f2af1889f3eb5d6240b607b087808d645ee8b5db",
     ), pin_message("performance_metrics", "PERFORMANCE_METRICS_VERSION", "ADR 0006, Artifacts")
-    # The input stays non-trivial: 913.50 + 5 * 9.876543 - 4 * 20.123456 - 1000.00 != 0.
+    # The input stays non-trivial: 1021.72 + 5 * 9.876543 - 4 * 20.123456 - 1000.00 != 0.
     assert read_performance_metrics(run_dir).total_net_pnl != 0
 
 
@@ -468,9 +536,36 @@ def test_the_equity_curve_schema_is_pinned_to_its_version(tmp_path: Path) -> Non
     ) == (
         1,
         "c57e4e62324e056d05afaeafbb73306d93dcd4dcc5eb9522ff831038f8ac9e0c",
-        "d4c7e45bff66c29b01797e892666856dccd41454ea83171a05bf71cf4c5a729b",
+        "bb3300a3efd8bff2f733271c7c4cec3f9943921784d156cc313b5b9dc8802816",
     ), pin_message("equity_curve", "EQUITY_CURVE_VERSION", "ADR 0006, Artifacts")
-    # The input stays non-trivial: two sessions, a non-zero return,
-    # 913.50 + 5 * 9.876543 - 4 * 20.123456 = 882.388891 against 1000.00.
+    # The input stays non-trivial: three sessions, non-zero returns,
+    # 928.50 + 15 * 9.50 - 4 * 20.00 = 991.00 against 1000.00, then
+    # 1021.72 + 5 * 9.876543 - 4 * 20.123456 = 990.608891 against 991.00.
     rows = read_equity_curve(run_dir)
-    assert [r.daily_return for r in rows] == [Decimal("0E-12"), Decimal("-0.117611109000")]
+    assert [r.daily_return for r in rows] == [
+        Decimal("0E-12"),
+        Decimal("-0.009000000000"),
+        Decimal("-0.000394660949"),
+    ]
+
+
+def test_the_trades_schema_is_pinned_to_its_version(tmp_path: Path) -> None:
+    run_dir = pin_run_dir(tmp_path)
+    module = trades_module
+
+    assert (
+        module.TRADES_VERSION,
+        artifact_schema_digest(module.TRADES_KIND, module.COLUMNS),
+        artifact_content_digest(run_dir / TRADES / "v1"),
+    ) == (
+        1,
+        "428bee2a1b7b68bec13d2f7f730d56ee2c11d5d3cd6291821980da99389e6ef4",
+        "1de3761ccbaafe41ddc856af1f90adfe20e54802473f26fb5ae241a825667045",
+    ), pin_message("trades", "TRADES_VERSION", "ADR 0006, Artifacts")
+    # The input stays non-trivial: a closed and an open trade, dividends, borrow, a
+    # negative PnL.
+    rows = read_trades(run_dir)
+    assert {r.open for r in rows} == {True, False}
+    assert all(r.dividends != 0 for r in rows)
+    assert any(r.borrow != 0 for r in rows)
+    assert any(r.pnl < 0 for r in rows)

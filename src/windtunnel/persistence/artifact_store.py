@@ -24,11 +24,12 @@ ARTIFACTS_DIR: Final = "artifacts"
 
 class ArtifactColumnType(StrEnum):
     """The column types of an artifact table: those of the run result (ADR 0006, Column
-    types; D3 on #65) and a ratio at scale 12 (ADR 0006, Artifacts; #176). Every column
-    is nullable."""
+    types; D3 on #65), a ratio at scale 12 (ADR 0006, Artifacts; #176) and a flag (#188).
+    Every column is nullable."""
 
     STRING = "string"
     INT64 = "int64"
+    BOOL = "bool"
     DATE32 = "date32"
     DECIMAL_SCALE_2 = "decimal128(38, 2)"
     DECIMAL_SCALE_6 = "decimal128(38, 6)"
@@ -38,6 +39,7 @@ class ArtifactColumnType(StrEnum):
 _ARROW_TYPES: Final[dict[ArtifactColumnType, pa.DataType]] = {
     ArtifactColumnType.STRING: pa.string(),
     ArtifactColumnType.INT64: pa.int64(),
+    ArtifactColumnType.BOOL: pa.bool_(),
     ArtifactColumnType.DATE32: pa.date32(),
     ArtifactColumnType.DECIMAL_SCALE_2: pa.decimal128(38, 2),
     ArtifactColumnType.DECIMAL_SCALE_6: pa.decimal128(38, 6),

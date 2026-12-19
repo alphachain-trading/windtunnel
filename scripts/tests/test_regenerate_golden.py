@@ -29,7 +29,7 @@ GOLDEN = GOLDEN_RUNS / STAGE1
 REFERENCE = GOLDEN / "reference"
 SNAPSHOTS = Path("tests/fixtures/snapshots")
 
-ACCOUNTING = "src/windtunnel/portfolio_accounting/in_memory.py"
+BORROW = "src/windtunnel/components/borrow/flat_borrow.py"
 METRICS = "src/windtunnel/analysis/performance_metrics.py"
 AVERAGE_COST = "src/windtunnel/intent_pnl/average_cost.py"
 
@@ -37,8 +37,13 @@ PIPELINE = "src/windtunnel/decision_pipeline/pipeline.py"
 
 type Edit = tuple[str, str, str]
 
-# A changed booking: the dividend's cash sign.
-BOOKING: Edit = (ACCOUNTING, "self._cash += amount", "self._cash -= amount")
+# A changed booking that keeps the books consistent: borrow accrues one calendar day more
+# per booking (#188: an inconsistent booking now fails the run's reconciliation).
+BOOKING: Edit = (
+    BORROW,
+    "* calendar_days / self._denominator",
+    "* (calendar_days + 1) / self._denominator",
+)
 # A changed artifact value of per_intent_pnl; no result table changes.
 AVERAGE_PRICE: Edit = (
     AVERAGE_COST,
@@ -264,7 +269,7 @@ def test_an_untracked_file_is_refused(repo: Path, args: tuple[str, ...]) -> None
 
 def test_a_changed_file_is_refused(repo: Path) -> None:
     edit(repo, BOOKING)
-    assert_refused(repo, (STAGE1, "--reason", "2"), "the tree is dirty", f" M {ACCOUNTING}")
+    assert_refused(repo, (STAGE1, "--reason", "2"), "the tree is dirty", f" M {BORROW}")
 
 
 def test_a_run_that_is_not_reproducible_is_refused(repo: Path) -> None:
@@ -299,7 +304,7 @@ def test_an_undeclared_artifact_kind_is_refused(repo: Path) -> None:
     assert_refused(
         repo,
         (STAGE1, "--reason", "2"),
-        "artifact kinds differ: declared ['equity_curve', 'per_intent_pnl']",
+        "artifact kinds differ: declared ['equity_curve', 'per_intent_pnl', 'trades']",
     )
 
 
@@ -334,7 +339,7 @@ def test_a_known_name_exactly_one_action_and_a_known_reason(
         (
             "3",
             (METRICS_BUMP, AVERAGE_PRICE),
-            "needs unchanged artifacts ['equity_curve', 'per_intent_pnl']",
+            "needs unchanged artifacts ['equity_curve', 'per_intent_pnl', 'trades']",
         ),
         ("4", (), "reason 4 needs at least one differing matched provenance field"),
         (
@@ -459,9 +464,11 @@ def test_the_report_names_what_a_behaviour_change_changes(repo: Path) -> None:
     commit(repo)
     out = regenerate(repo, STAGE1, "--reason", "2").stdout
     assert "tolerance comparison: FAILED" in out
-    # The sign of -34.72 and of 40.35 flips: 69.44 up, then 69.44 - 80.70 = -11.26.
-    assert "  ledger_cash.cash: 69.44" in out
-    assert "  performance_metrics.total_net_pnl: 11.26" in out
+    # One more day per borrow booking costs 4.81 over the run (recomputed from the
+    # reference's borrow lines and ledger positions, 5 % ACT/360); cash falls by it
+    # cumulatively, so its largest deviation is the last session's.
+    assert "  ledger_cash.cash: 4.81" in out
+    assert "  performance_metrics.total_net_pnl: 4.81" in out
 
 
 def test_a_snapshot_schema_bump_rebuilds_the_snapshot(repo: Path) -> None:

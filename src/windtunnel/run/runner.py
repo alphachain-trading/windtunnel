@@ -28,6 +28,7 @@ from typing import cast
 from windtunnel.analysis import PerformanceMetrics, analyse_run
 from windtunnel.cost_model import Borrow, Commission, RoundTripLeg, Slippage, round_trip_cost
 from windtunnel.decision_pipeline import DecisionPipeline, PortfolioConstruction, RiskManager
+from windtunnel.engine import data_view, ex_session_dividends, load_market_data, mark_prices
 from windtunnel.kernel import (
     ComponentConfig,
     Instrument,
@@ -39,6 +40,7 @@ from windtunnel.kernel import (
     RunMetadata,
     RunOutcome,
     RunResult,
+    Session,
     StrategyEntry,
     canonical_json,
 )
@@ -340,10 +342,13 @@ def _execute(
         if on_existing_run is OnExistingRun.FAIL:
             raise RunError(f"run result {existing} already exists (on_existing_run is fail)")
         _log_outcome(RunOutcome.SKIPPED, read_run_result(existing).fingerprint, existing)
+        last_marks, dividends = _analysis_inputs(
+            config, read_snapshot(root.snapshot_store, config.snapshot_id)
+        )
         return CompletedRun(
             run_id=run_id,
             run_dir=existing,
-            performance_metrics=analyse_run(existing),
+            performance_metrics=analyse_run(existing, last_marks, dividends),
             outcome=RunOutcome.SKIPPED,
         )
 
@@ -429,12 +434,38 @@ def _execute(
         )
     # Analysis reads the stored run result and stores its artifacts, so fresh and stored
     # runs take one path (ADR 0006, Artifacts).
+    last_marks, dividends = _analysis_inputs(config, snapshot)
     return CompletedRun(
         run_id=run_id,
         run_dir=stored.run_dir,
-        performance_metrics=analyse_run(stored.run_dir),
+        performance_metrics=analyse_run(stored.run_dir, last_marks, dividends),
         outcome=stored.outcome,
     )
+
+
+def _analysis_inputs(
+    config: RunConfig, snapshot: Snapshot
+) -> tuple[dict[Instrument, Decimal], dict[tuple[Session, Instrument], Decimal]]:
+    """What Analysis needs from the snapshot for the trade list (ADR 0006, Trade list;
+    ADR 0008, Wiring): the marks of the last session of the period, by the session loop's
+    rule (`mark_prices`, stale marks included), and the cash per share of every dividend
+    whose ex-session is in the period (`ex_session_dividends`)."""
+    market_data = load_market_data(
+        snapshot, config.instruments, config.history_start, config.period_end
+    )
+    period = [s for s in market_data.sessions if s >= config.period_start]
+    marks = {
+        instrument: mark.price
+        for instrument, mark in mark_prices(data_view(market_data, period[-1])).items()
+    }
+    dividends = {
+        (session, instrument): cash_per_share
+        for session in period
+        for instrument, cash_per_share in ex_session_dividends(
+            data_view(market_data, session)
+        ).items()
+    }
+    return marks, dividends
 
 
 def _log_outcome(outcome: RunOutcome, fingerprint: str, run_dir: Path) -> None:
