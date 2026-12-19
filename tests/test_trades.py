@@ -115,13 +115,13 @@ def test_the_trade_list_is_hand_checked_on_crosses_borrow_dividends_and_a_net_ze
     # v: -500.00 - 500.50 + 100 * 10.50 = 49.50; - 0.50 + 10.00 = 59.00; gross 1000.50.
     # Reconciliation: 32.975 - 80.2505 + 59.00 = 11.7245 = total net PnL 11.73 + the fills'
     #   rounding (-500.00 + 499.9995) + (-524.48 + 524.475) = -0.0055.
-    # Wrong variants and what they change: borrow split over all intents by |q| -> x 0.08,
-    #   y 0.17; borrow by signed q -> a negative x borrow; dividend share by pro rata of the
-    #   line -> x -5.00, y 10.00 at S4; holdings counted after the line session's fills ->
-    #   no change here, caught in the tie test; no dividend without a line -> y -20.00,
-    #   v 0.00 and the reconciliation still holds; average-cost PnL -> y differs by cents;
-    #   entry counted in holding sessions -> x 4; gross over all fills -> x 2025.475;
-    #   unmarked open leg valued at 0 -> y and v off by 1050.
+    # Wrong variants and what they change: borrow split over all holders by |q| -> x 0.09,
+    #   y 0.16; borrow by signed q over all holders -> x -0.05 at S3; dividend split by |q|
+    #   as a pro rata of the line -> x -3.33, y -6.67 at S4; holdings counted up to the
+    #   line's own session -> no change here, caught by the tie test below; no dividend
+    #   without a line -> y -20.00, v 0.00, the reconciliation still holds; trading PnL
+    #   rounded to cents -> x 32.98; entry counted in holding sessions -> x 4; gross over
+    #   all fills -> x 2025.475; unmarked open leg valued at 0 -> y and v off by 1050.
     aaa = tuple(
         bar("AAA", s, 10.01 if s == S2 else 10.0, 10.5 if s == S6 else 10.0) for s in SESSIONS
     )
