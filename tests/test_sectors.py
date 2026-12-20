@@ -440,6 +440,18 @@ REFUSED: Final = [
         [TECH | {"instruments": ["ZZ"]}, ENERGY],
         "sectors: 'tech': instruments must hold at least two distinct IDs, got ('ZZ',)",
     ),
+    (
+        [TECH | {"instruments": ["ZZ", "ZZ"]}, ENERGY],
+        "sectors: 'tech': instruments must hold at least two distinct IDs, got ('ZZ', 'ZZ')",
+    ),
+    (
+        [TECH | {"sector_factor": 3}, ENERGY],
+        "sectors: 'tech': sector_factor must be an instrument ID, got 3",
+    ),
+    (
+        [TECH | {"instruments": "ZZAA"}, ENERGY],
+        "sectors: 'tech': instruments must be an array of instrument IDs",
+    ),
 ]
 
 
