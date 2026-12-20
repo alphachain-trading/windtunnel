@@ -51,6 +51,11 @@ The sector notebook (#321) has its own check and needs:
 
 `factor_model_tutorial` neither runs nor reports. Its own in-process test, offline for the
 same reason, compares the figures and tables of the notebook with its model (#281).
+
+`residual_pairs_trading_multi_sector_tutorial` runs and plots, but writes no report. Its own
+in-process test (`MULTI_SECTOR_DEMO`) runs a copy of the notebook twice beside a small
+three-sector run config on a synthetic snapshot, offline, and recomputes the notebook's
+tables and figures from the stored run.
 """
 
 from __future__ import annotations
@@ -92,6 +97,7 @@ from tests.report_guards import (
     refuse_network,
 )
 from tests.synthetic_factor_pair import LOADINGS, synthetic_factor_pair_bars
+from windtunnel.analysis import read_trades
 from windtunnel.importers import build_yfinance_snapshot
 from windtunnel.kernel import Instrument, Session
 from windtunnel.persistence import read_run_result, read_trace, trace_kind_dir
@@ -500,6 +506,10 @@ REPORT_DEMOS: dict[str, ReportDemo] = {
 
 # The notebook with its own in-process test: no run and no report, but figures.
 FACTOR_MODEL_DEMO: Final = "factor_model_tutorial"
+# The multi-sector notebook has its own in-process test as well: its run config file is the
+# real run over 122 instruments, which the subprocess test cannot run in 120 s, and it needs
+# the sectors snapshot, which that test's temporary data root does not hold.
+MULTI_SECTOR_DEMO: Final = "residual_pairs_trading_multi_sector_tutorial"
 _BANKS: Final = ("JPM", "BAC", "WFC", "C", "GS", "MS", "USB", "PNC")
 # Per bank the loadings on (SPY, XLF) of the fixture, all different.
 _BANK_LOADINGS: Final = {bank: (0.2 + 0.15 * k, 1.5 - 0.1 * k) for k, bank in enumerate(_BANKS)}
@@ -540,7 +550,11 @@ def test_demos_are_found() -> None:
 
 @pytest.mark.parametrize(
     "demo",
-    [d for d in DEMOS if d.stem not in REPORT_DEMOS and d.stem != FACTOR_MODEL_DEMO],
+    [
+        d
+        for d in DEMOS
+        if d.stem not in REPORT_DEMOS and d.stem not in (FACTOR_MODEL_DEMO, MULTI_SECTOR_DEMO)
+    ],
     ids=lambda path: path.stem,
 )
 def test_a_demo_runs_twice_in_a_row(
@@ -1028,6 +1042,383 @@ def test_the_factor_pair_fixture_drives_each_leg_by_its_factors(
     for leg, loadings in zip(("V", "MA"), LOADINGS, strict=True):
         fitted = np.linalg.lstsq(factors, returns[leg].to_numpy(), rcond=None)[0][1:]
         assert fitted == pytest.approx(loadings, abs=0.25), leg
+
+
+# The multi-sector notebook's fixture: three sectors of four stocks, SPY and the three sector
+# factors, a market path, per sector a sector factor (0.8 x market + noise) and two planted
+# pairs whose spread is an AR(1) with a half-life of 2 sessions. At the third-to-last session
+# of 2016, 2017 and 2018 every planted spread jumps by `_MS_JUMP` stationary standard
+# deviations, alternating in sign, so that intents open in the last sessions of a year: trades
+# cross year ends and some stay open at the period end. The sector factor XLE has no bars
+# before `_MS_LATE_START`, as XLRE and XLC have none on real data, so Energy has no trade in
+# 2016 and the sector x year table has an empty cell by construction. The thresholds of
+# `_assert_the_multi_sector_notebook_shows_the_trades` hold for seeds 0 to 9.
+_MS_SECTORS: Final = {
+    "Financials": ("XLF", ("JPM", "BAC", "WFC", "C")),
+    "Technology": ("XLK", ("AAPL", "MSFT", "ORCL", "CSCO")),
+    "Energy": ("XLE", ("XOM", "CVX", "COP", "SLB")),
+}
+_MS_TICKERS: Final = (
+    "SPY",
+    *(factor for factor, _ in _MS_SECTORS.values()),
+    *(stock for _, stocks in _MS_SECTORS.values() for stock in stocks),
+)
+_MS_SD: Final = 0.006
+_MS_JUMP: Final = 6.0
+_MS_LATE_FACTOR: Final = "XLE"
+_MS_LATE_START: Final = date(2016, 3, 1)
+_MS_REQUEST: Final = SnapshotRequest(
+    instruments=tuple(Instrument(ticker) for ticker in _MS_TICKERS),
+    period_start=Session(date(2014, 10, 1)),
+    period_end=Session(date(2018, 12, 31)),
+    exchange="XNYS",
+    source_parameters=YfinanceParameters(),
+)
+# The run config of `demos/sectors_run_config.toml` with the three sectors above: the head and
+# the strategy's parameters verbatim, the instruments, the dates, `eligible`, the eligibility
+# windows and the sectors changed. Replace `SNAPSHOT_ID` with the snapshot's ID.
+_MULTI_SECTOR_RUN_CONFIG: Final = """\
+config_schema_version = 1
+snapshot_id = "SNAPSHOT_ID"
+instruments = [
+  "SPY", "XLF", "XLK", "XLE", "JPM", "BAC", "WFC", "C", "AAPL", "MSFT",
+  "ORCL", "CSCO", "XOM", "CVX", "COP", "SLB",
+]
+history_start = 2014-10-01
+period_start = 2016-01-04
+period_end = 2018-12-31
+fill_convention = { bar_offset = 1, price_field = "open" }
+backend = "native"
+initial_capital = { amount = "100000.00", currency = "USD" }
+
+[portfolio_construction]
+component = "windtunnel.components.portfolio_construction:EqualSize"
+params = { gross_notional = "10000" }
+
+[risk_manager]
+component = "windtunnel.components.risk_manager:ExposureLimits"
+params = { max_gross_exposure = "100000", max_intent_gross_notional = "10000" }
+
+[commission]
+component = "windtunnel.components.commission:IbkrFixed"
+
+[commission.params]
+per_share = "0.005"
+min_per_order = "1.00"
+max_pct_of_trade_value = "0.01"
+sec_fee_rate_on_sale_value = "0"
+taf_rate_per_share_sold = "0"
+taf_max_per_trade = "0"
+cat_rate_per_share = "0"
+
+[borrow]
+component = "windtunnel.components.borrow:FlatBorrow"
+params = { borrow_rate_annual = "0.003", day_count = "ACT/360" }
+
+[slippage]
+component = "windtunnel.components.slippage:FixedBpsSlippage"
+params = { bps = "2" }
+
+[[strategies]]
+id = "sector_pairs"
+component = "windtunnel.components.strategy:ResidualPairsTrading"
+refit_schedule = "last_session_of_iso_week"
+
+[strategies.params]
+exit_z = "0"
+entry_conditions = [
+  { kind = "z_threshold", entry_z = "2" },
+  { kind = "z_reversal", min_decline = "0" },
+  { kind = "cost_filter", min_gain_cost_ratio = "2", expected_holding_days = 100 },
+]
+exits = [{ kind = "time_stop", sessions = 21, cooldown = "until_refit" }]
+
+[strategies.params.pair_selection]
+kind = "engle_granger"
+eligible = [
+  "JPM", "BAC", "WFC", "C", "AAPL", "MSFT", "ORCL", "CSCO", "XOM", "CVX", "COP", "SLB",
+]
+lags = 1
+max_p_value = "0.05"
+max_pairs = 5
+
+[strategies.params.factor_model]
+kind = "wls"
+factors = ["SPY"]
+return_type = "log"
+lookback = 252
+min_observations = 250
+half_life = 126
+
+[strategies.params.hedge]
+kind = "ols"
+lookback = 126
+min_observations = 125
+
+[strategies.params.z_score]
+kind = "ewm"
+lookback = 126
+min_observations = 100
+half_life = 63
+
+[strategies.params.eligibility_windows.first_sessions]
+
+[strategies.params.eligibility_windows.last_sessions]
+
+[[strategies.params.sectors]]
+name = "Financials"
+sector_factor = "XLF"
+instruments = ["JPM", "BAC", "WFC", "C"]
+
+[[strategies.params.sectors]]
+name = "Technology"
+sector_factor = "XLK"
+instruments = ["AAPL", "MSFT", "ORCL", "CSCO"]
+
+[[strategies.params.sectors]]
+name = "Energy"
+sector_factor = "XLE"
+instruments = ["XOM", "CVX", "COP", "SLB"]
+"""
+
+
+def _multi_sector_closes(dates: list[date], seed: int = 0) -> dict[str, NDArray[np.float64]]:
+    """The closes of the fixture's 16 tickers on `dates`. The draw order is fixed (the
+    market, then per sector its factor and per planted pair its level steps and
+    innovations): the thresholds of the notebook's check were verified for seeds 0 to 9 with
+    it."""
+    count = len(dates)
+    # The third-to-last session of each year of the period: a jump there opens an intent at
+    # the second-to-last session, which fills on the last session of the year.
+    jumps = {
+        max(i for i, d in enumerate(dates) if d.year == year) - 2 for year in (2016, 2017, 2018)
+    }
+    rng = np.random.default_rng(seed)
+    market = 0.0004 + 0.010 * rng.standard_normal(count - 1)
+    returns = {"SPY": market}
+    phi = 0.5 ** (1 / 2)
+    for s, (factor, stocks) in enumerate(_MS_SECTORS.values()):
+        sector = 0.8 * market + 0.0002 + 0.006 * rng.standard_normal(count - 1)
+        returns[factor] = sector
+        for k in range(2):
+            first, second = stocks[2 * k], stocks[2 * k + 1]
+            level = np.r_[0, np.cumsum(0.02 * rng.standard_normal(count - 1))]
+            innovations = _MS_SD * rng.standard_normal(count)
+            spread = np.empty(count)
+            spread[0] = innovations[0] / np.sqrt(1 - phi**2)
+            for t in range(1, count):
+                spread[t] = phi * spread[t - 1] + innovations[t]
+                if t in jumps:
+                    sign = 1 if (s + k) % 2 == 0 else -1
+                    spread[t] += _MS_JUMP * sign * _MS_SD / np.sqrt(1 - phi**2)
+            second_level = (level - spread) / 1.5
+            for j, (name, lv) in enumerate(((first, level), (second, second_level))):
+                returns[name] = (0.6 + 0.1 * k) * market + (0.8 - 0.1 * j) * sector + np.diff(lv)
+    return {n: np.round(100.0 * np.exp(np.r_[0, np.cumsum(r)]), 6) for n, r in returns.items()}
+
+
+def _multi_sector_response(ticker: str, dates: list[date]) -> pd.DataFrame:
+    closes = _multi_sector_closes(dates)[ticker]
+    if ticker != _MS_LATE_FACTOR:
+        return yr.response_from_closes(closes, dates)
+    kept = [i for i, d in enumerate(dates) if d >= _MS_LATE_START]
+    return yr.response_from_closes(closes[kept], [dates[i] for i in kept])
+
+
+@pytest.mark.usefixtures("restore_windtunnel_logger", "pdf_backend")
+def test_the_multi_sector_notebook_shows_its_trades(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refuse_network(monkeypatch)
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    # Fill the download cache, then build the run's snapshot from it (cache hits only).
+    _build_from_responses(_MS_REQUEST, data_root, monkeypatch, _multi_sector_response)
+    root = resolve_data_root(data_root)
+    root.snapshot_store.mkdir()
+    snapshot_id = build_yfinance_snapshot(root.snapshot_store, root.download_cache, _MS_REQUEST)
+    config_text = _MULTI_SECTOR_RUN_CONFIG.replace("SNAPSHOT_ID", snapshot_id)
+    copy = tmp_path / "demo" / f"{MULTI_SECTOR_DEMO}.py"
+    copy.parent.mkdir()
+    copy.write_bytes((REPO_ROOT / "demos" / f"{MULTI_SECTOR_DEMO}.py").read_bytes())
+    (copy.parent / "sectors_run_config.toml").write_text(config_text)
+    # Decoys at both working-directory paths of the notebook's fallback: with `__file__` set,
+    # the notebook must read the file beside itself. Same bytes, so the run is the same
+    # whichever file is loaded, and only `RUN_CONFIG_FILE` shows which one was.
+    (tmp_path / "demos").mkdir()
+    (tmp_path / "sectors_run_config.toml").write_text(config_text)
+    (tmp_path / "demos" / "sectors_run_config.toml").write_text(config_text)
+    monkeypatch.setenv("WINDTUNNEL_DATA", str(data_root))
+    monkeypatch.chdir(tmp_path)
+    listings: list[list[str]] = []
+
+    for outcome in ("new", "reproduced"):
+        namespace = runpy.run_path(str(copy), run_name="__main__")
+        output = capsys.readouterr().out
+        assert matplotlib.get_backend().lower() == "pdf"
+        listings.append(sorted(p.name for p in root.snapshot_store.iterdir()))
+        assert listings[-1] == listings[0]
+        assert _printed(output, "run outcome") == outcome
+        run_dir = Path(_printed(output, "run directory"))
+        figures = [value for value in namespace.values() if isinstance(value, Figure)]
+        for figure in figures:
+            figure.savefig(io.BytesIO(), format="png")
+        assert figures
+
+    runs = data_root / "runs"
+    assert [p for p in runs.iterdir() if not p.name.startswith(".")] == [run_dir]
+    assert not (runs / ".mismatch").exists()
+    _assert_the_multi_sector_notebook_shows_the_trades(run_dir, namespace)
+    # The notebook read the file beside itself, not one of the decoys.
+    assert (
+        Path(namespace["RUN_CONFIG_FILE"]).resolve()
+        == (copy.parent / "sectors_run_config.toml").resolve()
+    )
+
+
+def _assert_the_multi_sector_notebook_shows_the_trades(
+    run_dir: Path, namespace: dict[str, Any]
+) -> None:
+    """The notebook's tables and figures against the stored run, recomputed from `read_trades`,
+    the audit trail and the stored run config."""
+    result = read_run_result(run_dir)
+    config: Any = result.run_config
+    params = config["strategies"][0]["strategy"]["params"]
+    eligible: list[str] = list(params["pair_selection"]["eligible"])
+    sector_of = {i: s["name"] for s in params["sectors"] for i in s["instruments"]}
+    # The run config file's order; the stored run config sorts its sectors by name.
+    sector_order = list(_MS_SECTORS)
+    legs: dict[tuple[str, str, Session], list[str]] = defaultdict(list)
+    for leg in result.tables.audit_legs:
+        if leg.weight is not None:
+            legs[(leg.strategy_id, leg.intent_id, leg.session)].append(leg.instrument)
+    pair_of = {
+        (r.strategy_id, r.intent_id): tuple(
+            sorted(legs[(r.strategy_id, r.intent_id, r.session)], key=eligible.index)
+        )
+        for r in result.tables.audit_records
+        if r.lifecycle.value == "open" and r.fate.value == "passed"
+    }
+    last_session = max(row.session for row in result.tables.ledger_cash)
+    stored = read_trades(run_dir)
+    # intent ID -> (sector, pair label, year, open, pnl)
+    expected: dict[str, tuple[str, str, int, bool, float]] = {}
+    for t in stored:
+        first, second = pair_of[(t.strategy_id, t.intent_id)]
+        (sector,) = {sector_of[first], sector_of[second]}
+        year = (t.exit_session or last_session).year
+        expected[t.intent_id] = (sector, f"{first} / {second}", year, t.open, float(t.pnl))
+    assert len(expected) == len(stored)
+
+    # The fixture separates the fault variants (known answers on random paths, seeds 0 to 9).
+    assert sum(1 for t in stored if t.open) >= 1
+    assert (
+        sum(1 for t in stored if t.exit_session and t.exit_session.year != t.entry_session.year)
+        >= 1
+    )
+    sectors_traded = {v[0] for v in expected.values()}
+    years_traded = {v[2] for v in expected.values()}
+    assert len(sectors_traded) >= 2
+    assert len(years_traded) >= 2
+    pairs = {v[1] for v in expected.values()}
+    assert [p for p in pairs if p.split(" / ") != sorted(p.split(" / "))]
+    cells = {(v[0], v[2]) for v in expected.values()}
+    assert len(cells) < len(sectors_traded) * len(years_traded)
+    top = namespace["TOP_PAIRS"]
+    assert len(pairs) >= 2 * top
+
+    shown = namespace["trades"]
+    assert len(shown) == len(expected)
+    assert set(shown["intent_id"]) == set(expected)
+    for row in shown.to_dict("records"):
+        sector, pair, year, is_open, pnl = expected[row["intent_id"]]
+        assert (row["sector"], row["pair"], row["year"], row["open"]) == (
+            sector,
+            pair,
+            year,
+            is_open,
+        )
+        assert row["pnl"] == pytest.approx(pnl, abs=1e-6)
+
+    def grouped(
+        key: Callable[[tuple[str, str, int, bool, float]], Any],
+    ) -> dict[Any, tuple[int, float]]:
+        counts: dict[Any, int] = Counter()
+        sums: dict[Any, float] = defaultdict(float)
+        for value in expected.values():
+            counts[key(value)] += 1
+            sums[key(value)] += value[4]
+        return {k: (counts[k], sums[k]) for k in counts}
+
+    total = sum(v[4] for v in expected.values())
+    by_sector = grouped(lambda v: v[0])
+    by_year = grouped(lambda v: v[2])
+    by_pair = grouped(lambda v: v[1])
+    sector_of_pair = {v[1]: v[0] for v in expected.values()}
+    sectors_shown = [s for s in sector_order if s in by_sector]
+    years_shown = sorted(by_year)
+    for name, table, keys in (
+        ("per_sector", by_sector, sectors_shown),
+        ("per_year", by_year, years_shown),
+        ("per_pair", by_pair, sorted(by_pair)),
+    ):
+        frame = namespace[name]
+        assert list(frame.index) == keys, name
+        assert list(frame["trades"]) == [table[k][0] for k in keys], name
+        assert list(frame["pnl"]) == pytest.approx([table[k][1] for k in keys], abs=1e-6), name
+        assert frame["trades"].sum() == len(expected), name
+        assert frame["pnl"].sum() == pytest.approx(total, abs=1e-6), name
+    assert list(namespace["per_pair"]["sector"]) == [sector_of_pair[k] for k in sorted(by_pair)]
+
+    cell_pnl: dict[tuple[str, int], float] = defaultdict(float)
+    for sector, _, year, _, pnl in expected.values():
+        cell_pnl[(sector, year)] += pnl
+    heat = np.array(
+        [[cell_pnl.get((s, y), np.nan) for y in years_shown] for s in sectors_shown], dtype=float
+    )
+    sector_year = namespace["sector_year"]
+    assert list(sector_year.index) == sectors_shown
+    assert list(sector_year.columns) == years_shown
+    np.testing.assert_allclose(sector_year.to_numpy(dtype=float), heat, atol=1e-6, equal_nan=True)
+
+    def labels(axis_labels: Any) -> list[str]:
+        return [label.get_text() for label in axis_labels]
+
+    ax_pnl, ax_count = namespace["fig_sectors"].axes[:2]
+    assert [p.get_width() for p in ax_pnl.patches] == pytest.approx(
+        [by_sector[s][1] for s in sectors_shown], abs=1e-6
+    )
+    assert [p.get_width() for p in ax_count.patches] == [by_sector[s][0] for s in sectors_shown]
+    assert labels(ax_pnl.get_yticklabels()) == sectors_shown
+
+    ax_pnl, ax_count = namespace["fig_years"].axes[:2]
+    assert [p.get_height() for p in ax_pnl.patches] == pytest.approx(
+        [by_year[y][1] for y in years_shown], abs=1e-6
+    )
+    assert [p.get_height() for p in ax_count.patches] == [by_year[y][0] for y in years_shown]
+    assert labels(ax_pnl.get_xticklabels()) == [str(y) for y in years_shown]
+
+    ax_heat = namespace["fig_sector_year"].axes[0]
+    drawn = np.ma.filled(ax_heat.images[0].get_array().astype(float), np.nan)
+    np.testing.assert_allclose(drawn, heat, atol=1e-6, equal_nan=True)
+    assert labels(ax_heat.get_xticklabels()) == [str(y) for y in years_shown]
+    assert labels(ax_heat.get_yticklabels()) == sectors_shown
+
+    ax_dots, ax_bars = namespace["fig_pairs"].axes[:2]
+    assert len(ax_dots.collections) == len(sectors_shown)
+    for collection, sector in zip(ax_dots.collections, sectors_shown, strict=True):
+        assert collection.get_label() == sector
+        points = sorted(
+            (by_pair[p][0], by_pair[p][1]) for p in by_pair if sector_of_pair[p] == sector
+        )
+        offsets = sorted(map(tuple, np.asarray(collection.get_offsets()).tolist()))
+        np.testing.assert_allclose(np.array(offsets), np.array(points), atol=1e-6)
+    ranked = sorted(by_pair, key=lambda p: by_pair[p][1])
+    extremes = [*ranked[:top], *ranked[-top:]]
+    assert [p.get_width() for p in ax_bars.patches] == pytest.approx(
+        [by_pair[p][1] for p in extremes], abs=1e-6
+    )
+    assert labels(ax_bars.get_yticklabels()) == extremes
 
 
 # What `CODING_STANDARDS.md` rule 18 forbids in a demo: an issue number (`#188`), an ADR

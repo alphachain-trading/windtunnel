@@ -2,6 +2,8 @@
 # snapshot (`demos/sectors_snapshot.py`), each stock paired only within its own sector. The
 # tutorial `demos/residual_pairs_trading_sector_tutorial.py` runs one sector with the same
 # strategy parameters. Load it with `windtunnel.run.load_run_config`.
+# The tutorial `demos/residual_pairs_trading_multi_sector_tutorial.py` runs this file and plots
+# its trades.
 #
 # Caveats:
 # - The snapshot ID is that of the maintainer's local build. An ID holds a creation nonce, so
