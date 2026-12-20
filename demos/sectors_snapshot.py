@@ -116,10 +116,11 @@ Known limits:
   (XLE) of net assets on 2025-12-31, so their loadings on it are inflated.
 - TMUS and LIN carry a predecessor's history under today's ticker. TMUS's bars before
   2013-05-01 are MetroPCS's, and LIN's bars before 2018-10-31 are Praxair's.
-- Yahoo records some distributions as stock splits, about 22 in this snapshot, for example
+- Yahoo records some distributions as stock splits, 24 in this snapshot, for example
   XLF's real-estate distribution of September 2016 as a split of 1.231 on 2016-09-19. The
   snapshot then holds a split event, and the split-adjusted prices before it are divided
-  by that factor.
+  by that factor. HON's split of 0.9535 on 2026-06-29 combines a distribution with a real
+  1-for-2 reverse split on the same day.
 - Yahoo records MDLZ's spin-off of Kraft Foods Group on 2012-10-02 as a cash dividend of
   14.173 per share. The prices are not adjusted for it, so MDLZ's close falls 34 % that
   day.
