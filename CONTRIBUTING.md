@@ -50,7 +50,9 @@ issue → branch → commits → PR → merge.
   comment. Open a new issue (`gh issue create`) only if the finding produces a wrong
   stored result, breaks a documented user path, or blocks the open milestone: label
   `needs-triage`, a priority suggestion (`p1`–`p3`, milestone if applicable), and the
-  origin in the issue body ("Found while working on #n"). Otherwise list it in the PR
+  origin in the issue body ("Found while working on #n"). Also allowed: a `deferred`
+  issue whose body names a trigger, a checkable condition under which it becomes due.
+  Otherwise list it in the PR
   body under "Follow-ups" as an accepted minor. A finding in the project's own tooling
   (`scripts/`, test infrastructure, drydock) also names a maintained replacement or
   states that none was found after a search; triage decides replace or fix before any
