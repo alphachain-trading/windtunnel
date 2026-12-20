@@ -67,7 +67,7 @@ Next, [residual pairs trading on one sector](/demos/residual_pairs_trading_secto
 walks through a full strategy on real data, step by step. It downloads from Yahoo Finance on
 its first start. After it,
 [the trades of the multi-sector run](/demos/residual_pairs_trading_multi_sector_tutorial.py)
-shows where the trade PnL of all 11 sectors came from, per sector, year and pair; it needs
+shows where the trade PnL of all sectors came from, per sector, year and pair; it needs
 the snapshot of [`demos/sectors_snapshot.py`](/demos/sectors_snapshot.py) first. Each tutorial
 (`demos/*_tutorial.py`, a notebook through jupytext) explains one part of windtunnel step by
 step, from the factor model to a full strategy; the other scripts in [`demos/`](/demos/) are
