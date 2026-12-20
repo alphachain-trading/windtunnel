@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import date
 
-import exchange_calendars
+import exchange_calendars  # type: ignore[import-untyped]  # no stubs or py.typed
 import pytest
 
 from tests.test_demos import REPO_ROOT, _load, _tracker_references
