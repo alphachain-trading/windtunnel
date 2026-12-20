@@ -1,0 +1,192 @@
+# Run config of the multi-sector run: ResidualPairsTrading over the 11 sectors of the sectors
+# snapshot (`demos/sectors_snapshot.py`), each stock paired only within its own sector. The
+# tutorial `demos/residual_pairs_trading_sector_tutorial.py` runs one sector with the same
+# strategy parameters. Load it with `windtunnel.run.load_run_config`.
+#
+# Caveats:
+# - The snapshot ID is that of the maintainer's local build. An ID holds a creation nonce, so
+#   another build of the same request has another ID: replace it with the ID that
+#   `python demos/sectors_snapshot.py` prints for your build. Yahoo data stays local.
+# - When the gross exposure cap binds, the order of `eligible` decides which open is vetoed,
+#   because the risk manager takes the candidate pairs in that order. Earlier sectors come
+#   first, so they are favoured.
+# - TMUS's first session has no effect while the Communication Services sector factor has no
+#   bars: the sector takes part only from the first refit after that factor's history is long
+#   enough.
+# - The survivorship and look-ahead limits of the snapshot's selection (see its docstring)
+#   apply to every result of this run.
+
+config_schema_version = 1
+
+# The rebuilt snapshot of the sectors demo; see the caveats above.
+snapshot_id = "888478f4362469d5819034620ff47fefa1d7e69e3ad94be90575f1541a1238a0"
+
+# The market factor, the 11 sector factors, then the 110 stocks, in the order of the snapshot
+# demo. The run needs every instrument of the strategy in its universe.
+instruments = [
+  "SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU",
+  "XLV", "XLY", "LIN", "NEM", "CRH", "SHW", "FCX", "ECL", "APD", "CTVA",
+  "MLM", "NUE", "META", "GOOGL", "NFLX", "CMCSA", "DIS", "TTWO", "TMUS", "VZ",
+  "T", "OMC", "XOM", "CVX", "COP", "WMB", "SLB", "EOG", "KMI", "PSX",
+  "VLO", "MPC", "BRK-B", "JPM", "V", "MA", "BAC", "WFC", "GS", "MS",
+  "C", "AXP", "GE", "CAT", "RTX", "GEV", "BA", "UBER", "UNP", "HON",
+  "ETN", "DE", "NVDA", "AAPL", "MSFT", "AVGO", "PLTR", "AMD", "ORCL", "MU",
+  "CSCO", "IBM", "WMT", "COST", "PG", "KO", "PM", "PEP", "MDLZ", "MO",
+  "CL", "MNST", "WELL", "PLD", "AMT", "EQIX", "SPG", "CBRE", "O", "DLR",
+  "PSA", "CCI", "NEE", "CEG", "SO", "DUK", "AEP", "SRE", "VST", "D",
+  "EXC", "XEL", "LLY", "JNJ", "ABBV", "UNH", "MRK", "ABT", "TMO", "ISRG",
+  "AMGN", "GILD", "AMZN", "TSLA", "HD", "MCD", "BKNG", "TJX", "LOW", "SBUX",
+  "DASH", "ORLY",
+]
+
+# History before the period: the strategy's first refit needs the factor model's lookback and
+# its minimum observations, so the history holds at least the minimum history. It starts at
+# the snapshot's first session.
+history_start = 2010-01-04
+# The first session of 2011: a full year of history precedes it.
+period_start = 2011-01-03
+# The last session before the hold-out, which starts on 2022-01-01 and stays untouched until
+# the final check of each research question. CEG and GEV have no bars before it, so they
+# never take part.
+period_end = 2021-12-31
+
+# Fills at the next session's open: the strategy decides at a close and trades after it.
+fill_convention = { bar_offset = 1, price_field = "open" }
+backend = "native"
+
+# The capital the notionals are sized against; the tutorial's value.
+initial_capital = { amount = "100000.00", currency = "USD" }
+
+[portfolio_construction]
+component = "windtunnel.components.portfolio_construction:EqualSize"
+# Each intent has the same gross notional, as in the tutorial: a tenth of the capital.
+params = { gross_notional = "10000" }
+
+[risk_manager]
+component = "windtunnel.components.risk_manager:ExposureLimits"
+# One gross exposure cap for the whole portfolio, across all sectors: about one open intent
+# per sector fits under it, so the sectors compete for it and it sometimes binds. The tutorial
+# has one sector and a smaller cap. The per-intent cap equals the notional: a guard that
+# never binds.
+params = { max_gross_exposure = "100000", max_intent_gross_notional = "10000" }
+
+[commission]
+component = "windtunnel.components.commission:IbkrFixed"
+# IBKR's fixed schedule for US stocks; the regulatory fees are zero, as in the tutorial.
+params = { per_share = "0.005", min_per_order = "1.00", max_pct_of_trade_value = "0.01", sec_fee_rate_on_sale_value = "0", taf_rate_per_share_sold = "0", taf_max_per_trade = "0", cat_rate_per_share = "0" }
+
+[borrow]
+component = "windtunnel.components.borrow:FlatBorrow"
+# A flat rate for easy-to-borrow large caps, as in the tutorial.
+params = { borrow_rate_annual = "0.003", day_count = "ACT/360" }
+
+[slippage]
+component = "windtunnel.components.slippage:FixedBpsSlippage"
+# A flat cost per fill for liquid large caps, as in the tutorial.
+params = { bps = "2" }
+
+[[strategies]]
+id = "sector_pairs"
+component = "windtunnel.components.strategy:ResidualPairsTrading"
+# Weekly, on the last session of each ISO week: often enough to follow the factor loadings,
+# rarely enough to keep the cost of the fits down.
+refit_schedule = "last_session_of_iso_week"
+
+[strategies.params]
+# Engle-Granger at the conventional level; one lagged difference. At most five pairs per
+# sector (every sector is tested on its own). The eligible stocks exclude the factors, which
+# are not traded.
+pair_selection = { kind = "engle_granger", eligible = ["LIN", "NEM", "CRH", "SHW", "FCX", "ECL", "APD", "CTVA", "MLM", "NUE", "META", "GOOGL", "NFLX", "CMCSA", "DIS", "TTWO", "TMUS", "VZ", "T", "OMC", "XOM", "CVX", "COP", "WMB", "SLB", "EOG", "KMI", "PSX", "VLO", "MPC", "BRK-B", "JPM", "V", "MA", "BAC", "WFC", "GS", "MS", "C", "AXP", "GE", "CAT", "RTX", "GEV", "BA", "UBER", "UNP", "HON", "ETN", "DE", "NVDA", "AAPL", "MSFT", "AVGO", "PLTR", "AMD", "ORCL", "MU", "CSCO", "IBM", "WMT", "COST", "PG", "KO", "PM", "PEP", "MDLZ", "MO", "CL", "MNST", "WELL", "PLD", "AMT", "EQIX", "SPG", "CBRE", "O", "DLR", "PSA", "CCI", "NEE", "CEG", "SO", "DUK", "AEP", "SRE", "VST", "D", "EXC", "XEL", "LLY", "JNJ", "ABBV", "UNH", "MRK", "ABT", "TMO", "ISRG", "AMGN", "GILD", "AMZN", "TSLA", "HD", "MCD", "BKNG", "TJX", "LOW", "SBUX", "DASH", "ORLY"], lags = 1, max_p_value = "0.05", max_pairs = 5 }
+# The market factor is the only common factor; each sector adds its own sector factor. Log
+# returns, a year of history, weighted towards recent sessions by the half-life, with a small
+# allowance for missing bars.
+factor_model = { kind = "wls", factors = ["SPY"], return_type = "log", lookback = 252, min_observations = 250, half_life = 126 }
+# The hedge ratio of a pair: a half-year window, of which a fit needs nearly all.
+hedge = { kind = "ols", lookback = 126, min_observations = 125 }
+# The z-score of the spread: an exponentially weighted mean and standard deviation over the
+# same half-year window as the hedge.
+z_score = { kind = "ewm", lookback = 126, min_observations = 100, half_life = 63 }
+# Exit when the z-score is back at its mean.
+exit_z = "0"
+# An entry needs all three conditions.
+entry_conditions = [
+  # The spread is far enough from its mean to cover the costs.
+  { kind = "z_threshold", entry_z = "2" },
+  # The spread has already moved back toward its mean: any move counts.
+  { kind = "z_reversal", min_decline = "0" },
+  # The expected gain covers the round-trip cost with a margin, for a holding period well
+  # above the time stop.
+  { kind = "cost_filter", min_gain_cost_ratio = "2", expected_holding_days = 100 },
+]
+# Close an intent after about a month of sessions at the latest; no new entry on the pair
+# until the next refit.
+exits = [{ kind = "time_stop", sessions = 21, cooldown = "until_refit" }]
+
+# The first session of an instrument whose bars before it belong to another company or are
+# not adjusted for an event. Nothing else is narrowed. No instrument has a last session: the
+# events of CTVA and HON in 2026 match their filings.
+[strategies.params.eligibility_windows.first_sessions]
+# Praxair's history before the merger that formed Linde.
+LIN = 2018-10-31
+# The spin-off of Kraft Foods Group, recorded as a cash dividend: the prices before it are
+# not adjusted, so the close falls by a third.
+MDLZ = 2012-10-02
+# MetroPCS's history before its combination with T-Mobile US.
+TMUS = 2013-05-01
+
+[strategies.params.eligibility_windows.last_sessions]
+
+[[strategies.params.sectors]]
+name = "Materials"
+sector_factor = "XLB"
+instruments = ["LIN", "NEM", "CRH", "SHW", "FCX", "ECL", "APD", "CTVA", "MLM", "NUE"]
+
+[[strategies.params.sectors]]
+name = "Communication Services"
+sector_factor = "XLC"
+instruments = ["META", "GOOGL", "NFLX", "CMCSA", "DIS", "TTWO", "TMUS", "VZ", "T", "OMC"]
+
+[[strategies.params.sectors]]
+name = "Energy"
+sector_factor = "XLE"
+instruments = ["XOM", "CVX", "COP", "WMB", "SLB", "EOG", "KMI", "PSX", "VLO", "MPC"]
+
+[[strategies.params.sectors]]
+name = "Financials"
+sector_factor = "XLF"
+instruments = ["BRK-B", "JPM", "V", "MA", "BAC", "WFC", "GS", "MS", "C", "AXP"]
+
+[[strategies.params.sectors]]
+name = "Industrials"
+sector_factor = "XLI"
+instruments = ["GE", "CAT", "RTX", "GEV", "BA", "UBER", "UNP", "HON", "ETN", "DE"]
+
+[[strategies.params.sectors]]
+name = "Technology"
+sector_factor = "XLK"
+instruments = ["NVDA", "AAPL", "MSFT", "AVGO", "PLTR", "AMD", "ORCL", "MU", "CSCO", "IBM"]
+
+[[strategies.params.sectors]]
+name = "Consumer Staples"
+sector_factor = "XLP"
+instruments = ["WMT", "COST", "PG", "KO", "PM", "PEP", "MDLZ", "MO", "CL", "MNST"]
+
+[[strategies.params.sectors]]
+name = "Real Estate"
+sector_factor = "XLRE"
+instruments = ["WELL", "PLD", "AMT", "EQIX", "SPG", "CBRE", "O", "DLR", "PSA", "CCI"]
+
+[[strategies.params.sectors]]
+name = "Utilities"
+sector_factor = "XLU"
+instruments = ["NEE", "CEG", "SO", "DUK", "AEP", "SRE", "VST", "D", "EXC", "XEL"]
+
+[[strategies.params.sectors]]
+name = "Health Care"
+sector_factor = "XLV"
+instruments = ["LLY", "JNJ", "ABBV", "UNH", "MRK", "ABT", "TMO", "ISRG", "AMGN", "GILD"]
+
+[[strategies.params.sectors]]
+name = "Consumer Discretionary"
+sector_factor = "XLY"
+instruments = ["AMZN", "TSLA", "HD", "MCD", "BKNG", "TJX", "LOW", "SBUX", "DASH", "ORLY"]
