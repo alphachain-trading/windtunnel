@@ -73,23 +73,29 @@ class OlsFactorModel:
 type FactorModelParams = WlsFactorModel | OlsFactorModel
 
 
-def factor_model_param(value: ParamValue, eligible: tuple[str, ...]) -> FactorModelParams:
+def factor_model_param(
+    value: ParamValue, eligible: tuple[str, ...], sector_factors: int
+) -> FactorModelParams:
     """The parameter group `factor_model` (module `param_groups`): `kind` `"wls"` (decay
     weights) or `"ols"` (unit weights, no `half_life`); `factors` a non-empty array of
     distinct instrument IDs, none of them one of the `eligible` instruments of a pair
     selection, the legs of its candidate pairs (D4, D6 on #19); `lookback` an int;
-    `min_observations` an int with number of factors + 3 ≤ `min_observations` ≤ `lookback`;
+    `min_observations` an int with number of regressors + 3 ≤ `min_observations` ≤ `lookback`,
+    the regressors being `factors` and, in a strategy with sectors, the sector factor of each
+    regression (`sector_factors`, 0 or 1; #396);
     under `"wls"` `half_life` an int ≥ 1 (D3 on #195); `return_type` `"log"` (D1 on #195).
     Refuses anything else with a `ValueError`."""
     return group_param(
         value,
         FACTOR_MODEL,
         {_WLS: _WLS_KEYS, _OLS: _OLS_KEYS},
-        lambda group: _factor_model(group, eligible),
+        lambda group: _factor_model(group, eligible, sector_factors),
     )
 
 
-def _factor_model(group: Mapping[str, ParamValue], eligible: tuple[str, ...]) -> FactorModelParams:
+def _factor_model(
+    group: Mapping[str, ParamValue], eligible: tuple[str, ...], sector_factors: int
+) -> FactorModelParams:
     factors = _factors(group["factors"], eligible)
     lookback = int_param(group["lookback"], "lookback")
     min_observations = int_param(group["min_observations"], "min_observations")
@@ -97,10 +103,11 @@ def _factor_model(group: Mapping[str, ParamValue], eligible: tuple[str, ...]) ->
     # loadings: with one, both legs' residual returns are multiples of one vector, their
     # cumulative residual returns are collinear and the level fit's spread is rounding
     # noise (#288). This also bounds `lookback` from below.
-    lower = len(factors) + 3
+    lower = len(factors) + sector_factors + 3
     if not lower <= min_observations <= lookback:
+        count = "number of factors + 1 sector factor" if sector_factors else "number of factors"
         raise ValueError(
-            f"min_observations must satisfy number of factors + 3 = {lower} <= "
+            f"min_observations must satisfy {count} + 3 = {lower} <= "
             f"min_observations <= lookback ({lookback}), got {min_observations!r}"
         )
     if group["kind"] == _OLS:

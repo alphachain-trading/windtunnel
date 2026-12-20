@@ -227,6 +227,8 @@ def run_config(snapshot_id: str) -> RunConfig:
                 params={
                     "pair_selection": {"kind": "fixed", "pair": PAIR},
                     "factor_model": FACTOR_MODEL,
+                    # No sectors.
+                    "sectors": (),
                     "eligibility_windows": ELIGIBILITY_WINDOWS,
                     "hedge": HEDGE,
                     "z_score": Z_SCORE,
