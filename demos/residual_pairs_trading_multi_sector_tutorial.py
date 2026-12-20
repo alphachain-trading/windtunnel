@@ -81,9 +81,9 @@ TOP_PAIRS = 5
 # strategy pairs stocks only within a **sector**: a group of stocks with a sector factor
 # that explains their common movement.
 #
-# The printed snapshot ID and strategy ID show which file was loaded. The run takes a few
-# minutes, because every refit tests every candidate pair of every sector. A failed run is
-# not caught: its traceback is printed once.
+# The printed values show which file was loaded and its regulatory fee parameters. The run
+# takes a few minutes, mainly because every refit tests every candidate pair of every
+# sector. A failed run is not caught: its traceback is printed once.
 
 # %%
 config = load_run_config(RUN_CONFIG_FILE)
@@ -96,6 +96,14 @@ print(f"sectors: {len(strategy_params['sectors'])}")
 print(f"strategy ID: {strategy.id}")
 print(f"eligible instruments: {len(strategy_params['pair_selection']['eligible'])}")
 print(f"gross exposure cap: {config.risk_manager.params['max_gross_exposure']}")
+FEES = (
+    "sec_fee_rate_on_sale_value",
+    "taf_rate_per_share_sold",
+    "taf_max_per_trade",
+    "cat_rate_per_share",
+)
+fee_parameters = {name: config.commission.params[name] for name in FEES}
+print(f"regulatory fee parameters: {fee_parameters}")
 
 data_root = resolve_data_root()
 # The console shows WARNING and above, not one line per session. The run log still
@@ -115,9 +123,14 @@ print(f"run directory: {run_dir}")
 # borrow share, with its dividend share. A trade still open at the end of the period is an
 # **open trade**, valued at the marks of the last session.
 #
-# The pair of a trade is the legs of its passed `open` in the audit trail, the first leg
-# first, and its sector is the one of the run config that holds both legs. A trade counts in
-# the year of its exit session, an open trade in the year of the last session.
+# Each row also gets:
+#
+# - the pair: the legs of the trade's passed `open` in the audit trail, in the order of the
+#   run config's `eligible`;
+# - the sector: the one of the run config that holds both legs;
+# - the year: that of the exit session, for an open trade that of the last session.
+#
+# The last printed line is the difference to the total net PnL, a few cents of fill rounding.
 
 
 # %%
@@ -297,12 +310,14 @@ fig_pairs  # noqa: B018  # the cell's output in Jupyter
 # come from one run with parameters fixed in advance. Tuning them on this outcome overfits.
 #
 # - **Survivorship and look-ahead**: the snapshot's selection of stocks picks companies that
-#   are still listed and large at the period end. Both biases typically push the results up.
+#   are still listed and large on the date of the snapshot's holdings, which lies after the
+#   period end. Both biases typically push the results up.
 # - **Static sector membership**: a stock stays in its sector for the whole period.
 # - **Few trades per pair**: most pairs have one or two trades, so a pair's PnL says little
 #   about the pair.
 # - **Year of exit**: a trade counts in the year of its exit, so the yearly bars are not the
 #   yearly change of the equity curve.
-# - **Costs**: the run config file leaves the regulatory fees out of the commission model.
+# - **Costs**: the regulatory fee parameters of the commission model, printed in section 1,
+#   simplify the broker's real fees.
 # - The period ends before the hold-out, which stays untouched until the final check of a
 #   research question.

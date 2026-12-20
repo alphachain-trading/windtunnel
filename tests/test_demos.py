@@ -507,7 +507,8 @@ REPORT_DEMOS: dict[str, ReportDemo] = {
 # The notebook with its own in-process test: no run and no report, but figures.
 FACTOR_MODEL_DEMO: Final = "factor_model_tutorial"
 # The multi-sector notebook has its own in-process test as well: its run config file is the
-# real run over 122 instruments, which the subprocess test cannot run in 120 s.
+# real run over 122 instruments, which the subprocess test cannot run in 120 s, and it needs
+# the sectors snapshot, which that test's temporary data root does not hold.
 MULTI_SECTOR_DEMO: Final = "residual_pairs_trading_multi_sector_tutorial"
 _BANKS: Final = ("JPM", "BAC", "WFC", "C", "GS", "MS", "USB", "PNC")
 # Per bank the loadings on (SPY, XLF) of the fixture, all different.
