@@ -341,9 +341,16 @@ def _init_worker() -> None:
     configure_console_logging(logging.WARNING)
 
 
-def run_one(label: str, config: RunConfig) -> Completed:
+def task_args(item: RunItem) -> tuple[str, GridPoint, bool]:
+    """What a worker receives for one run: plain values, since a run config does not pickle;
+    the worker rebuilds the run config from the base file."""
+    return item.label, item.point, item.role == ROLE_COST
+
+
+def run_one(label: str, point: GridPoint, cost: bool) -> Completed:
     """Run one run config in this process; a stored run of the same run ID is skipped."""
     started = time.monotonic()
+    config = build_config(load_base_config(), point, cost=cost)
     completed = run(config, on_existing_run=OnExistingRun.SKIP)
     stored = read_run_result(completed.run_dir)
     code_identity = stored.provenance["code_identity"]
@@ -366,7 +373,7 @@ def sweep(base: RunConfig, workers: int) -> list[IndexRow]:
     started = time.monotonic()
     with ProcessPoolExecutor(max_workers=workers, initializer=_init_worker) as pool:
         futures: dict[Future[Completed], str] = {
-            pool.submit(run_one, item.label, item.config): item.label for item in items
+            pool.submit(run_one, *task_args(item)): item.label for item in items
         }
         try:
             for future in as_completed(futures):

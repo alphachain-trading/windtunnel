@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib
+import pickle
 from collections import Counter
 from datetime import date
 from decimal import Decimal
@@ -202,6 +203,16 @@ def test_the_cost_run_has_the_base_commission_and_three_bps(sweep: Any) -> None:
         )
         == zero.config
     )
+
+
+def test_a_worker_rebuilds_the_run_config_from_what_it_is_sent(sweep: Any) -> None:
+    # A run config does not pickle (it holds read-only mappings), so the pool sends the
+    # label, the grid point and the cost flag; the rebuilt run config must be the item's.
+    base = sweep.load_base_config()
+    for item in sweep.run_items(base):
+        label, point, cost = pickle.loads(pickle.dumps(sweep.task_args(item)))
+        assert label == item.label
+        assert sweep.build_config(base, point, cost=cost) == item.config
 
 
 def test_the_period_start_is_the_first_session_with_a_full_longest_window(sweep: Any) -> None:
