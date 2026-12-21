@@ -131,12 +131,14 @@ def perturbed(t: Session, perturbations: Sequence[Perturbation]) -> SnapshotData
     return SnapshotData(bars, dividends, splits)
 
 
-# k of the compensating pair: a power of 2, so k * ratio and 1/k are exact floats.
+# k of the compensating pair (ADR 0007, Perturbations): a power of 2, so k * ratio and
+# 1/k are exact floats.
 SPLIT_K: Final = 2.0
 
 
 def compensated(t: Session, splits: tuple[Split, ...]) -> tuple[Split, ...]:
-    """`splits` with the first split after t multiplied by k and a split with ratio 1/k
+    """`splits` with the first split whose ex-session is after t (so its `available_at`,
+    the open of its ex-session, is after t) multiplied by k and a split with ratio 1/k
     added on the calendar's last session (ADR 0007, Perturbations; D4 on #408).
 
     The pair leaves the cumulative split factor unchanged at every session up to t, so
@@ -371,11 +373,11 @@ def test_a_later_split_alone_changes_the_commission_up_to_t(data_root: Path) -> 
     # AAA split at P8 alone changes the cumulative split factor of AAA up to t = P4, so
     # the commission charged on its fills up to t differs.
     t = P[4]
-    lone = tuple(
+    single_change = tuple(
         replace(s, ratio=s.ratio * SPLIT_K) if s.ex_session > t else s for s in BASELINE.splits
     )
     baseline = run_on(data_root, BASELINE, CONVENTIONS[0])
-    other = run_on(data_root, replace(BASELINE, splits=lone), CONVENTIONS[0])
+    other = run_on(data_root, replace(BASELINE, splits=single_change), CONVENTIONS[0])
     assert up_to(other, "cost_lines", t) != up_to(baseline, "cost_lines", t)
 
 

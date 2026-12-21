@@ -27,7 +27,7 @@ class SplitFactors:
             ratios[instrument].append((ex_session, Fraction(repr(ratio))))
         self._ratios = {instrument: tuple(events) for instrument, events in ratios.items()}
 
-    def factor(self, instrument: Instrument, session: Session) -> Fraction:
+    def _factor(self, instrument: Instrument, session: Session) -> Fraction:
         """F of `instrument` at `session`."""
         factor = Fraction(1)
         for ex_session, ratio in self._ratios.get(instrument, ()):
@@ -40,5 +40,5 @@ class SplitFactors:
     ) -> tuple[Fraction, Fraction]:
         """The split-adjusted `quantity` and `price` of `instrument` at `session` in actual
         shares and actual price: quantity / F and price * F, exact."""
-        factor = self.factor(instrument, session)
+        factor = self._factor(instrument, session)
         return Fraction(quantity) / factor, Fraction(price) * factor
