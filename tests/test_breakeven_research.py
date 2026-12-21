@@ -12,6 +12,7 @@ import dataclasses
 import importlib
 import pickle
 from collections import Counter
+from concurrent.futures import Future
 from datetime import date
 from decimal import Decimal
 from itertools import product
@@ -36,11 +37,15 @@ from tests.test_intent_book_feedback import (
     make_config,
     open_,
 )
-from windtunnel.analysis import EquityCurveRow, read_equity_curve
+from windtunnel.analysis import EquityCurveRow, TradeRow, read_equity_curve
 from windtunnel.components.commission import IbkrFixed
 from windtunnel.kernel import (
     AllocationKind,
+    AuditLegRow,
     AuditRecordRow,
+    CostKind,
+    CostLineRow,
+    DividendLineRow,
     FateKind,
     FillRow,
     Instrument,
@@ -334,9 +339,7 @@ def test_commission_cost_uses_the_component_on_each_fill(metrics: Any) -> None:
     # four fills; the last: min(max(0.005, 1.00), 0.40) = 0.40 (the cap wins). C = 4.40.
     cost = metrics.commission_cost(hand_tables(), ibkr)
     assert cost == Decimal("4.40")
-    assert float(cost / metrics.traded_notional(hand_tables()) * 10_000) == pytest.approx(
-        10.42407012556266
-    )
+    assert float(metrics.commission_bps(hand_tables(), ibkr)) == pytest.approx(10.42407012556266)
 
 
 # --- the bootstrap ----------------------------------------------------------------------
@@ -381,6 +384,8 @@ def test_a_constant_ratio_gives_a_degenerate_interval(metrics: Any) -> None:
 
 def test_k_counts_lower_bounds_strictly_above_c(metrics: Any) -> None:
     assert metrics.count_above([1.0, 2.0, 3.0], [2.0, 2.0, 2.0]) == 1
+    with pytest.raises(ValueError, match="zip"):
+        metrics.count_above([1.0, 2.0], [2.0])
 
 
 # --- validity (hand case 2) -------------------------------------------------------------
@@ -500,3 +505,161 @@ def test_zero_cost_and_cost_runs_through_run_satisfy_the_cost_identity(
     assert abs(check.residual) <= check.residual_bound
     assert check.residual_bound < Decimal("0.2")
     assert abs(check.gap) > 10 * check.residual_bound
+
+
+# --- sectors and the PnL split (hand case 1) --------------------------------------------
+
+SECTORS = {"AAA": "S1", "BBB": "S1", "CCC": "S2"}
+
+
+def leg(intent_id: str, instrument: Instrument, weight: float | None) -> AuditLegRow:
+    return AuditLegRow("s", intent_id, JAN4, instrument, weight, None, None, 0)
+
+
+def trade(intent_id: str, pnl: str) -> TradeRow:
+    zero = Decimal(0)
+    return TradeRow(
+        "s", intent_id, JAN4, FEB29, False, 20, zero, zero, zero, zero, Decimal(pnl), zero
+    )
+
+
+def test_the_sector_of_an_intent_comes_from_its_weighted_legs(metrics: Any) -> None:
+    # i1 trades AAA and BBB (both S1); i2 trades CCC (S2). The unweighted leg of i1 on
+    # DDD, an instrument that has no sector, must not be looked up.
+    tables = dataclasses.replace(
+        hand_tables(),
+        audit_legs=(
+            leg("i1", AAA, 1.0),
+            leg("i1", BBB, -1.0),
+            leg("i1", Instrument("DDD"), None),
+            leg("i2", CCC, 1.0),
+        ),
+    )
+    assert metrics.intent_sectors(tables, SECTORS) == {("s", "i1"): "S1", ("s", "i2"): "S2"}
+
+
+def test_a_trade_that_spans_two_sectors_is_refused(metrics: Any) -> None:
+    tables = dataclasses.replace(
+        hand_tables(), audit_legs=(leg("i1", AAA, 1.0), leg("i1", CCC, -1.0))
+    )
+    with pytest.raises(ValueError):
+        metrics.intent_sectors(tables, SECTORS)
+
+
+def test_sector_pnl_sums_the_trade_pnl_by_the_sector_of_the_intent(metrics: Any) -> None:
+    sectors = {("s", "i1"): "S1", ("s", "i2"): "S2"}
+    trades = (trade("i1", "5.00"), trade("i2", "-2.00"), trade("i1", "1.50"))
+    assert metrics.sector_pnl(trades, sectors) == {"S1": Decimal("6.50"), "S2": Decimal("-2.00")}
+
+
+def test_sector_notional_counts_fills_and_final_positions_by_sector(metrics: Any) -> None:
+    # S1: AAA 10 * 100 + 10 * 110 = 2100, BBB 20 * 50 + 20 * 52 = 2040; S2: CCC 40 and the
+    # final position 41. The AAA position of 31 January is no final position. They add up
+    # to N = 4221.
+    notional = metrics.sector_notional(hand_tables(), SECTORS)
+    assert notional == {"S1": Decimal("4140"), "S2": Decimal("81")}
+    assert sum(notional.values()) == metrics.traded_notional(hand_tables())
+
+
+def test_the_pnl_split_takes_borrow_and_dividends_out_of_g(metrics: Any) -> None:
+    # Borrow 1.50 + 0.50 = 2.00 (the brokerage line is no borrow); dividends +5.00 on a long
+    # and -1.00 on a short position = 4.00. G = trading - borrow + dividends, so with
+    # G = 20 the trading PnL is 20 + 2 - 4 = 18.
+    cost_lines = (
+        CostLineRow(JAN31, AAA, CostKind.BORROW, None, Decimal("1.50")),
+        CostLineRow(FEB29, CCC, CostKind.BORROW, None, Decimal("0.50")),
+        CostLineRow(JAN4, AAA, CostKind.BROKERAGE, 1, Decimal("9.00")),
+    )
+    dividends = (
+        DividendLineRow(JAN31, AAA, 10, Decimal("0.5"), Decimal("5.00")),
+        DividendLineRow(FEB29, CCC, -1, Decimal("1.0"), Decimal("-1.00")),
+    )
+    tables = dataclasses.replace(hand_tables(), cost_lines=cost_lines, dividend_lines=dividends)
+    split = metrics.pnl_split(tables, Decimal("20"))
+    assert (split.trading, split.borrow, split.dividends) == (
+        Decimal("18.00"),
+        Decimal("2.00"),
+        Decimal("4.00"),
+    )
+
+
+# --- the sweep's guards ------------------------------------------------------------------
+
+
+def test_the_index_refuses_other_columns_and_a_missing_run(sweep: Any, tmp_path: Path) -> None:
+    path = tmp_path / "index.csv"
+    path.write_text("label,formation\nf126,126\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="columns"):
+        sweep.read_index(path)
+    base = sweep.load_base_config()
+    rows = [
+        sweep.IndexRow(i.label, i.point, i.role, run_config_id(i.config), "r" * 64)
+        for i in sweep.run_items(base)
+    ]
+    sweep.check_index(rows, base)
+    missing = rows[7].label
+    with pytest.raises(ValueError, match=missing):
+        sweep.check_index(rows[:7] + rows[8:], base)
+
+
+class InlineExecutor:
+    """A stand-in for the process pool: runs each task at once, in this process."""
+
+    def __init__(self, max_workers: int, initializer: Any) -> None:
+        pass
+
+    def __enter__(self) -> InlineExecutor:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def submit(self, fn: Any, *args: Any) -> Future[Any]:
+        future: Future[Any] = Future()
+        future.set_result(fn(*args))
+        return future
+
+    def shutdown(self, wait: bool, cancel_futures: bool) -> None:
+        return None
+
+
+def fake_sweep(
+    sweep: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    odd: str | None = None,
+    reproducible: bool = True,
+) -> list[Any]:
+    """`sweep.sweep` with an in-process pool and a `run_one` that reports a code identity
+    "a" for every run, "b" for the run `odd`, and `reproducible` for every run."""
+
+    def run_one(label: str, point: Any, cost: bool) -> Any:
+        return sweep.Completed(
+            label, f"id-{label}", "b" if label == odd else "a", reproducible, 1.0
+        )
+
+    monkeypatch.setattr(sweep, "ProcessPoolExecutor", InlineExecutor)
+    monkeypatch.setattr(sweep, "run_one", run_one)
+    return list(sweep.sweep(sweep.load_base_config(), 2))
+
+
+def test_the_sweep_returns_one_index_row_per_run(
+    sweep: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = fake_sweep(sweep, monkeypatch)
+    assert [r.run_id for r in rows] == [f"id-{r.label}" for r in rows]
+    assert len(rows) == 73
+
+
+def test_the_sweep_stops_at_a_second_code_identity(
+    sweep: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(RuntimeError, match="code identity"):
+        fake_sweep(sweep, monkeypatch, odd="f252-wls-ewm-z2-p0.05-cost")
+
+
+def test_the_sweep_stops_at_a_run_that_is_not_reproducible(
+    sweep: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(RuntimeError, match="not reproducible"):
+        fake_sweep(sweep, monkeypatch, reproducible=False)

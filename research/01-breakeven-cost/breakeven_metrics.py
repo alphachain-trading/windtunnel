@@ -27,6 +27,10 @@ from windtunnel.components.commission import IbkrFixed
 from windtunnel.kernel import CostKind, FateKind, Instrument, Lifecycle, ResultTables, Session
 
 BPS = Decimal(10_000)
+# The percentiles of the bootstrap: the lower one is the bound of the one-sided test, with
+# the upper one it forms the reported interval.
+LOWER_QUANTILE = 0.05
+UPPER_QUANTILE = 0.95
 
 
 def month_of(session: Session) -> str:
@@ -39,16 +43,26 @@ def last_ledger_session(tables: ResultTables) -> Session:
     return max(row.session for row in tables.ledger_cash)
 
 
+def leg_notional(quantity: int, price: Decimal) -> Decimal:
+    """|quantity| x price: the notional of a fill (at its reference price) or of a position
+    (at its mark). Every notional of this module comes from here."""
+    return abs(quantity) * price
+
+
 def fill_notional(tables: ResultTables) -> Decimal:
     """Sum over the fills of |quantity| x reference price."""
-    return sum((abs(f.quantity) * f.reference_price for f in tables.fills), Decimal(0))
+    return sum((leg_notional(f.quantity, f.reference_price) for f in tables.fills), Decimal(0))
 
 
 def terminal_notional(tables: ResultTables) -> Decimal:
     """Sum of |quantity| x mark price of the positions held after the last session."""
     last = last_ledger_session(tables)
     return sum(
-        (abs(p.quantity) * p.mark_price for p in tables.ledger_positions if p.session == last),
+        (
+            leg_notional(p.quantity, p.mark_price)
+            for p in tables.ledger_positions
+            if p.session == last
+        ),
         Decimal(0),
     )
 
@@ -84,11 +98,8 @@ def monthly_series(
         previous = month_end[month]
     n_by_month: defaultdict[str, Decimal] = defaultdict(Decimal)
     for fill in tables.fills:
-        n_by_month[month_of(fill.session)] += abs(fill.quantity) * fill.reference_price
+        n_by_month[month_of(fill.session)] += leg_notional(fill.quantity, fill.reference_price)
     n_by_month[months[-1]] += terminal_notional(tables)
-    unknown = sorted(set(n_by_month) - set(months))
-    if unknown:
-        raise ValueError(f"fills in months without a ledger session: {unknown}")
     return MonthlySeries(months, tuple(g), tuple(n_by_month.get(m, Decimal(0)) for m in months))
 
 
@@ -101,6 +112,12 @@ def commission_cost(tables: ResultTables, commission: IbkrFixed) -> Decimal:
         ),
         Decimal(0),
     )
+
+
+def commission_bps(tables: ResultTables, commission: IbkrFixed) -> Decimal:
+    """c_comm: the commission of the run's fills divided by its traded notional, in basis
+    points."""
+    return commission_cost(tables, commission) / traded_notional(tables) * BPS
 
 
 def breakeven_bps(g: Decimal, n: Decimal) -> Decimal:
@@ -151,19 +168,17 @@ def bootstrap_breakeven(
 
 
 def lower_bound(samples: npt.NDArray[np.float64]) -> float:
-    """The 5th percentile: the one-sided 95 % lower bound (percentile method)."""
-    return float(np.quantile(samples, 0.05))
+    """The lower percentile: the one-sided lower bound of the test (percentile method)."""
+    return float(np.quantile(samples, LOWER_QUANTILE))
 
 
 def upper_percentile(samples: npt.NDArray[np.float64]) -> float:
-    """The 95th percentile, the upper end of the two-sided 90 % interval."""
-    return float(np.quantile(samples, 0.95))
+    """The upper percentile, the upper end of the reported interval."""
+    return float(np.quantile(samples, UPPER_QUANTILE))
 
 
 def count_above(bounds: Sequence[float], thresholds: Sequence[float]) -> int:
     """The number of lower bounds strictly above their threshold."""
-    if len(bounds) != len(thresholds):
-        raise ValueError("one threshold per bound is required")
     return sum(1 for b, t in zip(bounds, thresholds, strict=True) if b > t)
 
 
@@ -219,7 +234,7 @@ def cost_check(
     n = traded_notional(zero)
     n_terminal = terminal_notional(zero)
     c_total = commission_cost(zero, commission)
-    c_commission_bps = c_total / n * BPS
+    c_commission_bps = commission_bps(zero, commission)
     c_bps = c_commission_bps + slippage_bps
     predicted = g - c_bps / BPS * n
     gap = cost_net_pnl - predicted
@@ -301,8 +316,12 @@ def sector_notional(tables: ResultTables, sector_of: Mapping[str, str]) -> dict[
     last = last_ledger_session(tables)
     for fill in tables.fills:
         if fill.instrument in sector_of:
-            notional[sector_of[fill.instrument]] += abs(fill.quantity) * fill.reference_price
+            notional[sector_of[fill.instrument]] += leg_notional(
+                fill.quantity, fill.reference_price
+            )
     for position in tables.ledger_positions:
         if position.session == last and position.instrument in sector_of:
-            notional[sector_of[position.instrument]] += abs(position.quantity) * position.mark_price
+            notional[sector_of[position.instrument]] += leg_notional(
+                position.quantity, position.mark_price
+            )
     return dict(notional)
