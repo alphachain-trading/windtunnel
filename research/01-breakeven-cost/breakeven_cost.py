@@ -23,7 +23,12 @@ bound is the lower percentile printed in section 0.
 **Data.** The runs come from `breakeven_sweep.py`, which runs every grid point once and
 stores the runs in the normal data root. The notebook reads the run index
 `breakeven_runs.csv` and the stored runs; it never runs one. The sessions of the hold-out,
-which starts on the date printed in section 0, take no part in any run.
+which starts on the date printed in section 0, take no part in any run. The hold-out is
+reserved: it stays closed for this question and is opened once, together with a follow-up
+question on how well the residual and the hedge are estimated, after that question is
+pre-registered. One untouched sample then tests both questions, and no look at it comes
+before the follow-up's method is fixed (decision D25,
+https://github.com/alphachain-trading/windtunnel/issues/386#issuecomment-7915547067).
 
 Run it as a script (`python research/01-breakeven-cost/breakeven_cost.py`) or cell by cell
 in an IDE. It reads the index beside itself; without `__file__` it looks in the working
@@ -485,5 +490,11 @@ print(sector_table.round({"pooled_BE": 2, "median_BE": 2}).to_string(index=False
 #   fill, so its closing commission is not in c_comm.
 # - Opens that the portfolio construction could not size are not traded; their share
 #   is printed in section 2.
-# - The in-sample years are the only years used. The hold-out has not been looked at.
+# - The in-sample years are the only years used. The hold-out is reserved, for the reason
+#   given in the introduction.
+# - Deviation from the pre-registration: c_comm was first measured on split-adjusted share
+#   counts, which overstate per-share fees before a stock's later splits; the median over
+#   the run configs was 2.74 bps. The runs read here charge commission in point-in-time
+#   units (https://github.com/alphachain-trading/windtunnel/issues/408); the fills are
+#   the same, so only c_comm and c change.
 # - Yahoo data is for personal use only: do not share the snapshot or the figures.
