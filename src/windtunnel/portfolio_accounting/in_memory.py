@@ -22,6 +22,7 @@ from windtunnel.kernel import (
     MarkPrice,
     PortfolioView,
     Session,
+    SplitFactors,
 )
 
 
@@ -47,12 +48,21 @@ class InMemoryPortfolioAccounting:
     and 2 on #57). A cost line of amount 0 is not booked (decision 4 on #57). A cash
     dividend is booked at the mark-to-market of its ex-session t+1 on the positions of
     the closed ledger rows of t, long and short (ADR 0001, Dividends; D1 on #58); a
-    dividend line of amount 0 is not booked.
+    dividend line of amount 0 is not booked. The commission of a fill is computed in
+    point-in-time units, quantity / F and price * F with F from `split_factors` at the
+    fill's session; cash and positions stay split-adjusted (ADR 0001, Point-in-time units).
     """
 
-    def __init__(self, initial_capital: Decimal, commission: Commission, borrow: Borrow) -> None:
+    def __init__(
+        self,
+        initial_capital: Decimal,
+        commission: Commission,
+        borrow: Borrow,
+        split_factors: SplitFactors,
+    ) -> None:
         _check_scale(initial_capital, CASH_QUANTUM, "initial capital")
         self._commission = commission
+        self._split_factors = split_factors
         self._borrow = borrow
         self._cash = initial_capital
         self._positions: dict[Instrument, int] = {}
@@ -88,7 +98,11 @@ class InMemoryPortfolioAccounting:
             self._positions.pop(fill.instrument, None)
         else:
             self._positions[fill.instrument] = quantity
-        lines = self._commission.commission_lines(fill.quantity, fill.fill_price)
+        lines = self._commission.commission_lines(
+            *self._split_factors.point_in_time(
+                fill.instrument, fill.session, fill.quantity, fill.fill_price
+            )
+        )
         unknown = sorted(set(lines) - set(_COMMISSION_KINDS))
         if unknown:
             raise PortfolioAccountingError(

@@ -364,7 +364,10 @@ def _execute(
     commission = _construct(config.commission)
     borrow = _construct(config.borrow)
     accounting = InMemoryPortfolioAccounting(
-        config.initial_capital.amount, cast(Commission, commission), cast(Borrow, borrow)
+        config.initial_capital.amount,
+        cast(Commission, commission),
+        cast(Borrow, borrow),
+        snapshot.split_factors(),
     )
     pipeline = DecisionPipeline(
         strategy_id=entry.id,

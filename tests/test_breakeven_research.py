@@ -58,6 +58,7 @@ from windtunnel.kernel import (
     RefitSchedule,
     ResultTables,
     Session,
+    SplitFactors,
 )
 from windtunnel.persistence import read_run_result
 from windtunnel.run import run, run_config_id
@@ -337,9 +338,22 @@ def test_commission_cost_uses_the_component_on_each_fill(metrics: Any) -> None:
     )
     # Brokerage per fill: min(max(0.005 * |q|, 1.00), 1 % of value) = 1.00 for the first
     # four fills; the last: min(max(0.005, 1.00), 0.40) = 0.40 (the cap wins). C = 4.40.
-    cost = metrics.commission_cost(hand_tables(), ibkr)
+    no_splits = SplitFactors(())
+    cost = metrics.commission_cost(hand_tables(), ibkr, no_splits)
     assert cost == Decimal("4.40")
-    assert float(metrics.commission_bps(hand_tables(), ibkr)) == pytest.approx(10.42407012556266)
+    assert float(metrics.commission_bps(hand_tables(), ibkr, no_splits)) == pytest.approx(
+        10.42407012556266
+    )
+
+
+def test_commission_cost_is_in_point_in_time_units(metrics: Any) -> None:
+    # A 1-for-100 reverse split of AAA at FEB1 (ratio 0.01): the AAA fill of JAN4 is
+    # 10 / 0.01 = 1000 actual shares at 1000.5 (v = 1000.5), brokerage
+    # min(max(5.00, 1.00), 10.005) = 5.00 instead of 1.00; the AAA fill of FEB1 is after
+    # the split. C = 4.40 + 4.00 = 8.40; with q * F (0.1 shares) it would stay 4.40.
+    ibkr = IbkrFixed(IBKR_BASE_PARAMS)
+    reverse_split = SplitFactors(((AAA, FEB1, 0.01),))
+    assert metrics.commission_cost(hand_tables(), ibkr, reverse_split) == Decimal("8.40")
 
 
 # --- the bootstrap ----------------------------------------------------------------------
@@ -496,7 +510,9 @@ def test_zero_cost_and_cost_runs_through_run_satisfy_the_cost_identity(
     )
     assert metrics.fill_notional(zero) < allocated
 
-    check = metrics.cost_check(zero, cost, g, cost_pnl, IbkrFixed(IBKR_BASE_PARAMS), slip)
+    check = metrics.cost_check(
+        zero, cost, g, cost_pnl, IbkrFixed(IBKR_BASE_PARAMS), SplitFactors(()), slip
+    )
     assert check.fills_equal
     assert check.n == n
     assert check.terminal_slippage > 0
@@ -698,7 +714,7 @@ def test_the_commission_difference_is_the_zero_cost_commission_minus_the_booked_
     booked = (CostLineRow(JAN4, AAA, CostKind.BROKERAGE, 1, Decimal("4.30")),)
     cost = dataclasses.replace(hand_tables(), cost_lines=booked)
     check = metrics.cost_check(
-        hand_tables(), cost, Decimal("60"), Decimal("54.447"), ibkr, Decimal("3")
+        hand_tables(), cost, Decimal("60"), Decimal("54.447"), ibkr, SplitFactors(()), Decimal("3")
     )
     assert check.fills_equal
     assert check.commission_difference == Decimal("0.10")

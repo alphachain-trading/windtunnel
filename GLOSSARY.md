@@ -222,6 +222,15 @@ An event that changes an instrument's shares or pays out value. Currently splits
 cash dividends, stored in the snapshot as events with their ex-session and
 availability time.
 
+**Cumulative split factor**:
+For an instrument at a session, the product of the ratios of its splits with ex-session
+after that session, written F; actual shares = split-adjusted shares ÷ F, actual price =
+split-adjusted price × F.
+
+**Point-in-time units**:
+Shares and prices as they were at a session, before later splits: split-adjusted quantity
+÷ F and split-adjusted price × F, with F the cumulative split factor.
+
 ## Decision pipeline
 
 Terms of the path from a strategy's decision to orders: Strategy → Intent →

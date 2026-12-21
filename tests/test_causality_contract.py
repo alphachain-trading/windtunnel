@@ -123,12 +123,36 @@ def perturbed(t: Session, perturbations: Sequence[Perturbation]) -> SnapshotData
             ),
             Dividend(AAA, after[0], 0.25),
         )
-        splits = tuple(replace(s, ratio=s.ratio + 1) if s.ex_session > t else s for s in splits)
+        splits = compensated(t, splits)
     if Perturbation.MISSING in perturbations:
         # One instrument per affected session, so an open at t still fills a leg at t+1.
         dropped = {(s, INSTRUMENTS[CALENDAR.index(s) % len(INSTRUMENTS)]) for s in after[::2]}
         bars = tuple(b for b in bars if (b.session, b.instrument) not in dropped)
     return SnapshotData(bars, dividends, splits)
+
+
+# k of the compensating pair (ADR 0007, Perturbations): a power of 2, so k * ratio and
+# 1/k are exact floats.
+SPLIT_K: Final = 2.0
+
+
+def compensated(t: Session, splits: tuple[Split, ...]) -> tuple[Split, ...]:
+    """`splits` with the first split whose ex-session is after t (so its `available_at`,
+    the open of its ex-session, is after t) multiplied by k and a split with ratio 1/k
+    added on the calendar's last session (ADR 0007, Perturbations; D4 on #408).
+
+    The pair leaves the cumulative split factor unchanged at every session up to t, so
+    the commission charged up to t (ADR 0001, Point-in-time units) is unchanged, while the
+    split events after t differ.
+    """
+    later = sorted((s for s in splits if s.ex_session > t), key=lambda s: s.ex_session)
+    if not later:
+        return splits
+    first = later[0]
+    return (
+        *(replace(s, ratio=s.ratio * SPLIT_K) if s == first else s for s in splits),
+        Split(first.instrument, CALENDAR[-1], 1 / SPLIT_K),
+    )
 
 
 def _scaled(bar: Bar) -> Bar:
@@ -342,6 +366,19 @@ def test_each_perturbation_reaches_the_probe(
     other = run_on(data_root, perturbed(t, (perturbation,)), convention)
     assert_unchanged_up_to(t, baseline, other)
     assert_reaches_the_probe(t, baseline, other)
+
+
+def test_a_later_split_alone_changes_the_commission_up_to_t(data_root: Path) -> None:
+    # Positive control of the compensating pair (D4 on #408): changing the ratio of the
+    # AAA split at P8 alone changes the cumulative split factor of AAA up to t = P4, so
+    # the commission charged on its fills up to t differs.
+    t = P[4]
+    single_change = tuple(
+        replace(s, ratio=s.ratio * SPLIT_K) if s.ex_session > t else s for s in BASELINE.splits
+    )
+    baseline = run_on(data_root, BASELINE, CONVENTIONS[0])
+    other = run_on(data_root, replace(BASELINE, splits=single_change), CONVENTIONS[0])
+    assert up_to(other, "cost_lines", t) != up_to(baseline, "cost_lines", t)
 
 
 def test_the_probe_fails_the_run_on_an_event_available_after_its_close(

@@ -49,6 +49,10 @@ Amended: 2026-12-15 ([#113](https://github.com/alphachain-trading/windtunnel/iss
 Portfolio construction and the Risk manager receive the intent books of the run's
 strategies, by strategy ID.
 
+Amended: 2026-12-21 ([#408](https://github.com/alphachain-trading/windtunnel/issues/408)):
+commission charged on a fill uses point-in-time units; the cost estimate stays in
+split-adjusted units.
+
 ## Context
 
 windtunnel must compare strategies without look-ahead bias, and results must not depend
@@ -144,6 +148,18 @@ its ex-session: cash per share times the position at the end of the previous ses
 credited to longs and debited to shorts. Split events are not booked, because
 quantities are already in the split-adjusted basis.
 
+**Point-in-time units.** Per-share fees are charged on actual shares, not adjusted ones.
+For a fill of instrument i in session s, the cumulative split factor F is the product of
+the ratios of i's splits with ex-session after s; a ratio is new shares per old share
+([ADR 0002](0002-snapshot.md)): a 4-for-1 split has ratio 4, a 1-for-8 reverse split
+ratio 0.125. Each ratio enters in its stored decimal form (`Fraction(repr(ratio))`), and
+F is exact; F = 1 after i's last split. Portfolio accounting passes the commission the
+point-in-time quantity q ÷ F and fill price p × F; the quantity may be fractional. The
+trade value is unchanged, so only the per-share terms and the minimum per order change.
+The cost estimate calls the commission in split-adjusted units, without F. Quantities,
+sizing, positions and marks stay split-adjusted (point-in-time books:
+[#409](https://github.com/alphachain-trading/windtunnel/issues/409)).
+
 **Refit schedule.** There is one session loop. The refit schedule is a required rule of the run config over the
 snapshot's calendar (e.g. last session of each ISO week), so holiday weeks need no special
 case; the run's period selects the refit sessions on which the refit is called
@@ -190,6 +206,19 @@ contract does not assume batch access to future bars:
   after t. Ratios and returns are unaffected. Strategies must not rely on absolute
   price levels (e.g. a minimum-price filter) until a snapshot with the `raw` price
   basis exists.
+- Before an instrument's last split, the cost estimate differs from the commission
+  charged: it applies per-share fees and the minimum per order to adjusted share counts.
+  Whole-share sizing still rounds to whole adjusted shares, which are not whole actual
+  shares.
+- F treats every event in the snapshot's `splits` as a share split. A source that records
+  a distribution or spin-off as a split (ratios such as 1.231) gives a wrong actual share
+  count for that instrument, a known limit of the importer (D1 on
+  [#383](https://github.com/alphachain-trading/windtunnel/issues/383)).
+- F uses splits after s, so a component that sees charged commission (a strategy through
+  its feedback and intent book; Portfolio construction and the Risk manager through cash)
+  could infer F from it and the adjusted price. This is a known limit: no built-in
+  component uses commission as a signal; a user-written one could infer F where a
+  per-share term binds.
 - The Strategy interface reports expired allocations through the same channel as fills,
   its feedback ([ADR 0005](0005-strategy-interface.md)). The built-in multi-leg
   strategies share one unwind policy for one-sided spread fills.

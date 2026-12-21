@@ -52,6 +52,7 @@ from windtunnel.analysis import read_equity_curve, read_performance_metrics, rea
 from windtunnel.components.commission import IbkrFixed
 from windtunnel.persistence import read_run_result, stored_run_dir
 from windtunnel.run import resolve_data_root
+from windtunnel.snapshot import read_snapshot
 
 # %% [markdown]
 # ## 0. Parameters
@@ -142,6 +143,8 @@ sector_of: dict[str, str] = {
 }
 sector_names = [str(sector["name"]) for sector in strategy_params["sectors"]]
 commission = IbkrFixed(base.commission.params)
+# Commission is recomputed in point-in-time units, as Portfolio accounting books it.
+split_factors = read_snapshot(root.snapshot_store, base.snapshot_id).split_factors()
 
 
 @dataclass(frozen=True)
@@ -213,7 +216,7 @@ def summarize(row: bs.IndexRow, with_sectors: bool) -> RunSummary:
         opens=opens,
         g=g,
         n=n,
-        c_commission_bps=bm.commission_bps(tables, commission),
+        c_commission_bps=bm.commission_bps(tables, commission, split_factors),
         months=series.months,
         g_m=series.g,
         n_m=series.n,
@@ -384,7 +387,9 @@ cost_dir = run_dir_of(cost_row)
 zero_tables = read_run_result(zero_dir).tables
 cost_tables = read_run_result(cost_dir).tables
 cost_pnl = read_performance_metrics(cost_dir).total_net_pnl
-check = bm.cost_check(zero_tables, cost_tables, zero_summary.g, cost_pnl, commission, SLIPPAGE_BPS)
+check = bm.cost_check(
+    zero_tables, cost_tables, zero_summary.g, cost_pnl, commission, split_factors, SLIPPAGE_BPS
+)
 print(f"reference run config: {reference_label}")
 print(f"same fills (session, instrument, quantity): {check.fills_equal}")
 print(f"G {check.g:.2f}, N {check.n:.2f}, terminal N {check.n_terminal:.2f}")
