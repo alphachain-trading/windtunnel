@@ -1,10 +1,10 @@
 # %%
 """How much trading cost can multi-sector residual pairs trading absorb?
 
-**Question.** Does residual pairs trading on the 11 SPDR sectors earn enough before trading
-costs to pay realistic costs, across a grid of plausible run configs? A single run config
-with guessed parameters would describe only itself, so the result is a surface over the
-grid: no run config is selected and none is called best.
+**Question.** Does residual pairs trading on the sectors of the base run config earn
+enough before trading costs to pay realistic costs, across a grid of plausible run
+configs? A single run config with guessed parameters would describe only itself, so
+the result is a surface over the grid: no run config is selected and none is called best.
 
 **Metric.** The **breakeven cost** (BE) of a run config is its net PnL at zero commission and
 zero slippage (G) divided by its **traded notional** (N), in basis points per unit of
@@ -17,13 +17,13 @@ since they scale with holding time, not with turnover.
 **Test.** The cost to beat is c = c_comm + c_slip. c_comm is the commission of the run
 config's own fills under the base commission schedule, divided by N; c_slip is a constant
 slippage. The null hypothesis is BE <= c. It is rejected for a run config if the one-sided
-95 % lower bound of BE, from a circular block bootstrap over calendar months, is above c.
+lower bound of BE, from a circular block bootstrap over calendar months, is above c. The
+bound is the lower percentile printed in section 0.
 
 **Data.** The runs come from `breakeven_sweep.py`, which runs every grid point once and
 stores the runs in the normal data root. The notebook reads the run index
-`breakeven_runs.csv` and the stored runs; it never runs one. The sessions on and after
-2022-01-01 are the hold-out and take no part in any run. Yahoo data is for personal use
-only: do not share the snapshot or the figures.
+`breakeven_runs.csv` and the stored runs; it never runs one. The sessions of the hold-out,
+which starts on the date printed in section 0, take no part in any run.
 
 Run it as a script (`python research/01-breakeven-cost/breakeven_cost.py`) or cell by cell
 in an IDE. It reads the index beside itself; without `__file__` it looks in the working
@@ -37,7 +37,6 @@ directory and in `research/01-breakeven-cost/` below it.
 from __future__ import annotations
 
 import sys
-from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -68,8 +67,11 @@ from windtunnel.run import resolve_data_root
 #   bounds differ only through the run configs' monthly G and N, not through resampling
 #   noise. `CHECK_SEED` gives a second matrix to see how much the counts depend on the draw.
 # - `SLIPPAGE_BPS`: c_slip, a constant one-way slippage for liquid large caps; it must equal
-#   the slippage of the one run with costs.
+#   the slippage of the one run with costs. Its derivation belongs to the write-up that
+#   accompanies this research, not to this notebook.
 # - `C_GRID`: the costs for which the notebook counts the run configs that beat them.
+# - `HOLD_OUT_START`: the first session of the hold-out. The notebook stops if a fill or a
+#   ledger session of any run reaches it, which proves that the hold-out stayed untouched.
 
 # %%
 if "__file__" in globals():
@@ -100,6 +102,8 @@ C_GRID = np.round(np.arange(0.0, 10.0 + 0.05, 0.1), 1)
 HOLD_OUT_START = date(2022, 1, 1)
 print(f"block {BLOCK} months, {RESAMPLES} resamples, seed {SEED}, check seed {CHECK_SEED}")
 print(f"c_slip {SLIPPAGE_BPS} bps one way")
+print(f"hold-out starts {HOLD_OUT_START}")
+print(f"bootstrap percentiles: lower {bm.LOWER_QUANTILE}, upper {bm.UPPER_QUANTILE}")
 
 
 def require(condition: bool, message: str) -> None:
@@ -115,10 +119,11 @@ def require(condition: bool, message: str) -> None:
 # stored run. A run config ID that differs from the grid, a missing run, a second code
 # identity, a run that is not reproducible or a session in the hold-out stops the notebook.
 #
-# The printed lines show the snapshot, the period and the number of runs. The table lists,
-# per formation lookback, the share of opens that the portfolio construction could not size:
-# a hedge leg whose share of the notional is below one share's price. These opens are not
-# traded in any run config and do not depend on the order within a session or on costs.
+# The run with costs gets the same checks as the grid runs. The printed lines show the
+# snapshot, the period and the number of runs. The per-config table of the next section lists
+# the opens that the portfolio construction could not size: a hedge leg whose share of the
+# notional is below one share's price. These opens are not traded in any run config and do
+# not depend on the order within a session or on costs.
 
 # %%
 base = bs.load_base_config()
@@ -144,12 +149,7 @@ class RunSummary:
     """What the notebook keeps of one stored run."""
 
     label: str
-    role: str
-    formation: int
-    factor_kind: str
-    z_kind: str
-    entry_z: str
-    max_p_value: str
+    point: bs.GridPoint
     run_id: str
     code_identity: str
     reproducible: bool
@@ -170,11 +170,17 @@ class RunSummary:
     sector_n: dict[str, Decimal]
 
 
+def run_dir_of(row: bs.IndexRow) -> Path:
+    """The directory of the stored run of an index row; stop if there is none."""
+    run_dir = stored_run_dir(root.runs_dir, row.run_id)
+    if run_dir is None:
+        raise AssertionError(f"{row.label}: no stored run {row.run_id}")
+    return run_dir
+
+
 def summarize(row: bs.IndexRow, with_sectors: bool) -> RunSummary:
     """Read one stored run and reduce it to its aggregates."""
-    run_dir = stored_run_dir(root.runs_dir, row.run_id)
-    require(run_dir is not None, f"{row.label}: no stored run {row.run_id}")
-    assert run_dir is not None
+    run_dir = run_dir_of(row)
     stored = read_run_result(run_dir)
     require(stored.run_config_id == row.run_config_id, f"{row.label}: stored run config ID differs")
     tables = stored.tables
@@ -192,17 +198,12 @@ def summarize(row: bs.IndexRow, with_sectors: bool) -> RunSummary:
         pnl_by_sector = bm.sector_pnl(read_trades(run_dir), bm.intent_sectors(tables, sector_of))
         n_by_sector = bm.sector_notional(tables, sector_of)
     code_identity = stored.provenance["code_identity"]
-    assert isinstance(code_identity, str)
+    require(isinstance(code_identity, str), f"{row.label}: no code identity")
     return RunSummary(
         label=row.label,
-        role=row.role,
-        formation=row.point.formation,
-        factor_kind=row.point.factor_kind,
-        z_kind=row.point.z_kind,
-        entry_z=row.point.entry_z,
-        max_p_value=row.point.max_p_value,
+        point=row.point,
         run_id=row.run_id,
-        code_identity=code_identity,
+        code_identity=str(code_identity),
         reproducible=stored.reproducible,
         first_ledger=min(r.session for r in tables.ledger_cash),
         last_ledger=bm.last_ledger_session(tables),
@@ -212,7 +213,7 @@ def summarize(row: bs.IndexRow, with_sectors: bool) -> RunSummary:
         opens=opens,
         g=g,
         n=n,
-        c_commission_bps=bm.commission_cost(tables, commission) / n * bm.BPS,
+        c_commission_bps=bm.commission_bps(tables, commission),
         months=series.months,
         g_m=series.g,
         n_m=series.n,
@@ -225,51 +226,44 @@ def summarize(row: bs.IndexRow, with_sectors: bool) -> RunSummary:
 grid_rows = [row for row in index if row.role == bs.ROLE_GRID]
 summaries = [summarize(row, with_sectors=True) for row in grid_rows]
 cost_row = next(row for row in index if row.role == bs.ROLE_COST)
-print(f"grid runs read: {len(summaries)}")
+cost_summary = summarize(cost_row, with_sectors=False)
+checked = [*summaries, cost_summary]
+print(f"grid runs read: {len(summaries)}, run with costs read: 1")
 
-require(len({s.code_identity for s in summaries}) == 1, "the runs have more than one code identity")
-require(all(s.reproducible for s in summaries), "a run is not reproducible")
+require(len({s.code_identity for s in checked}) == 1, "the runs have more than one code identity")
+require(all(s.reproducible for s in checked), "a run is not reproducible")
 require(
-    all(s.first_ledger == bs.PERIOD_START for s in summaries),
+    all(s.first_ledger == bs.PERIOD_START for s in checked),
     "a run does not start at the period start",
 )
 require(
-    all(max(s.last_ledger, s.last_fill) < HOLD_OUT_START for s in summaries),
+    all(max(s.last_ledger, s.last_fill) < HOLD_OUT_START for s in checked),
     "a session of the hold-out entered a run",
 )
-require(all(s.n > 0 for s in summaries), "a run has no traded notional")
+require(all(s.n > 0 for s in checked), "a run has no traded notional")
+require(cost_summary.vetoes == 0, "the run with costs has a veto")
 print(f"one code identity: {summaries[0].code_identity[:16]}…, all runs reproducible")
 print(
     f"first ledger session {summaries[0].first_ledger}; "
-    f"last ledger session {max(s.last_ledger for s in summaries)}; "
-    f"last fill {max(s.last_fill for s in summaries)}"
+    f"last ledger session {max(s.last_ledger for s in checked)}; "
+    f"last fill {max(s.last_fill for s in checked)}"
 )
+print(f"sectors: {len(sector_names)}, traded instruments: {len(sector_of)}")
 
 invalid = [s.label for s in summaries if s.vetoes > 0]
 valid = [s for s in summaries if s.vetoes == 0]
 print(f"runs with a veto (invalid, excluded): {len(invalid)} {invalid}")
 print(f"valid run configs: {len(valid)}")
-unsizable_table = pd.DataFrame(
-    {
-        "formation": [s.formation for s in summaries],
-        "unsizable_share_pct": [100 * s.unsizable / s.opens for s in summaries],
-    }
-)
-print(
-    unsizable_table.groupby("formation")["unsizable_share_pct"]
-    .agg(["min", "median", "max"])
-    .round(2)
-    .to_string()
-)
 
 # %% [markdown]
 # ## 2. Breakeven cost per run config
 #
 # The cell builds one index matrix for the circular block bootstrap and resamples the months
 # of every valid run config with it. The ratio of the resampled sums gives BE for each
-# resample. The table shows BE, the 5th and 95th percentile of the resamples, c and N per
-# run config, sorted by BE. The 5th percentile is the lower bound of the test; with the 95th
-# it forms a two-sided 90 % interval.
+# resample. The table shows BE, the lower and upper percentile of the resamples, c, N, G and
+# the opens per run config, sorted by BE: all opens, those rejected as unsizable and their
+# share. The lower percentile is the bound of the test; with the upper one it forms the
+# reported interval.
 #
 # Look at the sign of the lower bound against c, and at whether BE differs more across the
 # grid's parameters or across the lookback.
@@ -290,11 +284,6 @@ for s in valid:
     records.append(
         {
             "label": s.label,
-            "formation": s.formation,
-            "factor": s.factor_kind,
-            "z_score": s.z_kind,
-            "entry_z": s.entry_z,
-            "max_p": s.max_p_value,
             "BE": float(bm.breakeven_bps(s.g, s.n)),
             "p05": bm.lower_bound(samples),
             "p95": bm.upper_percentile(samples),
@@ -302,13 +291,18 @@ for s in valid:
             "c_comm": float(s.c_commission_bps),
             "N_million": float(s.n) / 1e6,
             "G": float(s.g),
+            "opens": s.opens,
+            "unsizable": s.unsizable,
+            "unsizable_pct": 100 * s.unsizable / s.opens,
             "p05_check": bm.lower_bound(check_samples),
         }
     )
 results = pd.DataFrame(records).sort_values("BE").reset_index(drop=True)
-shown = ["label", "BE", "p05", "p95", "c", "N_million", "G"]
+shown = ["label", "BE", "p05", "p95", "c", "N_million", "G", "opens", "unsizable", "unsizable_pct"]
 print(
-    results[shown].round({"BE": 2, "p05": 2, "p95": 2, "c": 2, "N_million": 2, "G": 0}).to_string()
+    results[shown]
+    .round({"BE": 2, "p05": 2, "p95": 2, "c": 2, "N_million": 2, "G": 0, "unsizable_pct": 2})
+    .to_string()
 )
 
 # %% [markdown]
@@ -384,9 +378,8 @@ fig  # noqa: B018  # the cell's output in Jupyter
 reference_label = bs.REFERENCE.label
 zero_summary = next(s for s in summaries if s.label == reference_label)
 zero_row = next(row for row in grid_rows if row.label == reference_label)
-zero_dir = stored_run_dir(root.runs_dir, zero_row.run_id)
-cost_dir = stored_run_dir(root.runs_dir, cost_row.run_id)
-assert zero_dir is not None and cost_dir is not None
+zero_dir = run_dir_of(zero_row)
+cost_dir = run_dir_of(cost_row)
 zero_tables = read_run_result(zero_dir).tables
 cost_tables = read_run_result(cost_dir).tables
 cost_pnl = read_performance_metrics(cost_dir).total_net_pnl
@@ -425,14 +418,14 @@ for name in sector_names:
     pnl = sum((s.sector_pnl.get(name, Decimal(0)) for s in valid), Decimal(0))
     notional = sum((s.sector_n.get(name, Decimal(0)) for s in valid), Decimal(0))
     per_config = [
-        float(s.sector_pnl.get(name, Decimal(0)) / s.sector_n[name] * bm.BPS)
+        float(bm.breakeven_bps(s.sector_pnl.get(name, Decimal(0)), s.sector_n[name]))
         for s in valid
         if s.sector_n.get(name, Decimal(0)) > 0
     ]
     rows.append(
         {
             "sector": name,
-            "pooled_BE": float(pnl / notional * bm.BPS),
+            "pooled_BE": float(bm.breakeven_bps(pnl, notional)),
             "median_BE": median(per_config),
             "run_configs": len(per_config),
         }
@@ -444,33 +437,31 @@ print(f"sum over run configs of (trade PnL of all sectors - G): {pnl_difference:
 print(f"sum over run configs of (notional of all sectors - N): {n_difference:.2f}")
 require(n_difference == 0, "the sector notionals do not add up to N")
 print(sector_table.round({"pooled_BE": 2, "median_BE": 2}).to_string(index=False))
-by_formation: defaultdict[int, list[float]] = defaultdict(list)
-for _, r in results.iterrows():
-    by_formation[int(r["formation"])].append(float(r["BE"]))
-print({formation: round(median(values), 2) for formation, values in sorted(by_formation.items())})
 
 # %% [markdown]
 # ## 7. Literature
 #
 # The results are compared with the literature, not replicated. The notebook cites no
-# figure from the papers: a number would need its page or table checked against the paper,
-# and the differences below already limit the comparison.
+# figure from the papers: a number would need its page or table checked against the paper.
+# The differences below are as the authors describe their studies; the notebook has not
+# re-checked them against the papers.
 #
-# - Gatev, Goetzmann and Rouwenhorst (2006) match stocks by the distance of normalized
-#   prices over a formation period and trade the pairs with fixed thresholds. Their universe
-#   is all US stocks over several decades; this notebook uses 110 large caps of the
-#   11 SPDR sectors over the last decade of the in-sample years, each paired only within its
-#   sector.
-# - Avellaneda and Lee (2010) trade the residuals of stocks against sector ETFs or principal
-#   components. The formation rule here is the same family: residuals against the market and
-#   the sector factor, then a test for cointegration of the pair. The universe, the period
-#   and the way the thresholds are set differ.
-# - Do and Faff (2010, 2012) ask whether pairs trading profits survive trading costs, with
-#   the distance method and a cost model that varies over time. Here the cost is a constant
-#   one-way slippage plus the commission schedule of one broker, and the main result is the
-#   breakeven cost, not the net profit at one assumed cost.
-#
-# The numbers of this notebook are comparisons on one survivorship-biased snapshot.
+# - Gatev, Goetzmann and Rouwenhorst (2006). Universe: US stocks, matched by price distance.
+#   Period: a long sample that ends long before this one. Formation rule: distance of
+#   normalized prices over a formation period. Costs: excess returns, with costs treated as
+#   a deduction.
+# - Avellaneda and Lee (2010). Universe: US stocks, traded against sector ETFs or principal
+#   components. Period: a sample from the late 1990s to the mid 2000s. Formation rule:
+#   residuals of a factor model, thresholds on an s-score. Costs: an assumption on the
+#   returns.
+# - Do and Faff (2010, 2012). Universe: US stocks, as in the distance method. Period: that
+#   method's sample, extended to later years. Formation rule: the distance method. Costs: the
+#   question is whether profits survive costs, with a cost model that varies over time.
+# - This notebook. Universe: the top stocks of each sector of the base run config, paired
+#   only within the sector. Period: the in-sample years printed in section 1. Formation rule:
+#   residuals against the market and sector factor, a cointegration test per pair,
+#   thresholds on a z-score. Costs: a constant one-way slippage plus one broker's commission
+#   schedule; the result is the breakeven cost.
 
 # %% [markdown]
 # ## 8. Caveats
@@ -486,7 +477,7 @@ print({formation: round(median(values), 2) for formation, values in sorted(by_fo
 #   dependence on the stock's liquidity or on the opening auction.
 # - c_comm counts the commission of fills only. A position still open at the end has no
 #   fill, so its closing commission is not in c_comm.
-# - Opens that the portfolio construction could not size are not traded; their share is
-#   printed in section 1.
+# - Opens that the portfolio construction could not size are not traded; their share
+#   is printed in section 2.
 # - The in-sample years are the only years used. The hold-out has not been looked at.
 # - Yahoo data is for personal use only: do not share the snapshot or the figures.
