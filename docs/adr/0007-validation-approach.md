@@ -48,6 +48,10 @@ Amended: 2026-12-13 ([#307](https://github.com/alphachain-trading/windtunnel/iss
 the expectations of update reasons 3 and 5 name the check that no matched provenance
 field differs, which the regeneration script enforces since #305.
 
+Amended: 2026-12-21 ([#408](https://github.com/alphachain-trading/windtunnel/issues/408)):
+the event perturbation changes splits after t by a compensating pair, so the cumulative
+split factor up to t is unchanged.
+
 ## Context
 
 windtunnel has no oracle: nothing has to match statarb_sim, and no external engine is
@@ -151,11 +155,12 @@ Each case carries a table of derived expected values in the test.
   arrears across a weekend gap.
 - Through Run: the two required tests of ADR 0003 (opposite intents on one instrument in
   one decision; an `update` that changes leg ratios and is scaled by the Risk manager);
-  one split event; one dividend event; an order that expires because the price at its
-  fill slot is missing, with the allocation outcome and the feedback; a stale mark; the
-  pro-rata commission split by the largest-remainder method (ADR 0003, ADR 0006); a (0,
-  close) fill booked in the next step with cash identical to booking it
-  immediately (ADR 0001).
+  one split event and one reverse split event, with `IbkrFixed` charging its per-share
+  lines on q ÷ F before each and on q after the last; one dividend event; an order that
+  expires because the price at its fill slot is missing, with the allocation outcome and
+  the feedback; a stale mark; the pro-rata commission split by the largest-remainder
+  method (ADR 0003, ADR 0006); a (0, close) fill booked in the next step with cash
+  identical to booking it immediately (ADR 0001).
 
 ### Causality contract test
 
@@ -172,9 +177,13 @@ slots after close t may differ, including the fill of decision t under (1, open)
 
 - every bar field after t is scaled by a factor that varies per instrument and session
   (off-by-one slicing);
-- the amounts of dividend and split events with `available_at` after t are changed, and
-  one such event is added (an event filter keyed on `session` instead of
-  `available_at`);
+- the amounts of dividend events with `available_at` after t are changed, and one such
+  event is added; one split with `available_at` after t has its ratio multiplied by
+  k ≠ 1, and a split with ratio 1/k is added at a later ex-session (an event filter keyed
+  on `session` instead of `available_at`). The compensating pair leaves the cumulative
+  split factor F (ADR 0001) unchanged at every session up to t, so the adjusted and the
+  actual history up to t stay unchanged, as they do for a real later split; changing one
+  ratio alone would change the commission charged at or before t.
 - some bars after t are set missing, with the calendar unchanged (leaks through
   missing-data handling).
 

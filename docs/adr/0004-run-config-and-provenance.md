@@ -90,6 +90,10 @@ Amended: 2026-12-17 ([#101](https://github.com/alphachain-trading/windtunnel/iss
 the amount of the initial capital is positive; a run config with an amount of zero or less
 is rejected.
 
+Amended: 2026-12-21 ([#408](https://github.com/alphachain-trading/windtunnel/issues/408)):
+`IbkrFixed`'s quantity and price are in point-in-time units when Portfolio accounting
+books a fill (ADR 0001).
+
 ## Context
 
 [#8](https://github.com/alphachain-trading/windtunnel/issues/8) asks what identifies a
@@ -210,7 +214,9 @@ strings; 0 is allowed (e.g. fee holidays).
 
 **Commission, Stage 1: `IbkrFixed`** (US stocks, IBKR Pro Fixed), per fill of a net
 order (after netting, ADR 0003), with quantity q and trade value v = |q| · fill price
-after slippage:
+after slippage, both in point-in-time units (q ÷ F and price × F, ADR 0001) when
+Portfolio accounting books the fill, and in split-adjusted units in the cost estimate
+(ADR 0005):
 
 - Brokerage, with `per_share`, `min_per_order`, `max_pct_of_trade_value`:
   `min(max(per_share · |q|, min_per_order), max_pct_of_trade_value · v)`. When the cap
