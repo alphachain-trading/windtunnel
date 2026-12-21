@@ -224,8 +224,12 @@ availability time.
 
 **Cumulative split factor**:
 For an instrument at a session, the product of the ratios of its splits with ex-session
-after that session; actual shares = split-adjusted shares ÷ F, actual price =
+after that session, written F; actual shares = split-adjusted shares ÷ F, actual price =
 split-adjusted price × F.
+
+**Point-in-time units**:
+Shares and prices as they were at a session, before later splits: split-adjusted quantity
+÷ F and split-adjusted price × F, with F the cumulative split factor.
 
 ## Decision pipeline
 
