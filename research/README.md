@@ -14,7 +14,8 @@ Protocol, written before the first result:
    the snapshot ID it uses.
 2. **Hold-out.** The sessions on and after 2022-01-01, up to the snapshot's last session,
    stay untouched until the final check of each question.
-3. **Confidence intervals** come from a block bootstrap over trades or pairs.
+3. **Confidence intervals** come from a block bootstrap over trades, pairs or calendar
+   periods.
 4. **Many variants.** The best of many variants looks better than it is; the Deflated Sharpe
    Ratio (Bailey and López de Prado 2014) corrects for the number of variants tried.
 5. **Survivorship bias.** Only companies still listed when a yfinance snapshot is built can
