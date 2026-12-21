@@ -61,8 +61,8 @@ from windtunnel.run import resolve_data_root
 #
 # - `BLOCK`: the block length in months. It keeps the serial dependence of monthly PnL and
 #   turnover inside a block.
-# - `RESAMPLES`: the number of bootstrap resamples. It makes the percentiles stable enough
-#   that a bound changes by a small fraction of a basis point between seeds.
+# - `RESAMPLES`: the number of bootstrap resamples. More resamples make the percentiles
+#   stable; section 3 prints how far a lower bound still moves between two seeds.
 # - `SEED`: the seed of the one index matrix that all run configs share. Sharing it means the
 #   bounds differ only through the run configs' monthly G and N, not through resampling
 #   noise. `CHECK_SEED` gives a second matrix to see how much the counts depend on the draw.
@@ -318,9 +318,10 @@ k_own = bm.count_above(results["p05"].tolist(), results["c"].tolist())
 k_check = bm.count_above(results["p05_check"].tolist(), results["c"].tolist())
 print(f"run configs with lower bound above their c: {k_own} of {len(results)}")
 print(f"the same under seed {CHECK_SEED}: {k_check} of {len(results)}")
+seed_change = (results["p05"] - results["p05_check"]).abs()
 print(
-    f"largest change of a lower bound between the seeds: "
-    f"{(results['p05'] - results['p05_check']).abs().max():.3f} bps"
+    f"change of a lower bound between the seeds: median {seed_change.median():.3f} bps, "
+    f"largest {seed_change.max():.3f} bps"
 )
 print(f"median BE: {results['BE'].median():.2f} bps; median c: {results['c'].median():.2f} bps")
 print(f"run configs with BE above their c: {int((results['BE'] > results['c']).sum())}")
@@ -334,7 +335,7 @@ print(curve[curve["c_bps"].isin(np.arange(0.0, 10.5, 1.0))].to_string(index=Fals
 # %% [markdown]
 # ## 4. Charts
 #
-# The left chart shows the sorted BE of the run configs with their 5th to 95th percentile
+# The left chart shows the sorted BE of the run configs with their lower to upper percentile
 # interval; the marker is each run config's own c. A run config whose interval's lower end is
 # above its marker rejects the null hypothesis. The right chart is the count of run configs
 # above a common c, as a step chart.
@@ -350,7 +351,7 @@ ax_be.errorbar(
     fmt="o",
     markersize=3,
     linewidth=0.8,
-    label="BE with 5th to 95th percentile",
+    label=f"BE with {bm.LOWER_QUANTILE:.0%} to {bm.UPPER_QUANTILE:.0%} percentile",
 )
 ax_be.plot(positions, results["c"], "x", color="black", markersize=4, label="c of the run config")
 ax_be.axhline(0, color="grey", linewidth=0.8)
@@ -443,8 +444,8 @@ print(sector_table.round({"pooled_BE": 2, "median_BE": 2}).to_string(index=False
 #
 # The results are compared with the literature, not replicated. The notebook cites no
 # figure from the papers: a number would need its page or table checked against the paper.
-# The differences below are as the authors describe their studies; the notebook has not
-# re-checked them against the papers.
+# The differences below are those of the studies' published designs, stated from general
+# knowledge; they are not checked against the papers here, and the notebook cites no figure.
 #
 # - Gatev, Goetzmann and Rouwenhorst (2006). Universe: US stocks, matched by price distance.
 #   Period: a long sample that ends long before this one. Formation rule: distance of

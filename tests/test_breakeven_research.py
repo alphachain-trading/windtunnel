@@ -663,3 +663,45 @@ def test_the_sweep_stops_at_a_run_that_is_not_reproducible(
 ) -> None:
     with pytest.raises(RuntimeError, match="not reproducible"):
         fake_sweep(sweep, monkeypatch, reproducible=False)
+
+
+def test_the_index_refuses_a_duplicated_run(sweep: Any) -> None:
+    base = sweep.load_base_config()
+    rows = [
+        sweep.IndexRow(i.label, i.point, i.role, run_config_id(i.config), "r" * 64)
+        for i in sweep.run_items(base)
+    ]
+    with pytest.raises(ValueError, match="73 runs"):
+        sweep.check_index([*rows, rows[0]], base)
+
+
+# --- the cost check: fills and the commission difference --------------------------------
+
+
+def test_the_cost_check_sees_a_changed_or_missing_fill(metrics: Any) -> None:
+    zero = hand_tables()
+    assert metrics.fills_match(zero, hand_tables())
+    changed = dataclasses.replace(FILLS[0], quantity=11)
+    assert not metrics.fills_match(zero, hand_tables((changed, *FILLS[1:])))
+    assert not metrics.fills_match(zero, hand_tables(FILLS[:-1]))
+
+
+def test_the_commission_difference_is_the_zero_cost_commission_minus_the_booked_one(
+    metrics: Any,
+) -> None:
+    ibkr = IbkrFixed(IBKR_BASE_PARAMS)
+    # C = 4.40 (hand case 1), N = 4221, N_terminal = 41, G = 60, c_slip = 3 bps.
+    # G - c * N = 60 - 4.40 - 0.0003 * 4221 = 54.3337. The run with costs booked 4.30, so the
+    # commission difference is +0.10; the terminal slippage is 0.0003 * 41 = 0.0123. With a
+    # net PnL of 54.447 the gap is 0.1133 and the residual 0.001; a wrong sign of the
+    # difference would leave 0.201.
+    booked = (CostLineRow(JAN4, AAA, CostKind.BROKERAGE, 1, Decimal("4.30")),)
+    cost = dataclasses.replace(hand_tables(), cost_lines=booked)
+    check = metrics.cost_check(
+        hand_tables(), cost, Decimal("60"), Decimal("54.447"), ibkr, Decimal("3")
+    )
+    assert check.fills_equal
+    assert check.commission_difference == Decimal("0.10")
+    assert check.terminal_slippage == Decimal("0.0123")
+    assert check.residual == Decimal("0.001000000000000000000000")
+    assert abs(check.residual) <= check.residual_bound
