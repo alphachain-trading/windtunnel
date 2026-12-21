@@ -351,7 +351,7 @@ ax_be.errorbar(
     fmt="o",
     markersize=3,
     linewidth=0.8,
-    label=f"BE with {bm.LOWER_QUANTILE:.0%} to {bm.UPPER_QUANTILE:.0%} percentile",
+    label=f"BE with the {bm.LOWER_QUANTILE:.0%} to {bm.UPPER_QUANTILE:.0%} interval",
 )
 ax_be.plot(positions, results["c"], "x", color="black", markersize=4, label="c of the run config")
 ax_be.axhline(0, color="grey", linewidth=0.8)
@@ -445,7 +445,7 @@ print(sector_table.round({"pooled_BE": 2, "median_BE": 2}).to_string(index=False
 # The results are compared with the literature, not replicated. The notebook cites no
 # figure from the papers: a number would need its page or table checked against the paper.
 # The differences below are those of the studies' published designs, stated from general
-# knowledge; they are not checked against the papers here, and the notebook cites no figure.
+# knowledge; they are not checked against the papers here.
 #
 # - Gatev, Goetzmann and Rouwenhorst (2006). Universe: US stocks, matched by price distance.
 #   Period: a long sample that ends long before this one. Formation rule: distance of
