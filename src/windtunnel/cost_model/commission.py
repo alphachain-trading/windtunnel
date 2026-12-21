@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from decimal import Decimal
+from fractions import Fraction
 from typing import Protocol
 
 from windtunnel.kernel import CostKind, ParamValue
@@ -26,13 +27,18 @@ class Commission(Protocol):
         """
         ...
 
-    def commission_lines(self, quantity: int, fill_price: Decimal) -> Mapping[CostKind, Decimal]:
+    def commission_lines(
+        self, quantity: Fraction, fill_price: Fraction
+    ) -> Mapping[CostKind, Decimal]:
         """Each commission line of a fill of signed `quantity` at `fill_price`, as a cost
         at scale 2, rounded and >= 0.
 
         Pure: it needs no kernel `Fill`, so Portfolio accounting calls it with a booked
-        fill's values and the pre-trade cost estimate with hypothetical ones. The fill
-        price is the price after slippage. `quantity` is never zero (`ValueError`).
-        `CostKind.BORROW` is not a commission line; a line of amount 0 is not booked.
+        fill's values and the pre-trade cost estimate with hypothetical ones. Quantity and
+        price are in the units the fees apply to: Portfolio accounting passes point-in-time
+        units (`SplitFactors.point_in_time`, a fractional quantity included), the cost
+        estimate split-adjusted ones (ADR 0001, Point-in-time units). The fill price is the
+        price after slippage. `quantity` is never zero (`ValueError`). `CostKind.BORROW` is
+        not a commission line; a line of amount 0 is not booked.
         """
         ...

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
-from decimal import ROUND_HALF_EVEN, Decimal, Inexact, localcontext
+from collections.abc import Mapping
+from decimal import Decimal
+from fractions import Fraction
 from typing import Final
 
 from windtunnel.kernel import (
@@ -38,23 +38,17 @@ def _decimal_params(params: Mapping[str, ParamValue]) -> dict[str, Decimal]:
     return values
 
 
-@contextmanager
-def _exact() -> Iterator[None]:
-    # The formulas are products of finite decimals: exact, or the run fails; nothing is
-    # rounded before each line is rounded to the cent (decision 3 on #57).
-    with localcontext() as context:
-        context.traps[Inexact] = True
-        yield
-
-
-def _cent(amount: Decimal) -> Decimal:
-    return amount.quantize(CASH_QUANTUM, rounding=ROUND_HALF_EVEN)
+def _cent(amount: Fraction) -> Decimal:
+    # The formulas are exact in `Fraction`; nothing is rounded before each line is rounded
+    # to the cent (decision 3 on #57). `round` on a Fraction rounds half to even.
+    return round(amount * 100) * CASH_QUANTUM
 
 
 class IbkrFixed:
     """Implements `Commission`: brokerage plus the regulatory fees passed through.
 
-    With q the fill quantity and v = |q| * fill price (after slippage, exact):
+    With q the fill quantity and v = |q| * fill price (after slippage, exact), in the
+    units the caller passes (ADR 0001, Point-in-time units):
     brokerage `min(max(per_share * |q|, min_per_order), max_pct_of_trade_value * v)`,
     so the cap wins over the minimum; SEC fee `sec_fee_rate_on_sale_value * v` and FINRA
     TAF `min(taf_rate_per_share_sold * |q|, taf_max_per_trade)` on sells only; CAT fee
@@ -68,29 +62,30 @@ class IbkrFixed:
 
     def __init__(self, params: Mapping[str, ParamValue]) -> None:
         values = _decimal_params(params)
-        self._per_share = values["per_share"]
-        self._min_per_order = values["min_per_order"]
-        self._max_pct_of_trade_value = values["max_pct_of_trade_value"]
-        self._sec_fee_rate = values["sec_fee_rate_on_sale_value"]
-        self._taf_rate = values["taf_rate_per_share_sold"]
-        self._taf_max = values["taf_max_per_trade"]
-        self._cat_rate = values["cat_rate_per_share"]
+        self._per_share = Fraction(values["per_share"])
+        self._min_per_order = Fraction(values["min_per_order"])
+        self._max_pct_of_trade_value = Fraction(values["max_pct_of_trade_value"])
+        self._sec_fee_rate = Fraction(values["sec_fee_rate_on_sale_value"])
+        self._taf_rate = Fraction(values["taf_rate_per_share_sold"])
+        self._taf_max = Fraction(values["taf_max_per_trade"])
+        self._cat_rate = Fraction(values["cat_rate_per_share"])
 
-    def commission_lines(self, quantity: int, fill_price: Decimal) -> Mapping[CostKind, Decimal]:
+    def commission_lines(
+        self, quantity: Fraction, fill_price: Fraction
+    ) -> Mapping[CostKind, Decimal]:
         if quantity == 0:
             raise ValueError("a fill quantity is never zero")
-        shares = Decimal(abs(quantity))
+        shares = abs(quantity)
         sell = quantity < 0
-        zero = Decimal(0)
-        with _exact():
-            value = shares * fill_price
-            brokerage = min(
-                max(self._per_share * shares, self._min_per_order),
-                self._max_pct_of_trade_value * value,
-            )
-            sec_fee = self._sec_fee_rate * value if sell else zero
-            finra_taf = min(self._taf_rate * shares, self._taf_max) if sell else zero
-            cat_fee = self._cat_rate * shares
+        zero = Fraction(0)
+        value = shares * fill_price
+        brokerage = min(
+            max(self._per_share * shares, self._min_per_order),
+            self._max_pct_of_trade_value * value,
+        )
+        sec_fee = self._sec_fee_rate * value if sell else zero
+        finra_taf = min(self._taf_rate * shares, self._taf_max) if sell else zero
+        cat_fee = self._cat_rate * shares
         return {
             CostKind.BROKERAGE: _cent(brokerage),
             CostKind.SEC_FEE: _cent(sec_fee),

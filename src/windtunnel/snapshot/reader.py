@@ -20,6 +20,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from windtunnel.kernel import Instrument, Session, SplitFactors
 from windtunnel.snapshot import schema
 from windtunnel.snapshot.data_quality import DataQualityReport, report_from_json
 from windtunnel.snapshot.errors import SnapshotError, SnapshotNotFoundError
@@ -46,6 +47,14 @@ class Snapshot:
     splits: pa.Table
     instruments: pa.Table
     calendar: pa.Table
+
+    def split_factors(self) -> SplitFactors:
+        """The cumulative split factors of every split in the snapshot (ADR 0001,
+        Point-in-time units)."""
+        return SplitFactors(
+            (Instrument(row["instrument"]), Session(row["ex_session"]), row["ratio"])
+            for row in self.splits.to_pylist()
+        )
 
 
 def read_snapshot(store: Path, snapshot_id: str) -> Snapshot:

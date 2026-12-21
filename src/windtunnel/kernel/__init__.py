@@ -58,6 +58,7 @@ from windtunnel.kernel.run_result import (
     RunResult,
 )
 from windtunnel.kernel.session import Session
+from windtunnel.kernel.split_factors import SplitFactors
 from windtunnel.kernel.trace import (
     TraceFieldType,
     TraceSchema,
@@ -114,6 +115,7 @@ __all__ = [
     "RunResult",
     "Session",
     "SourceKind",
+    "SplitFactors",
     "StrategyEntry",
     "TraceFieldType",
     "TraceSchema",

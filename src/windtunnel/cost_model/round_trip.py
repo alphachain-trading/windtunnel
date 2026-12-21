@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 
 from windtunnel.cost_model.borrow import Borrow
 from windtunnel.cost_model.commission import Commission
@@ -53,14 +54,18 @@ def round_trip_cost(
     lines of the fills. Slippage is the sum of |q| * |fill price - reference price|,
     exact at scale 6 and never rounded; it is no cost line, the booked fills hold it.
     Borrow is one `borrow.borrow` call over the sum of |q| * entry reference price of the
-    short legs.
+    short legs. Quantities and prices are split-adjusted: the commission is called without
+    the cumulative split factor, so the estimate depends on no later split (ADR 0001,
+    Point-in-time units).
 
     Known limit: Portfolio accounting books borrow per mark-to-market interval at each
     interval's mark, rounded per interval (ADR 0004, Costs). The single call here equals
     it exactly only when the short mark is constant over the holding period and each
     daily amount is a whole number of cents. Commission and slippage equal the booked
     amounts for an order that is neither netted nor crossed with another strategy's
-    (commission is per net order); this holds with one strategy per run.
+    (commission is per net order); this holds with one strategy per run. Before an
+    instrument's last split the commission differs from the booked one, which Portfolio
+    accounting computes in point-in-time units (ADR 0001, Consequences).
     """
     commission_total = Decimal(0)
     slippage_total = Decimal(0)
@@ -75,7 +80,8 @@ def round_trip_cost(
         ):
             fill_price = slippage.fill_price(quantity, reference_price)
             commission_total += sum(
-                commission.commission_lines(quantity, fill_price).values(), Decimal(0)
+                commission.commission_lines(Fraction(quantity), Fraction(fill_price)).values(),
+                Decimal(0),
             )
             slippage_total += abs(quantity) * abs(fill_price - reference_price)
         if leg.quantity < 0:

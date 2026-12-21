@@ -24,7 +24,15 @@ import numpy.typing as npt
 
 from windtunnel.analysis import EquityCurveRow, TradeRow
 from windtunnel.components.commission import IbkrFixed
-from windtunnel.kernel import CostKind, FateKind, Instrument, Lifecycle, ResultTables, Session
+from windtunnel.kernel import (
+    CostKind,
+    FateKind,
+    Instrument,
+    Lifecycle,
+    ResultTables,
+    Session,
+    SplitFactors,
+)
 
 BPS = Decimal(10_000)
 # The percentiles of the bootstrap: the lower one is the bound of the one-sided test, with
@@ -103,21 +111,32 @@ def monthly_series(
     return MonthlySeries(months, tuple(g), tuple(n_by_month.get(m, Decimal(0)) for m in months))
 
 
-def commission_cost(tables: ResultTables, commission: IbkrFixed) -> Decimal:
-    """C: the commission of every fill of the run under `commission`, at the fill price."""
+def commission_cost(
+    tables: ResultTables, commission: IbkrFixed, split_factors: SplitFactors
+) -> Decimal:
+    """C: the commission of every fill of the run under `commission`, at the fill price, in
+    point-in-time units (quantity / F, price * F) as Portfolio accounting books it.
+    `split_factors` come from the run's snapshot."""
     return sum(
         (
-            sum(commission.commission_lines(f.quantity, f.fill_price).values(), Decimal(0))
+            sum(
+                commission.commission_lines(
+                    *split_factors.point_in_time(f.instrument, f.session, f.quantity, f.fill_price)
+                ).values(),
+                Decimal(0),
+            )
             for f in tables.fills
         ),
         Decimal(0),
     )
 
 
-def commission_bps(tables: ResultTables, commission: IbkrFixed) -> Decimal:
+def commission_bps(
+    tables: ResultTables, commission: IbkrFixed, split_factors: SplitFactors
+) -> Decimal:
     """c_comm: the commission of the run's fills divided by its traded notional, in basis
     points."""
-    return commission_cost(tables, commission) / traded_notional(tables) * BPS
+    return commission_cost(tables, commission, split_factors) / traded_notional(tables) * BPS
 
 
 def breakeven_bps(g: Decimal, n: Decimal) -> Decimal:
@@ -228,13 +247,14 @@ def cost_check(
     g: Decimal,
     cost_net_pnl: Decimal,
     commission: IbkrFixed,
+    split_factors: SplitFactors,
     slippage_bps: Decimal,
 ) -> CostCheck:
     """Compare the run with costs against G - c * N with c = c_comm + c_slip."""
     n = traded_notional(zero)
     n_terminal = terminal_notional(zero)
-    c_total = commission_cost(zero, commission)
-    c_commission_bps = commission_bps(zero, commission)
+    c_total = commission_cost(zero, commission, split_factors)
+    c_commission_bps = commission_bps(zero, commission, split_factors)
     c_bps = c_commission_bps + slippage_bps
     predicted = g - c_bps / BPS * n
     gap = cost_net_pnl - predicted

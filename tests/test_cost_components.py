@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
 import pytest
@@ -30,8 +31,8 @@ IBKR_PARAMS = {
 }
 
 
-def lines(params: dict[str, str], quantity: int, price: str) -> dict[CostKind, Decimal]:
-    return dict(IbkrFixed(params).commission_lines(quantity, Decimal(price)))
+def lines(params: dict[str, str], quantity: int | Fraction, price: str) -> dict[CostKind, Decimal]:
+    return dict(IbkrFixed(params).commission_lines(Fraction(quantity), Fraction(price)))
 
 
 @dataclass(frozen=True)
@@ -70,7 +71,13 @@ class TestIbkrFixed:
 
     def test_a_zero_quantity_is_refused(self) -> None:
         with pytest.raises(ValueError, match="never zero"):
-            IbkrFixed(IBKR_PARAMS).commission_lines(0, Decimal("25.00"))
+            IbkrFixed(IBKR_PARAMS).commission_lines(Fraction(0), Fraction("25.00"))
+
+    def test_a_fractional_quantity_is_charged_exactly(self) -> None:
+        # Point-in-time quantities may be fractional (ADR 0001, Point-in-time units).
+        # 1001.2 * 0.005 = 5.006 -> 5.01. Truncating or rounding the quantity to 1001
+        # first gives 5.005 -> half-even 5.00.
+        assert lines(IBKR_PARAMS, Fraction("1001.2"), "25.00")[B] == Decimal("5.01")
 
     def test_the_cap_wins_over_the_minimum(self) -> None:
         # 100 * 0.005 = 0.50 -> minimum 1.00; cap 0.01 * 50.00 = 0.50 -> 0.50
