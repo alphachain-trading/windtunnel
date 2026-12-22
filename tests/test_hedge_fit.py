@@ -154,6 +154,40 @@ def test_pca_with_a_zero_second_leg_component_has_no_fit() -> None:
     assert ols is not None and ols.hedge_ratio == 0.0
 
 
+# The tolerance tol = max(n, 2) · eps of `pca_hedge_ratio`, 4 · eps for these four rows. The
+# two cases below perturb the exact ones above by a few eps, so the computed quantity is
+# nonzero only by rounding and inside tol; each asserts that precondition, since it depends
+# on LAPACK. An exact comparison (σ₁ - σ₂ < 0, v₂ == 0) would fit them.
+TOLERANCE_4: Final = 4 * float(np.finfo(np.float64).eps)
+
+
+def svd_of(levels: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    centred = levels - levels.mean(axis=0)
+    _, singular_values, components = np.linalg.svd(centred, full_matrices=False)
+    return singular_values, components
+
+
+def test_pca_with_singular_values_equal_up_to_rounding_has_no_fit() -> None:
+    # The non-unique case with B scaled by 1 + 2 eps: σ₁ - σ₂ > 0, but within tol · σ₁; the
+    # computed first component is (0, ±1), so an exact check would give β 0.
+    eps = float(np.finfo(np.float64).eps)
+    levels = np.column_stack([[1.0, -1.0, 1.0, -1.0], (1 + 2 * eps) * np.array([1.0, 1, -1, -1])])
+    singular_values = svd_of(levels)[0]
+    assert 0 < singular_values[0] - singular_values[1] <= TOLERANCE_4 * singular_values[0]
+    assert fit_hedge(levels, ALL, PCA, LEVELS, 4) is None
+
+
+def test_pca_with_a_second_leg_component_of_rounding_size_has_no_fit() -> None:
+    # The zero-component case with leg 2 scaled to 0.01 and 2 eps · A added: a covariance of
+    # the order of eps puts |v₂| at about eps, within tol; an exact check would give β ~ 1e16.
+    eps = float(np.finfo(np.float64).eps)
+    a = np.array([1.0, -1.0, 1.0, -1.0])
+    levels = np.column_stack([2 * a, 0.01 * np.array([1.0, 1, -1, -1]) + 2 * eps * a])
+    second_leg_component = abs(svd_of(levels)[1][0, 1])
+    assert 0 < second_leg_component <= TOLERANCE_4
+    assert fit_hedge(levels, ALL, PCA, LEVELS, 4) is None
+
+
 def test_pca_keeps_the_sign_of_a_negative_hedge_ratio() -> None:
     # Rows t · (-2, 1) + n · (1, 2), t and n as above, (1, 2) orthogonal to (-2, 1): the
     # first principal component is (-2, 1), so β = -2, not flipped to +2.

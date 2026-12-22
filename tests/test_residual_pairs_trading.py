@@ -753,6 +753,25 @@ def test_min_history_covers_hedge_min_observations(data_root: Path) -> None:
     )
 
 
+def test_min_history_under_returns_counts_the_level_before_the_first_return(
+    data_root: Path,
+) -> None:
+    # As above under "returns" (#413): hedge lookback 6, the bound factor_model.lookback,
+    # and min_observations 5 returns need 6 valid levels, so min_history = max(4 + 1, 6) = 6;
+    # a min_history from the 5 returns alone would let this history of 5 sessions run.
+    returns_hedge = hedge(fit_on="returns", lookback=6, min_observations=5)
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
+    assert_fails_without_run_result(
+        config(snapshot_id, day(19), params(hedge=returns_hedge), history_start=day(9)),
+        data_root,
+        RunError,
+        re.escape(
+            "[history_start, period_start] = [2026-03-09, 2026-03-13] holds 5 sessions, "
+            "the strategy needs min_history 6"
+        ),
+    )
+
+
 def test_a_history_of_min_history_sessions_runs(data_root: Path) -> None:
     snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
     run_config = config(snapshot_id, day(19), params(hedge=HEDGE_6), history_start=day(6))
