@@ -549,6 +549,16 @@ the fitted constant and the loadings times the factor returns. Industry synonyms
 idiosyncratic return, specific return.
 _Avoid_: residual (unqualified), residual level
 
+**Level**:
+The value per session from which a pair strategy forms its spread, one series per leg: in
+`PairsTrading` the log of the leg's total-return index, in `ResidualPairsTrading` its
+cumulative residual return. The returns of a level are its changes between consecutive
+sessions valid for the pair, one multi-session change over invalid sessions: log total
+returns and residual returns. The `hedge` fit estimates the hedge ratio on levels or on
+their returns (`fit_on`); the spread, its mean and standard deviation and the z-score are
+always in levels.
+_Avoid_: price (for a level), cumulative return (unqualified)
+
 **Exit**:
 A strategy's rule for closing an intent, e.g. a z-score crossing its exit threshold or a
 time stop; it emits a `close`.
