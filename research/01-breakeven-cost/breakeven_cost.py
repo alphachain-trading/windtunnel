@@ -373,7 +373,48 @@ fig.suptitle("Breakeven cost across the grid")
 fig  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# ## 5. Check with costs
+# ## 5. By factor fit and cointegration filter (post hoc)
+#
+# This section is post hoc and descriptive. It is not part of the pre-registration, and it
+# runs no test. The chart groups the BE of the valid run configs by the factor fit (wls,
+# ols) and the cointegration filter (`max_p_value` 1.0, which admits every pair, and 0.05).
+# Each dot is one run config; the bar is the group median. The cell prints the medians.
+
+# %%
+point_of = {s.label: s.point for s in valid}
+groups = [
+    (factor_kind, max_p_value)
+    for max_p_value in bs.MAX_P_VALUES[::-1]
+    for factor_kind in bs.FACTOR_KINDS
+]
+group_be = {
+    group: [
+        be
+        for label, be in zip(results["label"], results["BE"], strict=True)
+        if (point_of[label].factor_kind, point_of[label].max_p_value) == group
+    ]
+    for group in groups
+}
+for (factor_kind, max_p_value), values in group_be.items():
+    print(
+        f"{factor_kind}, max_p_value {max_p_value}: median BE {median(values):.2f} bps "
+        f"({len(values)} run configs)"
+    )
+
+fig = Figure(figsize=(7, 5), layout="constrained")
+ax = fig.subplots()
+for position, group in enumerate(groups):
+    values = group_be[group]
+    ax.plot([position] * len(values), values, "o", markersize=4, alpha=0.6, color="C0")
+    ax.hlines(median(values), position - 0.25, position + 0.25, color="black", linewidth=1.5)
+ax.axhline(0, color="grey", linewidth=0.8)
+ax.set_xticks(range(len(groups)), [f"{f}\nmax_p_value {p}" for f, p in groups])
+ax.set_ylabel("BE (basis points, one way)")
+ax.set_title("BE by factor fit and cointegration filter (post hoc, descriptive)")
+fig  # noqa: B018  # the cell's output in Jupyter
+
+# %% [markdown]
+# ## 6. Check with costs
 #
 # One reference run config ran a second time with the base commission and a constant
 # slippage. Its fills must equal those of the run at zero cost, because costs do not enter
@@ -414,7 +455,7 @@ split_text = (
 print(f"G split: {split_text}")
 
 # %% [markdown]
-# ## 6. Per sector
+# ## 7. Per sector
 #
 # The table has one row per sector. The pooled BE is the sum of the sector's trade PnL over
 # all valid run configs divided by the sum of the sector's traded notional, so run configs
@@ -450,7 +491,7 @@ require(n_difference == 0, "the sector notionals do not add up to N")
 print(sector_table.round({"pooled_BE": 2, "median_BE": 2}).to_string(index=False))
 
 # %% [markdown]
-# ## 7. Literature
+# ## 8. Literature
 #
 # The results are compared with the literature, not replicated. The notebook cites no
 # figure from the papers: a number would need its page or table checked against the paper.
@@ -475,7 +516,7 @@ print(sector_table.round({"pooled_BE": 2, "median_BE": 2}).to_string(index=False
 #   schedule; the result is the breakeven cost.
 
 # %% [markdown]
-# ## 8. Caveats
+# ## 9. Caveats
 #
 # - The universe consists of stocks still listed when the snapshot was built, so survivors
 #   are overrepresented. Findings are comparisons between run configs, not absolute
@@ -497,4 +538,5 @@ print(sector_table.round({"pooled_BE": 2, "median_BE": 2}).to_string(index=False
 #   the run configs was 2.74 bps. The runs read here charge commission in point-in-time
 #   units (https://github.com/alphachain-trading/windtunnel/issues/408); the fills are
 #   the same, so only c_comm and c change.
-# - Yahoo data is for personal use only: do not share the snapshot or the figures.
+# - Yahoo data is for personal use only: do not share the snapshot or price data. The notebook
+#   shows only aggregated results.
