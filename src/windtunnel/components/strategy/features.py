@@ -6,27 +6,32 @@ strategies compose them explicitly in `refit` and `decide`.
 
 The total-return index (glossary: Total return; D3 on #19; #192) is one of them.
 
-The level fit estimates the hedge ratio β by OLS with intercept of the first leg's level on
-the second's, and the mean and sample standard deviation of the spread s = level₁ - β ·
-level₂ over the valid sessions of a window (D1 on #18; D2, D8 on #161). The moments of a
-z-score are those of the spread at the valid sessions of a window: `"rolling"` mean and
-sample standard deviation (ddof 1); `"ewm"` the weighted mean and the weighted variance with
-the reliability-weight correction V1² / (V1² - V2) and weights 0.5^(age / `half_life`), age
-in calendar sessions to the window's last session (D12, D13 on #212).
+The level fit estimates the hedge ratio β of a window and the mean and sample standard
+deviation of the spread s = level₁ - β · level₂ over its valid sessions (D1 on #18; D2, D8
+on #161). β comes from one of four estimators (#413): OLS with intercept of the first leg on
+the second, or the first principal component of both legs, each fitted on the levels or on
+their returns (glossary: Level). The spread and its moments are in levels in all four.
+The moments of a z-score are those of the spread at the valid sessions of a window:
+`"rolling"` mean and sample standard deviation (ddof 1); `"ewm"` the weighted mean and the
+weighted variance with the reliability-weight correction V1² / (V1² - V2) and weights
+0.5^(age / `half_life`), age in calendar sessions to the window's last session (D12, D13 on
+#212).
 
 The Engle-Granger test (#318; Engle and Granger 1987) tests the spread of the level fit for
 a unit root: the augmented Dickey-Fuller statistic of the demeaned spread, without constant
 and with a fixed number of lags, and its p-value from MacKinnon's (1994) response surface
 for two variables and a constant. Both come from statsmodels' building blocks (`adfuller`,
-`mackinnonp`), the algorithm of its `coint`; the level fit is windtunnel's own, so the
-tested spread is the traded one.
+`mackinnonp`), the algorithm of its `coint`. Its level fit is windtunnel's own OLS fit on
+levels, so the tested spread is the traded one only under that hedge (`"ols"` on
+`"levels"`); under another, the test still runs on its own OLS level fit.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, fields
-from typing import NewType
+from enum import StrEnum
+from typing import NewType, assert_never
 
 import numpy as np
 from numpy.typing import NDArray
@@ -436,39 +441,111 @@ def cumulative_residual_returns(
 @dataclass(frozen=True, slots=True)
 class LevelFit:
     """A valid level fit: the hedge ratio and the spread's mean and sample standard
-    deviation (D6 on #161)."""
+    deviation, in levels whatever series the hedge ratio was fitted on (D6 on #161; #413)."""
 
     hedge_ratio: float
     mean: float
     standard_deviation: float
 
 
+class HedgeKind(StrEnum):
+    """The estimator of the hedge ratio, the `hedge` group's `kind` (#413)."""
+
+    # OLS with intercept of the first leg on the second.
+    OLS = "ols"
+    # The first principal component of both legs, centred.
+    PCA = "pca"
+
+
+class FitOn(StrEnum):
+    """The series the hedge ratio is fitted on, the `hedge` group's `fit_on` (#413;
+    glossary: Level)."""
+
+    LEVELS = "levels"
+    # The changes of the levels between consecutive valid sessions, one multi-session
+    # change over invalid ones.
+    RETURNS = "returns"
+
+
 def fit_levels(
     levels: NDArray[np.float64], valid: NDArray[np.bool_], min_observations: int
 ) -> LevelFit | None:
-    """The level fit of a window, or None if the fit is invalid (D2, D8 on #161).
+    """The level fit of a window by OLS on levels (`fit_hedge` with `"ols"` on `"levels"`),
+    or None if the fit is invalid (D2, D8 on #161)."""
+    return fit_hedge(levels, valid, HedgeKind.OLS, FitOn.LEVELS, min_observations)
+
+
+def fit_hedge(
+    levels: NDArray[np.float64],
+    valid: NDArray[np.bool_],
+    kind: HedgeKind,
+    fit_on: FitOn,
+    min_observations: int,
+) -> LevelFit | None:
+    """The level fit of a window with the hedge ratio of the estimator `kind` fitted on
+    `fit_on`, or None if the fit is invalid (D2, D8 on #161; #413).
 
     `levels` holds one row per session and one column per leg (first, second), `valid`
-    the sessions to use. Pure: OLS, mean and standard deviation use only the valid
-    sessions (pairwise deletion). Invalid with fewer than `min_observations` of them, if
-    a leg's valid levels are all equal (detected on the inputs, since the mean of equal
-    floats need not equal them) or if the spread's standard deviation is 0.
+    the sessions to use. Pure: only the valid sessions are used (pairwise deletion). Under
+    `"returns"` the observations are the changes between consecutive valid sessions, one
+    multi-session change over invalid ones, so n valid levels give n - 1 returns. Invalid
+    with fewer than `min_observations` observations, if a leg's observations are all equal
+    (detected on the inputs, since the mean of equal floats need not equal them), if the
+    estimator has no hedge ratio (`pca_hedge_ratio`), or if the spread's standard deviation
+    is 0. The spread's mean and standard deviation are those of the valid levels.
     """
     rows = levels[valid]
-    if len(rows) < min_observations:
+    match fit_on:
+        case FitOn.LEVELS:
+            observations = rows
+        case FitOn.RETURNS:
+            observations = np.diff(rows, axis=0)
+        case _:
+            assert_never(fit_on)
+    if len(observations) < min_observations:
         return None
-    first, second = rows[:, 0], rows[:, 1]
+    first, second = observations[:, 0], observations[:, 1]
     if np.ptp(first) == 0:
         return None
     if np.ptp(second) == 0:
         return None
-    dx = second - second.mean()
-    hedge_ratio = float(dx @ (first - first.mean()) / (dx @ dx))
-    spread = first - hedge_ratio * second
+    hedge_ratio: float | None
+    match kind:
+        case HedgeKind.OLS:
+            dx = second - second.mean()
+            hedge_ratio = float(dx @ (first - first.mean()) / (dx @ dx))
+        case HedgeKind.PCA:
+            hedge_ratio = pca_hedge_ratio(observations)
+        case _:
+            assert_never(kind)
+    if hedge_ratio is None:
+        return None
+    spread = rows[:, 0] - hedge_ratio * rows[:, 1]
     standard_deviation = float(spread.std(ddof=1))
     if standard_deviation == 0:
         return None
     return LevelFit(hedge_ratio, float(spread.mean()), standard_deviation)
+
+
+def pca_hedge_ratio(observations: NDArray[np.float64]) -> float | None:
+    """The hedge ratio v₁ / v₂ of the first principal component v of the centred
+    observations (one row each, one column per leg), from the singular value decomposition,
+    or None if there is none (#413).
+
+    None if the first component is not unique, σ₁ - σ₂ <= tol · σ₁, or the second leg's
+    component is zero, |v₂| <= tol, with tol = max(n, 2) · eps for n observations: numpy's
+    default rank tolerance (`matrix_rank`, `lstsq` with `rcond=None`). There is no bound on
+    |β|. The caller has checked that neither leg is constant."""
+    centred = observations - observations.mean(axis=0)
+    _, singular_values, components = np.linalg.svd(centred, full_matrices=False)
+    tolerance = max(len(observations), 2) * float(np.finfo(np.float64).eps)
+    first, second = float(singular_values[0]), float(singular_values[1])
+    if first - second <= tolerance * first:
+        return None
+    v1, v2 = float(components[0, 0]), float(components[0, 1])
+    if abs(v2) <= tolerance:
+        return None
+    return v1 / v2
 
 
 @dataclass(frozen=True, slots=True)
