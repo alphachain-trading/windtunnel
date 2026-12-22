@@ -467,14 +467,6 @@ class FitOn(StrEnum):
     RETURNS = "returns"
 
 
-def fit_levels(
-    levels: NDArray[np.float64], valid: NDArray[np.bool_], min_observations: int
-) -> LevelFit | None:
-    """The level fit of a window by OLS on levels (`fit_hedge` with `"ols"` on `"levels"`),
-    or None if the fit is invalid (D2, D8 on #161)."""
-    return fit_hedge(levels, valid, HedgeKind.OLS, FitOn.LEVELS, min_observations)
-
-
 def fit_hedge(
     levels: NDArray[np.float64],
     valid: NDArray[np.bool_],
@@ -569,7 +561,7 @@ def engle_granger(
     levels: NDArray[np.float64], valid: NDArray[np.bool_], lags: int, min_observations: int
 ) -> CointegrationTest | None:
     """The Engle-Granger test of the first leg's level against the second's over a window, or
-    None if its level fit (`fit_levels`) is invalid (#318).
+    None if its level fit (`fit_hedge` with `"ols"` on `"levels"`) is invalid (#318).
 
     `levels` holds one row per session and one column per leg (first, second), `valid` the
     sessions to use. Step 1 is the level fit: OLS with intercept of the first leg on the
@@ -581,7 +573,7 @@ def engle_granger(
     The caller keeps `min_observations` at least 2 · `lags` + 3: below that, the regression
     has no degrees of freedom and statsmodels raises.
     """
-    fit = fit_levels(levels, valid, min_observations)
+    fit = fit_hedge(levels, valid, HedgeKind.OLS, FitOn.LEVELS, min_observations)
     if fit is None:
         return None
     rows = levels[valid]

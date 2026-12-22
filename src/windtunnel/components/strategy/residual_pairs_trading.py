@@ -36,10 +36,15 @@ the hedge window: the last `hedge.lookback` calendar sessions, one more under `"
 ending at the refit session; its hedge ratio comes from the `hedge` group's estimator on the
 levels or on their returns, the residual returns (#413). Under `"engle_granger"` the
 Engle-Granger test (module `features`) runs on its own OLS fit of the levels in that window:
-it tests the traded spread only under `"ols"` on `"levels"`, and the pair selection does not
-depend on `kind` or `fit_on`. The first leg of a candidate
-pair is the instrument listed earlier in `eligible`, the test is run once, in that
-orientation, with `lags` lagged differences and MacKinnon's (1994) asymptotic p-value.
+it tests the traded spread only under `"ols"` on `"levels"`. The selection does not depend on
+`kind`, and on `fit_on` only through that window and its valid levels: under `"returns"` the
+window spans one session more and the test needs `hedge.min_observations` + 1 valid levels.
+The same window in sessions and the same valid levels required select the same pairs in all
+four combinations. A selected pair's own level fit, under the
+`hedge` group's estimator, can be invalid outside `"ols"` on `"levels"`; that pair then gets
+no fitted state. The first leg of a candidate pair is the instrument listed earlier in
+`eligible`, the test is run once, in that orientation, with `lags` lagged differences and
+MacKinnon's (1994) asymptotic p-value.
 Those cumulative residual returns keep the factor window's origin (D6, D14 on #212; D2 on
 #214). The level fit, the spread, the moments and the z-score are feature functions (module
 `features`; ADR 0010), composed by the pair signal for every `z_score` kind; the decisions
@@ -166,7 +171,6 @@ from windtunnel.components.strategy.features import (
     FactorModelFit,
     Fit,
     FitOn,
-    HedgeKind,
     LevelFit,
     cumulative_residual_returns,
     decay_weights,
@@ -981,20 +985,12 @@ class ResidualPairsTrading:
                 # One fitted state per selected pair, all on this refit's factor state; an empty
                 # selection is adopted (D8 on #318).
                 fitted: dict[int, _FittedState] = {}
-                ols_on_levels = (self._hedge.kind, self._hedge.fit_on) == (
-                    HedgeKind.OLS,
-                    FitOn.LEVELS,
-                )
                 for k in select(tests, max_p_value, max_pairs):
-                    test = tests[k]
-                    # `select` passes only pairs with a test.
-                    assert test is not None
+                    # `select` passes only pairs with a test, so only pairs with levels.
                     candidate = group.candidates[k]
-                    # Under "ols" on "levels" the test's level fit is the hedge's; otherwise a
-                    # selected pair without a valid level fit gets no fitted state (#413).
-                    level_fit = (
-                        test.level_fit if ols_on_levels else self._level_fit(levels[candidate])
-                    )
+                    # Under "ols" on "levels" this is the test's level fit; under another
+                    # estimator it can be invalid, and the pair gets no fitted state (#413).
+                    level_fit = self._level_fit(levels[candidate])
                     if level_fit is None:
                         continue
                     fitted[k] = self._fitted_state(
