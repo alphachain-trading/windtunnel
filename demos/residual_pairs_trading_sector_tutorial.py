@@ -114,7 +114,12 @@ PAIR_SELECTION: dict[str, ParamValue] = {
 # The window of the hedge fit and of the test: long enough that the test reliably finds a
 # spread that reverts within a few days (power table in cell 3). A fit needs nearly the
 # whole window.
-HEDGE: dict[str, ParamValue] = {"kind": "ols", "lookback": 126, "min_observations": 125}
+HEDGE: dict[str, ParamValue] = {
+    "kind": "ols",
+    "fit_on": "levels",
+    "lookback": 126,
+    "min_observations": 125,
+}
 
 # ---- Eligibility windows -----------------------------------------------------------------
 # A first or last session narrows an instrument's window of taking part in the fits and

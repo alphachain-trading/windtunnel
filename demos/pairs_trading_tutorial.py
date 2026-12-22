@@ -84,7 +84,12 @@ PERIOD_END = Session(date(2025, 12, 31))
 # ---- Hedge and z-score -------------------------------------------------------------------
 # The window of the hedge fit, about a year of sessions, and the fewest valid sessions a
 # refit needs: nearly the whole window. Chosen by trying.
-HEDGE: dict[str, ParamValue] = {"kind": "ols", "lookback": 252, "min_observations": 250}
+HEDGE: dict[str, ParamValue] = {
+    "kind": "ols",
+    "fit_on": "levels",
+    "lookback": 252,
+    "min_observations": 250,
+}
 # The mean and standard deviation of the spread over the last sessions, about half a year,
 # instead of those of the fit; a decision needs nearly the whole window. Chosen by trying.
 Z_SCORE: dict[str, ParamValue] = {"kind": "rolling", "lookback": 126, "min_observations": 125}

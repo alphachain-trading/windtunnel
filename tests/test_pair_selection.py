@@ -118,7 +118,7 @@ def params(**changes: Any) -> dict[str, Any]:
         },
         "sectors": [],
         "eligibility_windows": {"first_sessions": {}, "last_sessions": {}},
-        "hedge": {"kind": "ols", "lookback": 61, "min_observations": 40},
+        "hedge": {"kind": "ols", "fit_on": "levels", "lookback": 61, "min_observations": 40},
         "z_score": {"kind": "frozen"},
         "entry_conditions": [{"kind": "z_threshold", "entry_z": "1"}],
         "exit_z": "0",
@@ -624,12 +624,76 @@ def test_a_refit_without_a_testable_pair_is_not_adopted_and_keeps_the_previous_s
     closes["ZZ"][159:165] = np.nan
     closes["AA"][165:171] = np.nan
     closes["MM"][171:177] = np.nan
-    hedge = {"kind": "ols", "lookback": 61, "min_observations": 50}
+    hedge = {"kind": "ols", "fit_on": "levels", "lookback": 61, "min_observations": 50}
     traced = traced_run(tmp_path / "data", closes, params(hedge=hedge))
     model_params = replace(MODEL, hedge_min_observations=50)
     counts = assert_run_follows_the_model(traced, closes, model_params, 0.05)
     assert counts["not_adopted"] >= 3 and counts["adopted"] >= 10
     assert_not_adopted_refits_change_nothing(traced)
+
+
+# --- the hedge's kind and fit_on (#413) ------------------------------------------------------
+#
+# Every pair with a test is selected (max_p_value 1, max_pairs 3), so each has a level fit of
+# the `hedge` group. Its hedge ratio, mean and standard deviation equal the model's levels in
+# the hedge window under an independent estimator: OLS by `lstsq` on [1, second leg], PCA by
+# the eigenvector of the largest eigenvalue of `np.cov`; on the levels, or on their changes
+# between consecutive rows (sessions valid for the pair). ZZ has no bar on rows 120 and 121,
+# so the pairs with ZZ have a multi-session residual return there. The hedge window is 61
+# sessions in every combination: `lookback` 61 levels, or 60 returns; `min_observations` 40
+# levels, or 40 returns (41 levels for the Engle-Granger test). The pair selection does not
+# depend on the hedge: the `cointegration` records are those of "ols" on "levels".
+
+
+def independent_hedge_ratio(observations: NDArray[np.float64], kind: str) -> float:
+    if kind == "ols":
+        design = np.column_stack([np.ones(len(observations)), observations[:, 1]])
+        coefficients, *_ = np.linalg.lstsq(design, observations[:, 0], rcond=None)
+        return float(coefficients[1])
+    values, vectors = np.linalg.eigh(np.cov(observations.T))
+    first = vectors[:, int(np.argmax(values))]
+    return float(first[0] / first[1])
+
+
+def test_the_level_fit_follows_the_hedge_kind_and_fit_on(tmp_path: Path) -> None:
+    closes = {name: series.copy() for name, series in CLOSES.items()}
+    closes["ZZ"][120:122] = np.nan
+    ratios: dict[tuple[str, str], list[float]] = {}
+    cointegration: dict[tuple[str, str], tuple[dict[str, Any], ...]] = {}
+    for kind in ("ols", "pca"):
+        for fit_on in ("levels", "returns"):
+            lookback = 61 if fit_on == "levels" else 60
+            hedge = {"kind": kind, "fit_on": fit_on, "lookback": lookback, "min_observations": 40}
+            strategy_params = params(
+                hedge=hedge, pair_selection=selection(max_p_value="1.0", max_pairs=3)
+            )
+            traced = traced_run(tmp_path / f"{kind}-{fit_on}", closes, strategy_params)
+            model_params = replace(MODEL, hedge_min_observations=40 if fit_on == "levels" else 41)
+            seen = []
+            for record in traced.trace["fit"]:
+                model = model_refit(closes, SESSIONS.index(record["session"]), model_params)
+                if model is None:
+                    assert record["valid"] is False
+                    continue
+                pair = (record["first_leg"], record["second_leg"])
+                levels = model.hedge_levels[PAIRS.index(pair)]
+                if levels is None:
+                    assert record["hedge_ratio"] is None
+                    continue
+                observations = levels if fit_on == "levels" else np.diff(levels, axis=0)
+                beta = independent_hedge_ratio(observations, kind)
+                spread = levels[:, 0] - beta * levels[:, 1]
+                assert record["hedge_ratio"] == approx(beta)
+                assert record["mean"] == approx(float(spread.mean()))
+                assert record["standard_deviation"] == approx(float(spread.std(ddof=1)))
+                seen.append(beta)
+            assert len(seen) >= 30
+            ratios[kind, fit_on] = seen
+            cointegration[kind, fit_on] = traced.trace["cointegration"]
+    # The four combinations give four different fits, on the same pair selection.
+    assert len({tuple(r) for r in ratios.values()}) == 4
+    first, *others = cointegration.values()
+    assert all(rows == first for rows in others)
 
 
 def assert_not_adopted_refits_change_nothing(traced: Traced) -> None:
@@ -860,7 +924,7 @@ def test_pair_selection_parameters_are_refused_before_the_run_id(case: str) -> N
 
 def test_the_hedge_window_needs_two_lags_plus_three_levels() -> None:
     # lags 1: 2 * 1 + 3 = 5 is accepted, 4 is refused.
-    hedge = {"kind": "ols", "lookback": 61}
+    hedge = {"kind": "ols", "fit_on": "levels", "lookback": 61}
     normalize_run_config(config("a" * 64, params(hedge=hedge | {"min_observations": 5})))
     with pytest.raises(RunConfigError) as error:
         normalize_run_config(config("a" * 64, params(hedge=hedge | {"min_observations": 4})))
@@ -1020,7 +1084,7 @@ def test_the_constructed_pair_is_selected_at_most_refits(tmp_path: Path) -> None
         },
         "sectors": [],
         "eligibility_windows": {"first_sessions": {}, "last_sessions": {}},
-        "hedge": {"kind": "ols", "lookback": 126, "min_observations": 126},
+        "hedge": {"kind": "ols", "fit_on": "levels", "lookback": 126, "min_observations": 126},
         "z_score": {"kind": "frozen"},
         "entry_conditions": ({"kind": "z_threshold", "entry_z": "1.0"},),
         "exit_z": "0.0",

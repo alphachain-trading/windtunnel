@@ -291,7 +291,7 @@ def ols_factor_model(two_factors: bool = False, **changes: Any) -> dict[str, Any
 
 def hedge(**changes: Any) -> dict[str, Any]:
     # The factor window: lookback = factor_model.lookback + 1, the bound of D9 on #212.
-    return {"kind": "ols", "lookback": 7, "min_observations": 5} | changes
+    return {"kind": "ols", "fit_on": "levels", "lookback": 7, "min_observations": 5} | changes
 
 
 def params(two_factors: bool = False, **changes: Any) -> dict[str, Any]:
@@ -1163,7 +1163,7 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
         ),
         # The shared groups are routed through their parser (module `pair_signal`); their
         # own rules are tested in test_pairs_trading (D6 on #213).
-        ({"hedge": hedge(kind="pca")}, "hedge: kind must be one of ['ols'], got 'pca'"),
+        ({"hedge": hedge(kind="tls")}, "hedge: kind must be one of ['ols', 'pca'], got 'tls'"),
         (
             {"z_score": {"kind": "ewma"}},
             "z_score: kind must be one of ['frozen', 'rolling', 'ewm'], got 'ewma'",
@@ -1174,6 +1174,11 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
         (
             {"hedge": hedge(lookback=8)},
             "hedge: lookback must be <= factor_model.lookback + 1 (7), got 8",
+        ),
+        # Under "returns" the hedge window spans lookback + 1 sessions (#413).
+        (
+            {"hedge": hedge(fit_on="returns", lookback=7)},
+            'hedge: lookback must be <= factor_model.lookback under fit_on "returns" (6), got 7',
         ),
         # #286: the kind "ols" has the keys of "wls" without `half_life`, and the same checks.
         (

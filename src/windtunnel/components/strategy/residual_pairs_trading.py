@@ -31,9 +31,13 @@ returns of a pair start at 0 at the factor window's first session valid for the 
 so a pair's cumulative residual returns end at 0 at the anchor only where its mask equals the
 sector's in the window; under a `"frozen"` z-score the z-score at the anchor is then
 -mean/sd of the level fit. The level fit
-of a candidate pair runs on the cumulative residual returns in the hedge window: the last
-`hedge.lookback` calendar sessions, ending at the refit session. Under `"engle_granger"` the
-Engle-Granger test (module `features`) tests that same spread: the first leg of a candidate
+of a candidate pair runs on its levels (glossary: Level), the cumulative residual returns, in
+the hedge window: the last `hedge.lookback` calendar sessions, one more under `"returns"`,
+ending at the refit session; its hedge ratio comes from the `hedge` group's estimator on the
+levels or on their returns, the residual returns (#413). Under `"engle_granger"` the
+Engle-Granger test (module `features`) runs on its own OLS fit of the levels in that window:
+it tests the traded spread only under `"ols"` on `"levels"`, and the pair selection does not
+depend on `kind` or `fit_on`. The first leg of a candidate
 pair is the instrument listed earlier in `eligible`, the test is run once, in that
 orientation, with `lags` lagged differences and MacKinnon's (1994) asymptotic p-value.
 Those cumulative residual returns keep the factor window's origin (D6, D14 on #212; D2 on
@@ -161,13 +165,15 @@ from windtunnel.components.strategy.features import (
     CointegrationTest,
     FactorModelFit,
     Fit,
+    FitOn,
+    HedgeKind,
     LevelFit,
     cumulative_residual_returns,
     decay_weights,
     engle_granger,
     equal_weights,
     fit_factor_model,
-    fit_levels,
+    fit_hedge,
     log_returns,
     residual_returns,
     total_return_index,
@@ -290,12 +296,13 @@ def _parse(params: Mapping[str, ParamValue]) -> _Params:
     hedge = hedge_param(params["hedge"])
     check_hedge_window(pair_selection, hedge.min_observations)
     # The hedge window lies inside the factor window, which spans factor_model.lookback + 1
-    # sessions (D9 on #212).
-    if hedge.lookback > factor_model.lookback + 1:
-        raise ValueError(
-            "hedge: lookback must be <= factor_model.lookback + 1 "
-            f"({factor_model.lookback + 1}), got {hedge.lookback!r}"
-        )
+    # sessions (D9 on #212); under "returns" the hedge window spans lookback + 1 (#413).
+    if hedge.sessions > factor_model.lookback + 1:
+        if hedge.fit_on is FitOn.LEVELS:
+            bound, value = "factor_model.lookback + 1", factor_model.lookback + 1
+        else:
+            bound, value = 'factor_model.lookback under fit_on "returns"', factor_model.lookback
+        raise ValueError(f"hedge: lookback must be <= {bound} ({value}), got {hedge.lookback!r}")
     z_score = z_score_param(params["z_score"])
     conditions = entry_conditions(params["entry_conditions"])
     exit_z = exit_z_param(params["exit_z"], conditions)
@@ -522,10 +529,12 @@ class ResidualPairsTrading:
       (a date in TOML); `{}` is the explicit value for an end that is not narrowed (module
       `eligibility_windows`). First <= last for an instrument in both. There is no check
       against the snapshot: a window beyond an instrument's data has no effect (D3.2 on #390).
-    - `hedge`: a table with `kind` `"ols"`, OLS with intercept on the cumulative residual
-      returns, the only kind so far; `lookback` and `min_observations` as in `PairsTrading`,
-      counted in levels, and `lookback` ≤ `factor_model.lookback` + 1: the hedge window, the
-      last `lookback` calendar sessions, lies inside the factor window (D9 on #212).
+    - `hedge`: a table as in `PairsTrading`: `kind` `"ols"` or `"pca"`, `fit_on`
+      `"levels"` (the cumulative residual returns) or `"returns"` (the residual returns),
+      `lookback` and `min_observations` counted in observations of `fit_on` (#413); the
+      hedge window, the last `lookback` calendar sessions (`lookback` + 1 under
+      `"returns"`), lies inside the factor window (D9 on #212), so `lookback` ≤
+      `factor_model.lookback` + 1, or ≤ `factor_model.lookback` under `"returns"`.
     - `z_score`: a table as in `PairsTrading`, `"frozen"`, `"rolling"` or `"ewm"`, counted
       in levels; its window is free of the factor window, and outside it the fitted
       state's constants and loadings apply (D9 on #212). Under `"rolling"` the decision
@@ -538,15 +547,20 @@ class ResidualPairsTrading:
     - `exits`: an array of exit specs as in the module `exits`; `[]` is an explicit value.
 
     The refit schedule is the strategy entry's. `min_history` is
-    max(`factor_model.min_observations` + 1, `hedge.min_observations`), under `"rolling"`
+    max(`factor_model.min_observations` + 1, `hedge.min_observations` (+ 1 under
+    `"returns"`)), under `"rolling"`
     and `"ewm"` with `z_score.min_observations` in the maximum too: a return needs the close
     before it, a level only its own session's closes (D14 on #212; D3 on #215); the required
     instruments are the eligible instruments, the factors and the sector factors; the price
     basis is
     `split_adjusted`. A refit is valid with at least `factor_model.min_observations` returns in the
     factor window (D1 on #214), a full-rank leg regression (D2 on #195) and a valid level fit
-    with at least `hedge.min_observations` levels in the hedge window (D8 on #161) for at least
-    one candidate pair, per sector; otherwise the sector's previous fitted state stays
+    with at least `hedge.min_observations` observations of `hedge.fit_on` in the hedge window
+    (D8 on #161) for at least one candidate pair, per sector (under `"engle_granger"`: a valid
+    Engle-Granger test, whose OLS level fit needs as many valid levels as the hedge's; a
+    selected pair without a valid level fit of the `hedge` group, possible only under another
+    `kind` or `fit_on` than `"ols"` on `"levels"`, gets no fitted state and no `open`, and
+    the pair selection is unchanged); otherwise the sector's previous fitted state stays
     (ADR 0005, amended by #16; glossary: Refit), whatever the `z_score` kind (D20 on #212), and
     the other sectors' refits are adopted on their own (ADR 0010). A valid refit of a sector
     under `"engle_granger"` at which none of its tested pairs passes selects no pair: it is
@@ -663,10 +677,9 @@ class ResidualPairsTrading:
             else _TRACE_KINDS
         )
         self._trace_kinds = pair_trace_kinds(own, p.entry_conditions)
-        self._hedge_lookback = p.hedge.lookback
-        self._hedge_min_observations = p.hedge.min_observations
+        self._hedge = p.hedge
         self._min_history = max(
-            self._min_observations + 1, self._hedge_min_observations, p.z_score.min_levels
+            self._min_observations + 1, p.hedge.min_levels, p.z_score.min_levels
         )
         self._signal = PairSignal[_FittedState](
             [(self._eligible[a], self._eligible[b]) for a, b in self._candidates],
@@ -927,7 +940,7 @@ class ResidualPairsTrading:
                 factor_state,
                 candidate,
                 anchor_row,
-                len(index) - self._hedge_lookback,
+                len(index) - self._hedge.sessions,
             )
             if computed is not None:
                 levels[candidate] = computed
@@ -937,9 +950,7 @@ class ResidualPairsTrading:
                 if candidate not in levels:
                     return None
                 pair = levels[candidate]
-                level_fit = fit_levels(
-                    pair.levels, pair.in_hedge_window, self._hedge_min_observations
-                )
+                level_fit = self._level_fit(pair)
                 if level_fit is None:
                     return None
                 return _Refit(
@@ -958,7 +969,7 @@ class ResidualPairsTrading:
                         levels[candidate].levels,
                         levels[candidate].in_hedge_window,
                         lags,
-                        self._hedge_min_observations,
+                        self._hedge.min_levels,
                     )
                     if candidate in levels
                     else None
@@ -970,22 +981,44 @@ class ResidualPairsTrading:
                 # One fitted state per selected pair, all on this refit's factor state; an empty
                 # selection is adopted (D8 on #318).
                 fitted: dict[int, _FittedState] = {}
+                ols_on_levels = (self._hedge.kind, self._hedge.fit_on) == (
+                    HedgeKind.OLS,
+                    FitOn.LEVELS,
+                )
                 for k in select(tests, max_p_value, max_pairs):
                     test = tests[k]
                     # `select` passes only pairs with a test.
                     assert test is not None
                     candidate = group.candidates[k]
+                    # Under "ols" on "levels" the test's level fit is the hedge's; otherwise a
+                    # selected pair without a valid level fit gets no fitted state (#413).
+                    level_fit = (
+                        test.level_fit if ols_on_levels else self._level_fit(levels[candidate])
+                    )
+                    if level_fit is None:
+                        continue
                     fitted[k] = self._fitted_state(
                         g,
                         factor_state,
                         refit_session,
                         candidate,
-                        test.level_fit,
+                        level_fit,
                         levels[candidate].anchor,
                     )
                 return _Refit(factor_state, fitted, tests)
             case _:
                 assert_never(self._selection)
+
+    def _level_fit(self, pair: _PairLevels) -> LevelFit | None:
+        """The level fit of a candidate pair's levels in the hedge window under the `hedge`
+        group's `kind` and `fit_on`, or None if it is invalid."""
+        return fit_hedge(
+            pair.levels,
+            pair.in_hedge_window,
+            self._hedge.kind,
+            self._hedge.fit_on,
+            self._hedge.min_observations,
+        )
 
     def _fitted_state(
         self,

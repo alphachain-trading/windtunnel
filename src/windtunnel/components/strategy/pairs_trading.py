@@ -1,11 +1,13 @@
 """PairsTrading, a pair strategy (#161; epic #160).
 
-One pair fixed in the run config (glossary: Pair). A refit estimates the hedge ratio β by
-OLS with intercept of the first leg's log total-return index on the second's, in level
-space, and the mean and sample standard deviation of the spread s = log index₁ - β · log
-index₂ over the valid sessions of the last `hedge.lookback` calendar sessions (D1 on #18;
-D2, D8 on #161). The index includes the cash dividends and is computed from history start
-(D3 on #19; module `features`).
+One pair fixed in the run config (glossary: Pair). Its levels (glossary: Level) are the
+legs' log total-return indices. A refit estimates the hedge ratio β with the `hedge` group's
+estimator, OLS with intercept of the first leg on the second or the first principal
+component, on the levels or on their returns, the log total returns (#413), and the mean
+and sample standard deviation of the spread s = log index₁ - β · log index₂ over the valid
+sessions of the hedge window: the last `hedge.lookback` calendar sessions, one more under
+`"returns"` (D1 on #18; D2, D8 on #161). The index includes the cash dividends and is
+computed from history start (D3 on #19; module `features`).
 The level fit, the spread, the moments and the z-score are feature functions (module
 `features`; ADR 0010), composed by the pair signal for every `z_score` kind; the decisions
 with the unwind policy and the exits come from the pair signal (module `pair_signal`; #194,
@@ -38,7 +40,7 @@ from windtunnel.components.strategy.exits import TimeStop, exit_specs
 from windtunnel.components.strategy.features import (
     Fit,
     LevelFit,
-    fit_levels,
+    fit_hedge,
     log_total_return_index,
     total_return_index,
 )
@@ -140,10 +142,14 @@ class PairsTrading:
 
     - `pair`: an array of two distinct instrument IDs; the first is the reference leg
       with weight 1. IDs are opaque (ADR 0002).
-    - `hedge`: a table with `kind` `"ols"`, OLS with intercept on the spread levels, the
-      only kind so far; `lookback`, an int ≥ 3, the hedge window: the last `lookback`
-      calendar sessions; `min_observations`, an int with 3 ≤ `min_observations` ≤
-      `lookback`, the valid sessions in it a refit needs.
+    - `hedge`: a table with `kind` `"ols"`, OLS with intercept of the first leg on the
+      second, or `"pca"`, the first principal component of both legs (#413); `fit_on`
+      `"levels"` or `"returns"`, the series the hedge ratio is fitted on (glossary: Level);
+      `lookback`, an int ≥ 3, the hedge window in observations of `fit_on`: the last
+      `lookback` calendar sessions, `lookback` + 1 under `"returns"` (glossary: Lookback);
+      `min_observations`, an int with 3 ≤ `min_observations` ≤ `lookback`, the
+      observations in it a refit needs: valid levels, or returns between consecutive valid
+      sessions. The spread, its moments and the z-score are in levels in every combination.
     - `z_score`: a table, the statistics of the z-score (module `pair_signal`):
       - `kind` `"frozen"`, without further keys: the spread's mean and standard deviation
         over the hedge window at the refit, kept per intent;
@@ -163,9 +169,10 @@ class PairsTrading:
     - `exit_z` with 0 ≤ `exit_z` < the `z_threshold`'s `entry_z`, `Decimal` (a str in TOML).
     - `exits`: an array of exit specs as in the module `exits`; `[]` is an explicit value.
 
-    The refit schedule is the strategy entry's. `min_history` is `hedge.min_observations`,
-    or max(`hedge.min_observations`, `z_score.min_observations`) under `"rolling"` and
-    `"ewm"`; the required instruments are the pair, the price basis `split_adjusted`.
+    The refit schedule is the strategy entry's. `min_history` is the valid levels a level
+    fit needs, `hedge.min_observations` (+ 1 under `"returns"`), or the maximum of that and
+    `z_score.min_observations` under `"rolling"` and `"ewm"`; the required instruments are
+    the pair, the price basis `split_adjusted`.
     Whether an intent is active comes from the intent book (D4 on #161); intent IDs are
     `pair-1`, `pair-2`, … in the order of the opens. An active intent that is being
     unwound gets a `close` at every decision until it is closed, regardless of the closes
@@ -190,8 +197,8 @@ class PairsTrading:
     def __init__(self, params: Mapping[str, ParamValue]) -> None:
         p = _parse(params)
         self._pair = (Instrument(p.pair[0]), Instrument(p.pair[1]))
-        self._lookback, self._min_observations = p.hedge.lookback, p.hedge.min_observations
-        self._min_history = max(p.hedge.min_observations, p.z_score.min_levels)
+        self._hedge = p.hedge
+        self._min_history = max(p.hedge.min_levels, p.z_score.min_levels)
         self._trace_kinds = pair_trace_kinds(_TRACE_KINDS, p.entry_conditions)
         self._signal = PairSignal[_FittedState](
             [self._pair], p.z_score, p.entry_conditions, p.exit_z, p.exits
@@ -217,9 +224,11 @@ class PairsTrading:
         """Replace the fitted state by a valid fit of the window; otherwise keep it. Writes
         the `fit` record of the call."""
         logs, valid = log_total_return_index(
-            total_return_index(ctx.data_view, self._pair)[-self._lookback :]
+            total_return_index(ctx.data_view, self._pair)[-self._hedge.sessions :]
         )
-        level_fit = fit_levels(logs, valid, self._min_observations)
+        level_fit = fit_hedge(
+            logs, valid, self._hedge.kind, self._hedge.fit_on, self._hedge.min_observations
+        )
         hedge = None if level_fit is None else Fit(HEDGE, ctx.session, level_fit)
         ctx.trace_sink.record(FIT, fit_record(self._pair, hedge, hedge is not None))
         self._signal.refit(None if hedge is None else (_FittedState(hedge, self._pair),))
