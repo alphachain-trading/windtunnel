@@ -8,6 +8,8 @@ the candidate pairs of its strategy, in order, and decides on each of them in tu
 The level fit, the spread, the moments of every kind of `z_score` and the z-score are
 feature functions in module `features` (ADR 0010; #296), composed here. The parameter groups
 `hedge` and `z_score` of both pair strategies are parsed here (module `param_groups`; #213).
+Whatever the `hedge` group's `kind` and `fit_on`, the spread, its moments and the z-score are
+in levels (#413).
 
 The z-score of a decision session is (s - mean) / standard deviation under a fitted state
 (D5 on #212; #215). Its user supplies, under a given fitted state, both legs' levels over the
@@ -123,6 +125,8 @@ from windtunnel.components.strategy.entry_conditions import (
 from windtunnel.components.strategy.exits import Cooldown, TimeStop, first_exit
 from windtunnel.components.strategy.features import (
     Fit,
+    FitOn,
+    HedgeKind,
     LevelFit,
     ewm_moments,
     rolling_moments,
@@ -154,10 +158,9 @@ from windtunnel.strategy_interface import (
 _Z_SCORE_EXIT: Final = "z_score_exit"
 _UNWIND: Final = "unwind"
 _END_OF_ELIGIBILITY: Final = "end_of_eligibility"
-_OLS: Final = "ols"
 # The fit name of the level fit: the name of its parameter group (glossary: Fit).
 HEDGE: Final = "hedge"
-_HEDGE_KEYS: Final = frozenset({"kind", "lookback", "min_observations"})
+_HEDGE_KEYS: Final = frozenset({"kind", "fit_on", "lookback", "min_observations"})
 _FROZEN: Final = "frozen"
 _ROLLING: Final = "rolling"
 _EWM: Final = "ewm"
@@ -223,27 +226,52 @@ def exit_z_param(exit_z: ParamValue, conditions: Sequence[EntryCondition]) -> De
 
 @dataclass(frozen=True, slots=True)
 class HedgeParams:
-    """The parameter group `hedge` of kind `"ols"`, the only kind so far (D4 on #212): the
-    hedge window, the last `lookback` calendar sessions, and the valid sessions in it a
-    level fit needs."""
+    """The parameter group `hedge` (D4 on #212; #413): the estimator `kind`, the series
+    `fit_on` the hedge ratio is fitted on, the hedge window and the observations in it a
+    level fit needs. `lookback` and `min_observations` count observations of `fit_on`
+    (glossary: Lookback): levels, or returns, which span one session more."""
 
+    kind: HedgeKind
+    fit_on: FitOn
     lookback: int
     min_observations: int
+
+    @property
+    def sessions(self) -> int:
+        """The hedge window in calendar sessions: `lookback`, plus 1 under `"returns"`."""
+        return self.lookback + self._extra_level
+
+    @property
+    def min_levels(self) -> int:
+        """The valid levels a level fit needs: `min_observations`, plus 1 under `"returns"`
+        (n returns between consecutive valid sessions need n + 1 valid levels)."""
+        return self.min_observations + self._extra_level
+
+    @property
+    def _extra_level(self) -> int:
+        match self.fit_on:
+            case FitOn.LEVELS:
+                return 0
+            case FitOn.RETURNS:
+                return 1
+            case _:
+                assert_never(self.fit_on)
 
     def normalized(self) -> Mapping[str, ParamValue]:
         """The group in its normalized form, `kind` included."""
         return {
-            "kind": _OLS,
+            "kind": self.kind.value,
+            "fit_on": self.fit_on.value,
             "lookback": self.lookback,
             "min_observations": self.min_observations,
         }
 
 
 def hedge_param(value: ParamValue) -> HedgeParams:
-    """The parameter group `hedge` (module `param_groups`): `kind` `"ols"`, `lookback` an
-    int ≥ 3 and `min_observations` an int with 3 ≤ `min_observations` ≤ `lookback`.
-    Refuses anything else with a `ValueError`."""
-    return group_param(value, HEDGE, {_OLS: _HEDGE_KEYS}, _hedge)
+    """The parameter group `hedge` (module `param_groups`): `kind` `"ols"` or `"pca"`,
+    `fit_on` `"levels"` or `"returns"`, `lookback` an int ≥ 3 and `min_observations` an int
+    with 3 ≤ `min_observations` ≤ `lookback`. Refuses anything else with a `ValueError`."""
+    return group_param(value, HEDGE, {kind.value: _HEDGE_KEYS for kind in HedgeKind}, _hedge)
 
 
 def _window(group: Mapping[str, ParamValue]) -> tuple[int, int]:
@@ -262,7 +290,11 @@ def _window(group: Mapping[str, ParamValue]) -> tuple[int, int]:
 
 
 def _hedge(group: Mapping[str, ParamValue]) -> HedgeParams:
-    return HedgeParams(*_window(group))
+    fit_on = group["fit_on"]
+    values = [f.value for f in FitOn]
+    if fit_on not in values:
+        raise ValueError(f"fit_on must be one of {values}, got {fit_on!r}")
+    return HedgeParams(HedgeKind(str(group["kind"])), FitOn(str(fit_on)), *_window(group))
 
 
 @dataclass(frozen=True, slots=True)

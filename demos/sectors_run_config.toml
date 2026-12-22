@@ -104,7 +104,7 @@ pair_selection = { kind = "engle_granger", eligible = ["LIN", "NEM", "CRH", "SHW
 # allowance for missing bars.
 factor_model = { kind = "wls", factors = ["SPY"], return_type = "log", lookback = 252, min_observations = 250, half_life = 126 }
 # The hedge ratio of a pair: a half-year window, of which a fit needs nearly all.
-hedge = { kind = "ols", lookback = 126, min_observations = 125 }
+hedge = { kind = "ols", fit_on = "levels", lookback = 126, min_observations = 125 }
 # The z-score of the spread: an exponentially weighted mean and standard deviation over the
 # same half-year window as the hedge.
 z_score = { kind = "ewm", lookback = 126, min_observations = 100, half_life = 63 }

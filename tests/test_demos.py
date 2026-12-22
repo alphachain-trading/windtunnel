@@ -1152,6 +1152,7 @@ half_life = 126
 
 [strategies.params.hedge]
 kind = "ols"
+fit_on = "levels"
 lookback = 126
 min_observations = 125
 

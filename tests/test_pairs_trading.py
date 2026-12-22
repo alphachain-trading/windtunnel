@@ -142,7 +142,7 @@ def snapshot(
 
 
 def hedge(**changes: Any) -> dict[str, Any]:
-    return {"kind": "ols", "lookback": 4, "min_observations": 3} | changes
+    return {"kind": "ols", "fit_on": "levels", "lookback": 4, "min_observations": 3} | changes
 
 
 def rolling(**changes: Any) -> dict[str, Any]:
@@ -1239,11 +1239,71 @@ def test_min_history_covers_z_score_min_observations(data_root: Path) -> None:
     )
 
 
+# --- fit_on "returns": a gap, min_observations and min_history (#413) --------------------
+#
+# PATH_ROLLING, hedge lookback 4 returns (5 sessions), history 03-02, refit 03-06 (the
+# period's first session) over 03-02..03-06; AAA is invalid on 03-04. The valid levels of
+# 03-02, 03-03, 03-05 and 03-06 give 3 returns, 03-03 to 03-05 one multi-session return:
+# BBB -0.1083, 0.0481, 0.0881 and AAA -0.25, 0.1, 0.2. OLS with intercept: Sxy = 0.04904,
+# Sxx = 0.335 / 3, β = 0.43916417910447761; in levels, the spread BBB - β · AAA at the four
+# valid sessions has mean 1.1942932835820896 and sd 0.0029876462803149564 (exact decimal
+# arithmetic, scratch script in the PR of #413). Wrong implementations: calendar-adjacent
+# returns only (2 returns) give no fit with min_observations 3; OLS on levels gives β 0.44303;
+# the moments of the returns' spread differ by orders of magnitude.
+
+GAP_FIT: Final = (0.43916417910447761, 1.1942932835820896, 0.0029876462803149564)
+
+
+def returns_fit_record(data_root: Path, history_start: Session, **hedge_changes: Any) -> Any:
+    snapshot_id = snapshot(data_root, PATH_ROLLING)
+    strategy_params = params(hedge=hedge(fit_on="returns", **hedge_changes))
+    run_config = config(snapshot_id, history_start, day(6), day(9), strategy_params)
+    (record,) = (r for r in traced(data_root, run_config, frozenset({"fit"})).trace["fit"])
+    assert record["session"] == day(6)
+    return record
+
+
+def test_returns_span_a_gap_as_one_multi_session_return(data_root: Path) -> None:
+    record = returns_fit_record(data_root, day(2), lookback=4, min_observations=3)
+    assert record["valid"] is True
+    hedge_ratio, mean, standard_deviation = GAP_FIT
+    assert record["hedge_ratio"] == pytest.approx(hedge_ratio, rel=REL)
+    assert record["mean"] == pytest.approx(mean, rel=REL)
+    assert record["standard_deviation"] == pytest.approx(standard_deviation, rel=REL)
+
+
+def test_min_observations_counts_returns(data_root: Path) -> None:
+    # The same window has 4 valid levels but 3 returns: min_observations 4 gives no fit.
+    record = returns_fit_record(data_root, day(2), lookback=4, min_observations=4)
+    assert (record["valid"], record["hedge_ratio"]) == (False, None)
+
+
+def test_min_history_under_returns_counts_the_level_before_the_first_return(
+    data_root: Path,
+) -> None:
+    # min_history is min_observations + 1 = 4; [03-04, 03-06] holds 3 sessions. Under
+    # "levels" min_history 3 would let it run.
+    snapshot_id = snapshot(data_root, PATH_ROLLING)
+    strategy_params = params(hedge=hedge(fit_on="returns", lookback=4, min_observations=3))
+    assert_fails_without_run_result(
+        config(snapshot_id, day(4), day(6), day(9), strategy_params),
+        data_root,
+        RunError,
+        re.escape(
+            "[history_start, period_start] = [2026-03-04, 2026-03-06] holds 3 sessions, "
+            "the strategy needs min_history 4"
+        ),
+    )
+
+
 # --- Parameters (test 6) and required instruments (D1 on #161) --------------------------
 #
 # The groups `hedge` and `z_score` are shared with ResidualPairsTrading (module
 # `pair_signal`); their key rules and bounds are tested here only (D6 on #213).
-HEDGE_KEYS: Final = "hedge: parameters must be exactly ['kind', 'lookback', 'min_observations']"
+HEDGE_KEYS: Final = (
+    "hedge: parameters must be exactly ['fit_on', 'kind', 'lookback', 'min_observations']"
+)
+HEDGE_KINDS: Final = "hedge: kind must be one of ['ols', 'pca']"
 Z_SCORE_KINDS: Final = "z_score: kind must be one of ['frozen', 'rolling', 'ewm']"
 
 
@@ -1266,24 +1326,38 @@ COST_FILTER: Final = {
             "entry_conditions[0]: entry_z must be > 0, got '0'",
         ),
         ({"hedge": 3}, "hedge must be a table, got 3"),
-        ({"hedge": hedge(kind="pca")}, "hedge: kind must be one of ['ols'], got 'pca'"),
+        ({"hedge": hedge(kind="tls")}, f"{HEDGE_KINDS}, got 'tls'"),
         # `kind` is checked before the keys.
         (
             {"hedge": {"lookback": 4, "min_observations": 3}},
-            "hedge: kind must be one of ['ols'], got None",
+            f"{HEDGE_KINDS}, got None",
         ),
         # A table as `kind` is refused, not a TypeError from an unhashable key.
         (
             {"hedge": hedge(kind={"name": "ols"})},
-            "hedge: kind must be one of ['ols'], got mappingproxy({'name': 'ols'})",
+            f"{HEDGE_KINDS}, got mappingproxy({{'name': 'ols'}})",
         ),
         (
-            {"hedge": {"kind": "ols", "lookback": 4}},
-            f"{HEDGE_KEYS}, got ['kind', 'lookback']",
+            {"hedge": {"kind": "ols", "fit_on": "levels", "lookback": 4}},
+            f"{HEDGE_KEYS}, got ['fit_on', 'kind', 'lookback']",
+        ),
+        # `fit_on` is required, without a default (#413).
+        (
+            {"hedge": {"kind": "pca", "lookback": 4, "min_observations": 3}},
+            f"{HEDGE_KEYS}, got ['kind', 'lookback', 'min_observations']",
+        ),
+        (
+            {"hedge": hedge(fit_on="prices")},
+            "hedge: fit_on must be one of ['levels', 'returns'], got 'prices'",
+        ),
+        (
+            {"hedge": hedge(fit_on={"on": "levels"})},
+            "hedge: fit_on must be one of ['levels', 'returns'], "
+            "got mappingproxy({'on': 'levels'})",
         ),
         (
             {"hedge": hedge(half_life=1)},
-            f"{HEDGE_KEYS}, got ['half_life', 'kind', 'lookback', 'min_observations']",
+            f"{HEDGE_KEYS}, got ['fit_on', 'half_life', 'kind', 'lookback', 'min_observations']",
         ),
         ({"hedge": hedge(lookback=2, min_observations=2)}, "hedge: lookback must be >= 3, got 2"),
         (

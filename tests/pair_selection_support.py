@@ -153,13 +153,15 @@ class ModelRefit:
     `loadings` and `anchor_levels` (the sector mask's cumulative residual returns at the
     anchor row) hold one row per participant, in that order; per candidate pair of the group
     (`pairs`) its test and the frozen mean and sample standard deviation of its spread over
-    the hedge window, None unless both legs are participants with a valid level fit, and the
-    pair's own levels at the anchor row (`pair_anchors`)."""
+    the hedge window, None unless both legs are participants with a valid level fit, the
+    pair's own levels at the anchor row (`pair_anchors`) and its levels in the hedge window
+    (`hedge_levels`, one row per session valid for the pair; None as its test is)."""
 
     pairs: tuple[tuple[str, str], ...]
     tests: tuple[ModelTest | None, ...]
     moments: tuple[tuple[float, float] | None, ...]
     pair_anchors: tuple[tuple[float, float] | None, ...]
+    hedge_levels: tuple[NDArray[np.float64] | None, ...]
     constants: NDArray[np.float64]
     loadings: NDArray[np.float64]
     anchor_row: int
@@ -278,11 +280,13 @@ def windowed_model_refit(
     tests: list[ModelTest | None] = []
     moments: list[tuple[float, float] | None] = []
     anchors: list[tuple[float, float] | None] = []
+    hedge_levels: list[NDArray[np.float64] | None] = []
     for a, b in pairs:
         if a not in participants or b not in participants:
             tests.append(None)
             moments.append(None)
             anchors.append(None)
+            hedge_levels.append(None)
             continue
         legs = [group.members.index(a), group.members.index(b)]
         cut = [*legs, *range(len(group.members), logs.shape[1])]
@@ -302,9 +306,11 @@ def windowed_model_refit(
         if in_hedge.sum() < params.hedge_min_observations:
             tests.append(None)
             moments.append(None)
+            hedge_levels.append(None)
             continue
         test = engle_granger(levels[in_hedge, 0], levels[in_hedge, 1], params.lags)
         tests.append(test)
+        hedge_levels.append(levels[in_hedge])
         spread = levels[in_hedge, 0] - test.hedge_ratio * levels[in_hedge, 1]
         moments.append((float(spread.mean()), float(spread.std(ddof=1))))
     if all(t is None for t in tests):
@@ -314,6 +320,7 @@ def windowed_model_refit(
         tuple(tests),
         tuple(moments),
         tuple(anchors),
+        tuple(hedge_levels),
         coefficients[:, 0],
         coefficients[:, 1:],
         anchor_row,

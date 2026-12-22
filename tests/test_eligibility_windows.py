@@ -125,7 +125,7 @@ refit_schedule = "last_session_of_iso_week"
 pair_selection = {{ kind = "fixed", pair = ["BBB", "AAA"] }}
 factor_model = {{ kind = "wls", factors = ["MKT"], return_type = "log", lookback = 6, \
 min_observations = 4, half_life = 1 }}
-hedge = {{ kind = "ols", lookback = 7, min_observations = 5 }}
+hedge = {{ kind = "ols", fit_on = "levels", lookback = 7, min_observations = 5 }}
 z_score = {{ kind = "frozen" }}
 entry_conditions = [{{ kind = "z_threshold", entry_z = "2" }}]
 exit_z = "0.5"

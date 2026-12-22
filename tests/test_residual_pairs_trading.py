@@ -291,7 +291,7 @@ def ols_factor_model(two_factors: bool = False, **changes: Any) -> dict[str, Any
 
 def hedge(**changes: Any) -> dict[str, Any]:
     # The factor window: lookback = factor_model.lookback + 1, the bound of D9 on #212.
-    return {"kind": "ols", "lookback": 7, "min_observations": 5} | changes
+    return {"kind": "ols", "fit_on": "levels", "lookback": 7, "min_observations": 5} | changes
 
 
 def params(two_factors: bool = False, **changes: Any) -> dict[str, Any]:
@@ -753,6 +753,25 @@ def test_min_history_covers_hedge_min_observations(data_root: Path) -> None:
     )
 
 
+def test_min_history_under_returns_counts_the_level_before_the_first_return(
+    data_root: Path,
+) -> None:
+    # As above under "returns" (#413): hedge lookback 6, the bound factor_model.lookback,
+    # and min_observations 5 returns need 6 valid levels, so min_history = max(4 + 1, 6) = 6;
+    # a min_history from the 5 returns alone would let this history of 5 sessions run.
+    returns_hedge = hedge(fit_on="returns", lookback=6, min_observations=5)
+    snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
+    assert_fails_without_run_result(
+        config(snapshot_id, day(19), params(hedge=returns_hedge), history_start=day(9)),
+        data_root,
+        RunError,
+        re.escape(
+            "[history_start, period_start] = [2026-03-09, 2026-03-13] holds 5 sessions, "
+            "the strategy needs min_history 6"
+        ),
+    )
+
+
 def test_a_history_of_min_history_sessions_runs(data_root: Path) -> None:
     snapshot_id = snapshot(data_root, Design(CASE_A, STEPS_1))
     run_config = config(snapshot_id, day(19), params(hedge=HEDGE_6), history_start=day(6))
@@ -1163,7 +1182,7 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
         ),
         # The shared groups are routed through their parser (module `pair_signal`); their
         # own rules are tested in test_pairs_trading (D6 on #213).
-        ({"hedge": hedge(kind="pca")}, "hedge: kind must be one of ['ols'], got 'pca'"),
+        ({"hedge": hedge(kind="tls")}, "hedge: kind must be one of ['ols', 'pca'], got 'tls'"),
         (
             {"z_score": {"kind": "ewma"}},
             "z_score: kind must be one of ['frozen', 'rolling', 'ewm'], got 'ewma'",
@@ -1174,6 +1193,11 @@ def without(group: dict[str, Any], key: str) -> dict[str, Any]:
         (
             {"hedge": hedge(lookback=8)},
             "hedge: lookback must be <= factor_model.lookback + 1 (7), got 8",
+        ),
+        # Under "returns" the hedge window spans lookback + 1 sessions (#413).
+        (
+            {"hedge": hedge(fit_on="returns", lookback=7)},
+            'hedge: lookback must be <= factor_model.lookback under fit_on "returns" (6), got 7',
         ),
         # #286: the kind "ols" has the keys of "wls" without `half_life`, and the same checks.
         (

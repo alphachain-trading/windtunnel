@@ -33,6 +33,11 @@ https://github.com/alphachain-trading/windtunnel/issues/386#issuecomment-7915547
 Run it as a script (`python research/01-breakeven-cost/breakeven_cost.py`) or cell by cell
 in an IDE. It reads the index beside itself; without `__file__` it looks in the working
 directory and in `research/01-breakeven-cost/` below it.
+
+**Reproduce from the tag `research-01`.** The run index holds the run config IDs of that
+commit. A later change to the run config's form changes every run config ID (the key
+`hedge.fit_on`, https://github.com/alphachain-trading/windtunnel/issues/413), so on a later
+`main` the notebook stops at the check of the run index.
 """
 
 # %%

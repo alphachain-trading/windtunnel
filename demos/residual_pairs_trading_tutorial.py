@@ -111,7 +111,12 @@ ELIGIBILITY_WINDOWS: dict[str, ParamValue] = {"first_sessions": {}, "last_sessio
 # The window of the hedge fit on the cumulative residual returns: about a quarter of a year of
 # sessions, as in Avellaneda and Lee (2010). A fit needs most of the window: a single missing
 # bar does not invalidate it.
-HEDGE: dict[str, ParamValue] = {"kind": "ols", "lookback": 63, "min_observations": 50}
+HEDGE: dict[str, ParamValue] = {
+    "kind": "ols",
+    "fit_on": "levels",
+    "lookback": 63,
+    "min_observations": 50,
+}
 # The exponentially weighted mean and standard deviation of the spread over the last
 # sessions. The weights put them on the time scale of the hedge window and the holding
 # period, and let the mean follow a drift of the model that was frozen at the entry. A

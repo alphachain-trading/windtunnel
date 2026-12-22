@@ -181,6 +181,7 @@ def build_config(base: RunConfig, point: GridPoint, *, cost: bool) -> RunConfig:
     params["factor_model"] = factor_model
     params["hedge"] = {
         "kind": params["hedge"]["kind"],
+        "fit_on": params["hedge"]["fit_on"],
         "lookback": formation,
         "min_observations": window_share(formation, HEDGE_SHARE),
     }
