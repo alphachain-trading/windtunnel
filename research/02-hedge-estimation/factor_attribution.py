@@ -34,7 +34,9 @@ The three parts add up to the run's **trading PnL**: net PnL plus borrow minus d
 3. The annualised Sharpe ratio of monthly net PnL after costs, of the total and of the
    residual part.
 4. Items 1 to 3 for intents with a negative and with a positive hedge ratio.
-5. Per session, the **net market exposure** and the **net sector exposure** relative to
+5. A histogram of the hedge ratios of the baseline's opened intents, with the share of
+   negative hedge ratios in research 01's runs with the cointegration filter beside it.
+6. Per session, the **net market exposure** and the **net sector exposure** relative to
    the portfolio's gross exposure.
 
 **Reading rule.** Fixed before any number was seen: the factor part is large if its median
@@ -92,6 +94,13 @@ from windtunnel.strategy_interface import BarField
 # - `EXPOSURE_QUANTILE`: the upper quantile of a run's daily exposure ratios shown beside
 #   their median, to show how high the exposure gets on its worse days without using the
 #   single most extreme day.
+# - `HEDGE_RATIO_LIMIT`: the half-width of the histogram's x axis. It shows the bulk of
+#   the hedge ratios at a readable scale; the share beyond it is printed and noted.
+# - `BIN_WIDTH`: the width of the histogram's bins. It divides the axis evenly, so that one
+#   bin edge lies exactly at zero.
+# - `FILTER_P_VALUE`: the `max_p_value` of research 01's runs with the cointegration
+#   filter, whose share of negative hedge ratios is compared with the baseline's.
+# - `CHART_FILE`: where the histogram is saved as an image, outside the repository.
 
 # %%
 if "__file__" in globals():
@@ -122,6 +131,10 @@ LARGE_SHARE = 1 / 3
 TOLERANCE_USD = 0.01
 BASELINE = hs.Arm(*hs.BASELINE)
 EXPOSURE_QUANTILE = 0.9
+HEDGE_RATIO_LIMIT = 3
+BIN_WIDTH = 0.1
+FILTER_P_VALUE = "0.05"
+CHART_FILE = Path.home() / "claude-reports" / "windtunnel" / "hedge-ratio-histogram.png"
 PRICE_DECIMALS = -int(PRICE_QUANTUM.as_tuple().exponent)
 print(f"c_slip {SLIPPAGE_BPS} bps one way; hold-out starts {HOLD_OUT_START}")
 print(
@@ -130,6 +143,8 @@ print(
 )
 print(f"tolerance of the sums: {TOLERANCE_USD} USD; baseline {BASELINE.label}")
 print(f"exposure quantile: {EXPOSURE_QUANTILE}")
+print(f"histogram: x axis +-{HEDGE_RATIO_LIMIT}, bin width {BIN_WIDTH}; chart file {CHART_FILE}")
+print(f"cointegration filter of the research 01 runs: max_p_value {FILTER_P_VALUE}")
 
 
 def require(condition: bool, message: str) -> None:
@@ -147,7 +162,8 @@ def require(condition: bool, message: str) -> None:
 #
 # 1. a run config ID that differs from the grid, more than one code identity, or a run
 #    that reaches the hold-out;
-# 2. a filled intent without loadings for a leg in an open record;
+# 2. a filled intent without loadings for a leg in an open record, or whose recorded
+#    hedge ratio has another sign than its leg weights;
 # 3. a run or month in which the parts differ from trading PnL by more than
 #    `TOLERANCE_USD`;
 # 4. a run with nonzero commission, which trading PnL would contain but the parts not.
@@ -210,6 +226,7 @@ class RunParts:
     group_remainder: npt.NDArray[np.float64]
     group_notional: npt.NDArray[np.float64]
     intents: tuple[int, int]
+    hedge_ratios: npt.NDArray[np.float64]
     net_market: npt.NDArray[np.float64]
     net_sector: npt.NDArray[np.float64]
 
@@ -250,10 +267,17 @@ def read_parts(row: hs.IndexRow) -> RunParts:
     records = hm.opened_intents(tables)
     weights = hm.leg_weights(tables.audit_legs, records, eligible)
     loadings = {}
+    hedge_ratios = []
     for record in records:
         require(record.strategy_reference is not None, f"{label}: an open without reference")
         assert record.strategy_reference is not None
-        loadings[record.intent_id] = hm.parse_reference(record.strategy_reference).loadings
+        reference = hm.parse_reference(record.strategy_reference)
+        loadings[record.intent_id] = reference.loadings
+        hedge_ratios.append(reference.hedge_ratio)
+        require(
+            (reference.hedge_ratio < 0) == weights[record.intent_id].negative_hedge_ratio,
+            f"{label}: intent {record.intent_id}: the hedge ratio's sign differs from its legs'",
+        )
     group_of = {
         intent: GROUPS[0] if legs.negative_hedge_ratio else GROUPS[1]
         for intent, legs in weights.items()
@@ -315,6 +339,7 @@ def read_parts(row: hs.IndexRow) -> RunParts:
             sum(1 for g in group_of.values() if g == GROUPS[0]),
             sum(1 for g in group_of.values() if g == GROUPS[1]),
         ),
+        hedge_ratios=np.array(hedge_ratios),
         net_market=net_market,
         net_sector=net_sector,
     )
@@ -503,7 +528,151 @@ for arm in hs.ARMS:
 print(pd.DataFrame(group_rows).round(3).to_string(index=False))
 
 # %% [markdown]
-# ## 7. Net market and sector exposure
+# ## 7. Hedge ratios of the opened intents
+#
+# The cell pools the recorded **hedge ratio** of every opened intent of the baseline over
+# the valid grid points. It prints:
+#
+# 1. the number of intents and grid points, the share with a negative hedge ratio, the
+#    share beyond the chart's axis, and quantiles of the hedge ratio;
+# 2. the share negative per grid point, because the same pair and refit can recur in
+#    several grid points and so weigh more than once in the pooled share.
+#
+# Look at whether the pooled share matches the baseline's negative share in the hedge
+# estimation notebook, and at how far the grid points spread around it.
+
+# %%
+ratios = np.concatenate([valid[label][BASELINE].hedge_ratios for label in labels])
+negative_share = float((ratios < 0).mean())
+outside_share = float((np.abs(ratios) > HEDGE_RATIO_LIMIT).mean())
+per_point_negative = np.array(
+    [(valid[label][BASELINE].hedge_ratios < 0).mean() for label in labels]
+)
+QUANTILES = (0.05, 0.25, 0.5, 0.75, 0.95)
+print(f"{BASELINE.label}: {len(ratios)} opened intents over {len(labels)} grid points")
+print(f"negative: {negative_share:.2%}; beyond +-{HEDGE_RATIO_LIMIT}: {outside_share:.2%}")
+print(
+    "quantiles: "
+    + ", ".join(
+        f"{q:.0%} {x:.3f}" for q, x in zip(QUANTILES, np.quantile(ratios, QUANTILES), strict=True)
+    )
+)
+print(
+    f"negative per grid point: min {per_point_negative.min():.2%}, "
+    f"median {np.median(per_point_negative):.2%}, max {per_point_negative.max():.2%}"
+)
+
+# %% [markdown]
+# The histogram shows the pooled hedge ratios on bins of `BIN_WIDTH`, one edge at zero.
+# The height of a bar is its share of all opened intents, including those beyond the axis,
+# which are left out rather than piled into the outer bins. Each side carries its share of
+# all intents. The chart is also saved to `CHART_FILE`.
+
+# %%
+NEGATIVE_COLOR, POSITIVE_COLOR = "#257de0", "#f47230"
+steps = round(HEDGE_RATIO_LIMIT / BIN_WIDTH)
+edges = np.arange(-steps, steps + 1) * BIN_WIDTH
+counts, _ = np.histogram(ratios, bins=edges)
+heights = 100 * counts / len(ratios)
+fig = Figure(figsize=(7, 5), layout="constrained")
+ax = fig.add_subplot()
+ax.bar(
+    edges[:-1],
+    heights,
+    width=BIN_WIDTH,
+    align="edge",
+    color=np.where(edges[:-1] < 0, NEGATIVE_COLOR, POSITIVE_COLOR),
+    edgecolor="white",
+    linewidth=0.5,
+)
+top = heights.max()
+for x, color, text, side_share in (
+    (-HEDGE_RATIO_LIMIT / 2, NEGATIVE_COLOR, "both legs on\nthe same side", negative_share),
+    (HEDGE_RATIO_LIMIT / 2, POSITIVE_COLOR, "legs on\nopposite sides", 1 - negative_share),
+):
+    ax.text(
+        x,
+        top * 0.95,
+        f"{text}\n{side_share:.0%}",
+        color=color,
+        fontsize=17,
+        ha="center",
+        va="top",
+        fontweight="bold",
+    )
+ax.text(
+    0.99,
+    -0.2,
+    f"{outside_share:.1%} of intents lie beyond the axis and are not shown",
+    transform=ax.transAxes,
+    ha="right",
+    va="top",
+    fontsize=11,
+    color="#666666",
+)
+ax.axvline(0, color="#191919", linewidth=1)
+ax.set_xlim(-HEDGE_RATIO_LIMIT, HEDGE_RATIO_LIMIT)
+ax.set_ylim(0, top * 1.05)
+ax.set_xlabel("hedge ratio", fontsize=17)
+ax.set_ylabel("share of opened intents (%)", fontsize=15)
+ax.tick_params(labelsize=15)
+ax.spines[["top", "right"]].set_visible(False)
+CHART_FILE.parent.mkdir(parents=True, exist_ok=True)
+fig.savefig(CHART_FILE, dpi=200)
+print(f"chart saved: {CHART_FILE}")
+fig  # noqa: B018  # the cell's output in Jupyter
+
+# %% [markdown]
+# The cointegration filter might explain the negative hedge ratios: the hedge estimation
+# runs select pairs without it. The cell reads research 01's stored grid runs with a
+# `max_p_value` of `FILTER_P_VALUE` and counts the negative hedge ratios of their opened
+# intents from the leg weights. Each run's eligible stocks come from its stored run config,
+# since research 01's runs predate later changes to the base config. It prints the pooled
+# share and its range over the runs.
+# Look at whether the filter leaves the share about where the baseline has it.
+
+# %%
+filter_rows = [
+    r
+    for r in bs.read_index(bs.INDEX_FILE)
+    if r.role == bs.ROLE_GRID and r.point.max_p_value == FILTER_P_VALUE
+]
+filter_negative = []
+for filter_row in filter_rows:
+    run_dir = stored_run_dir(root.runs_dir, filter_row.run_id)
+    require(run_dir is not None, f"{filter_row.label}: no stored run {filter_row.run_id}")
+    assert run_dir is not None
+    stored = read_run_result(run_dir)
+    require(
+        stored.run_config_id == filter_row.run_config_id,
+        f"{filter_row.label}: stored run config ID differs",
+    )
+    strategy_config: Any = stored.run_config["strategies"]
+    selection = strategy_config[0]["strategy"]["params"]["pair_selection"]
+    require(selection["max_p_value"] == FILTER_P_VALUE, f"{filter_row.label}: another max_p_value")
+    run_eligible = tuple(Instrument(i) for i in selection["eligible"])
+    opens = hm.opened_intents(stored.tables)
+    filter_negative.append(
+        np.array(
+            [
+                w.negative_hedge_ratio
+                for w in hm.leg_weights(stored.tables.audit_legs, opens, run_eligible).values()
+            ]
+        )
+    )
+per_run_negative = np.array([x.mean() for x in filter_negative])
+print(
+    f"research 01, max_p_value {FILTER_P_VALUE}: {len(filter_rows)} runs, "
+    f"{sum(len(x) for x in filter_negative)} opened intents"
+)
+print(f"negative pooled: {np.concatenate(filter_negative).mean():.2%}")
+print(
+    f"negative per run: min {per_run_negative.min():.2%}, "
+    f"median {np.median(per_run_negative):.2%}, max {per_run_negative.max():.2%}"
+)
+
+# %% [markdown]
+# ## 8. Net market and sector exposure
 #
 # Per session with a position, the **net market exposure** is |sum of position value x
 # market loading| over the portfolio's gross exposure. The **net sector exposure** sums
@@ -533,7 +702,7 @@ for arm in hs.ARMS:
 print(pd.DataFrame(exposure_rows).round(4).to_string(index=False))
 
 # %% [markdown]
-# ## 8. Caveats
+# ## 9. Caveats
 #
 # - Post hoc and descriptive: no test, no interval. The split was chosen after the hedge
 #   estimation results were known.
