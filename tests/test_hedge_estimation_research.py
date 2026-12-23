@@ -13,6 +13,7 @@ import importlib
 from collections import Counter
 from concurrent.futures import Future
 from datetime import date
+from decimal import Decimal
 from itertools import product
 from pathlib import Path
 from types import ModuleType
@@ -32,6 +33,7 @@ from tests.test_pair_selection import (
     traced_run,
 )
 from windtunnel.engine import data_view, load_market_data
+from windtunnel.engine.mark_price import mark_prices
 from windtunnel.kernel import FateKind, Instrument, Lifecycle, Session
 from windtunnel.run import resolve_data_root, run_config_id
 from windtunnel.snapshot import read_snapshot
@@ -433,3 +435,113 @@ def test_an_open_is_an_intent_only_if_it_passed(metrics: Any, arm_runs: Any) -> 
     assert opens
     assert all(r.lifecycle is Lifecycle.OPEN for r in opens)
     assert all(r.fate in (FateKind.PASSED, FateKind.SCALED) for r in opens)
+
+
+# --- the notebook's metrics on synthetic data with a known answer --------------------------
+
+
+def test_the_bonferroni_percentiles_are_exact(metrics: Any) -> None:
+    lower, upper = metrics.LOWER_QUANTILE, metrics.UPPER_QUANTILE
+    assert lower == pytest.approx(0.05 / 6)
+    assert upper == pytest.approx(1 - 0.05 / 6)
+
+
+def test_net_monthly_pnl_subtracts_c_times_the_monthly_notional(metrics: Any) -> None:
+    g = [Decimal(100), Decimal(-50)]
+    n = [Decimal(1_000_000), Decimal(0)]
+    # c = 5 bps: 100 - 0.0005 x 1,000,000 = -400; no notional, no cost.
+    np.testing.assert_allclose(metrics.net_monthly(g, n, Decimal(5)), [-400.0, -50.0])
+
+
+def test_the_sharpe_ratio_is_annualised_with_the_sample_deviation(metrics: Any) -> None:
+    # mean 2.5, sample standard deviation sqrt(5 / 3), times sqrt(12).
+    expected = 2.5 / np.sqrt(5 / 3) * np.sqrt(12)
+    assert float(metrics.sharpe(np.array([1.0, 2.0, 3.0, 4.0]))) == pytest.approx(expected)
+    resamples = np.array([[1.0, 2.0, 3.0, 4.0], [4.0, 4.0, 2.0, 2.0]])
+    np.testing.assert_allclose(
+        metrics.sharpe(resamples), [expected, 3.0 / np.sqrt(4 / 3) * np.sqrt(12)]
+    )
+
+
+def test_a_contrast_of_identical_arms_is_zero_on_every_resample(metrics: Any) -> None:
+    rng = np.random.default_rng(3)
+    baseline = [rng.normal(size=24) for _ in range(5)]
+    indices = rng.integers(0, 24, size=(200, 24))
+    item = metrics.contrast(baseline, baseline, metrics.sharpe, indices)
+    assert item.estimate == 0 and item.lower == 0 and item.upper == 0
+    assert item.per_config == (0.0,) * 5
+    assert metrics.reading(item) == "no difference detected"
+
+
+def test_a_contrast_resamples_the_same_months_for_arm_and_baseline(metrics: Any) -> None:
+    # With the mean as the statistic, an arm that is the baseline plus 1 in every month
+    # differs by exactly 1 on every resample only if both arms draw the same months.
+    rng = np.random.default_rng(4)
+    baseline = [rng.normal(size=30) for _ in range(4)]
+    arm = [b + 1.0 for b in baseline]
+    indices = rng.integers(0, 30, size=(500, 30))
+    item = metrics.contrast(arm, baseline, lambda x: x.mean(axis=-1), indices)
+    assert item.estimate == pytest.approx(1.0)
+    np.testing.assert_allclose(item.samples, 1.0)
+    assert item.lower == pytest.approx(1.0) and item.upper == pytest.approx(1.0)
+    assert metrics.reading(item) == "better than the baseline"
+
+
+def test_a_contrast_takes_the_bonferroni_percentiles_of_the_mean_over_configs(
+    metrics: Any,
+) -> None:
+    # One month per config and resample: resample k picks month k, so the mean over the two
+    # configs of (arm - baseline) on resample k is k; the samples are 0..1199.
+    resamples = 1200
+    arm = [np.arange(resamples, dtype=float), np.arange(resamples, dtype=float) + 2]
+    baseline = [np.zeros(resamples), np.full(resamples, 2.0)]
+    indices = np.arange(resamples)[:, None]
+    item = metrics.contrast(arm, baseline, lambda x: x.mean(axis=-1), indices)
+    np.testing.assert_allclose(item.samples, np.arange(resamples))
+    assert item.lower == pytest.approx(np.quantile(np.arange(resamples), 0.05 / 6))
+    assert item.upper == pytest.approx(np.quantile(np.arange(resamples), 1 - 0.05 / 6))
+    assert item.lower == pytest.approx(0.008333 * 1199, rel=1e-3)
+    worse = metrics.contrast(baseline, [a + 5 for a in baseline], lambda x: x.mean(axis=-1),
+                             np.zeros((10, 1), dtype=np.int64))  # fmt: skip
+    assert metrics.reading(worse) == "worse than the baseline"
+
+
+def test_the_breakeven_statistic_is_a_ratio_of_sums(metrics: Any) -> None:
+    series = np.array([[1.0, 2.0], [100.0, 100.0]])
+    assert float(metrics.breakeven_statistic(series)) == pytest.approx(150.0)
+    # On resamples (2, resamples, months): month 1 twice gives 4 / 200, month 0 twice 2 / 200.
+    np.testing.assert_allclose(
+        metrics.breakeven_statistic(series[..., np.array([[1, 1], [0, 0]])]), [200.0, 100.0]
+    )
+
+
+def test_group_totals_sum_pnl_and_notional_per_group(metrics: Any) -> None:
+    group_of = {"a": "x", "b": "x", "c": "y"}
+    pnl = {"a": Decimal(10), "b": Decimal(-4), "c": Decimal(3)}
+    notional = {"a": Decimal(10_000), "b": Decimal(20_000), "c": Decimal(0)}
+    totals = metrics.group_totals(group_of, pnl, notional)
+    assert totals["x"] == metrics.GroupTotals(2, Decimal(6), Decimal(30_000))
+    assert totals["x"].pnl_per_notional_bps == pytest.approx(2.0)
+    assert np.isnan(totals["y"].pnl_per_notional_bps)
+
+
+def test_the_market_part_of_the_intents_notionals_is_the_fills_part_of_n(
+    metrics: Any, arm_runs: dict[tuple[str, str], ArmRun], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(BREAKEVEN))
+    bm = importlib.import_module("breakeven_metrics")
+    for arm, found in arm_runs.items():
+        tables = found.traced.tables
+        resolved = resolve_data_root(found.root)
+        (snapshot_dir,) = resolved.snapshot_store.iterdir()
+        snapshot = read_snapshot(resolved.snapshot_store, snapshot_dir.name)
+        instruments = tuple(Instrument(i) for i in sorted((*ELIGIBLE, FACTOR)))
+        market = load_market_data(snapshot, instruments, SESSIONS[0], SESSIONS[199])
+        marks = {i: m.price for i, m in mark_prices(data_view(market, market.sessions[-1])).items()}
+        notional, market_part = metrics.intent_notional(tables, marks)
+        assert market_part == bm.fill_notional(tables), arm
+        assert market_part > 0
+        # Crosses and the open positions come on top of the market part.
+        assert sum(notional.values()) >= market_part
+        opened = {r.intent_id for r in metrics.opened_intents(tables)}
+        assert set(notional) <= opened
