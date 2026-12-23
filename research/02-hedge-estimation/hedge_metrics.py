@@ -3,17 +3,20 @@
 The module does no I/O: callers read the result tables, the traces and the snapshot and
 pass them in. The worker processes of the sweep never import it. Research 01's metrics
 module (`breakeven_metrics`) provides the monthly series, the traded notional N, the
-commission and the circular block bootstrap; this module adds what the pre-registration
-https://github.com/alphachain-trading/windtunnel/issues/416 needs beyond them:
+commission and the circular block bootstrap; this module adds what the hedge estimation
+research needs beyond them:
 
-- the annualised Sharpe ratio of monthly net PnL G_m - c * N_m (D6) and its paired
-  bootstrap contrast against the baseline arm (D7);
+- the annualised Sharpe ratio of monthly net PnL G_m - c * N_m and its paired bootstrap
+  contrast against the baseline arm;
 - the hedge ratio groups of the opened intents, from their recorded leg weights, and the
-  traded notional of an intent (D9);
+  traded notional of an intent;
 - the residual correlation rho of a pair's legs in the hedge window of its refit,
   rebuilt from the snapshot and the constants and loadings that the `open` record holds,
-  with the check that the same levels give the recorded hedge ratio (D9);
-- the comparison of the Engle-Granger tests of the four arms (D3).
+  with the check that the same levels give the recorded hedge ratio;
+- the comparison of the Engle-Granger tests of the four arms.
+
+A **grid point** is one of the parameter combinations of the grid; it runs as one run
+config per arm.
 """
 
 from __future__ import annotations
@@ -52,19 +55,19 @@ from windtunnel.kernel import (
 from windtunnel.strategy_interface import DataView
 
 MONTHS_PER_YEAR: Final = 12
-# D7: three contrasts at a joint 5 % level (Bonferroni), two-sided percentile intervals.
+# Three contrasts at a joint 5 % level (Bonferroni), two-sided percentile intervals.
 FAMILY_ALPHA: Final = 0.05
 CONTRASTS: Final = 3
 LOWER_QUANTILE: Final = FAMILY_ALPHA / CONTRASTS / 2
 UPPER_QUANTILE: Final = 1 - LOWER_QUANTILE
-# D9: the share of gross notional below which the smaller leg counts as close to a
+# The share of gross notional below which the smaller leg counts as close to a
 # single-stock position, and the edges of the rho buckets.
 SMALL_LEG_SHARE: Final = 0.2
 RHO_EDGES: Final = (0.0, 0.2, 0.4)
 RHO_BUCKETS: Final = ("below 0", "0 to 0.2", "0.2 to 0.4", "above 0.4")
 
 
-# --- D6, D7: Sharpe ratio and its paired bootstrap ------------------------------------
+# --- Sharpe ratio and its paired bootstrap --------------------------------------------
 
 
 def net_monthly(
@@ -94,13 +97,13 @@ def bootstrap_sharpe(
 
 @dataclass(frozen=True, slots=True)
 class Contrast:
-    """The mean over configs of a paired difference, arm minus baseline, with the
+    """The mean over grid points of a paired difference, arm minus baseline, with the
     bootstrap percentiles of that mean."""
 
     estimate: float
     lower: float
     upper: float
-    per_config: tuple[float, ...]
+    per_grid_point: tuple[float, ...]
     samples: npt.NDArray[np.float64]
 
 
@@ -109,17 +112,18 @@ def contrast(
     baseline: Sequence[npt.NDArray[np.float64]],
     statistic: Any,
     indices: npt.NDArray[np.int64],
-    lower_quantile: float = LOWER_QUANTILE,
-    upper_quantile: float = UPPER_QUANTILE,
 ) -> Contrast:
-    """The mean over configs of statistic(arm) - statistic(baseline), config by config,
-    on the sample and on every resample of `indices` (the same months for every config and
-    both arms, so the dependence between configs is kept). `statistic` maps the months
-    (last axis) of one config's series to a number; `arm` and `baseline` hold one series
-    (an array with months on its last axis) per config, in the same order."""
+    """The mean over grid points of statistic(arm) - statistic(baseline), grid point by
+    grid point, on the sample and on every resample of `indices` (the same months for every
+    grid point and both arms, so the dependence between grid points is kept). `statistic`
+    maps the months (last axis) of one grid point's series to a number; `arm` and
+    `baseline` hold one series (an array with months on its last axis) per grid point, in
+    the same order. The interval is at `LOWER_QUANTILE` and `UPPER_QUANTILE`."""
     if len(arm) != len(baseline) or not arm:
-        raise ValueError("arm and baseline need the same, nonzero number of configs")
-    per_config = [float(statistic(a) - statistic(b)) for a, b in zip(arm, baseline, strict=True)]
+        raise ValueError("arm and baseline need the same, nonzero number of grid points")
+    per_grid_point = [
+        float(statistic(a) - statistic(b)) for a, b in zip(arm, baseline, strict=True)
+    ]
     samples = np.mean(
         [
             statistic(a[..., indices]) - statistic(b[..., indices])
@@ -128,10 +132,10 @@ def contrast(
         axis=0,
     )
     return Contrast(
-        estimate=float(np.mean(per_config)),
-        lower=float(np.quantile(samples, lower_quantile)),
-        upper=float(np.quantile(samples, upper_quantile)),
-        per_config=tuple(per_config),
+        estimate=float(np.mean(per_grid_point)),
+        lower=float(np.quantile(samples, LOWER_QUANTILE)),
+        upper=float(np.quantile(samples, UPPER_QUANTILE)),
+        per_grid_point=tuple(per_grid_point),
         samples=samples,
     )
 
@@ -144,7 +148,7 @@ def breakeven_statistic(series: npt.NDArray[np.float64]) -> npt.NDArray[np.float
 
 
 def reading(item: Contrast) -> str:
-    """D8: the reading of a contrast's interval."""
+    """The reading of a contrast's interval."""
     if item.lower > 0:
         return "better than the baseline"
     if item.upper < 0:
@@ -152,7 +156,7 @@ def reading(item: Contrast) -> str:
     return "no difference detected"
 
 
-# --- D9: opened intents, hedge ratio groups, traded notional ----------------------------
+# --- opened intents, hedge ratio groups, traded notional --------------------------------
 
 
 def opened_intents(tables: ResultTables) -> list[AuditRecordRow]:
@@ -251,7 +255,7 @@ def intent_notional(
 
 
 def bucket_of(rho: float) -> str:
-    """The fixed rho bucket of D9: below 0, 0 to 0.2, 0.2 to 0.4, above 0.4 (each bucket
+    """The fixed rho bucket: below 0, 0 to 0.2, 0.2 to 0.4, above 0.4 (each bucket
     closed at its lower edge)."""
     for edge, name in zip(RHO_EDGES, RHO_BUCKETS, strict=False):
         if rho < edge:
@@ -291,7 +295,7 @@ def group_totals(
     return {g: GroupTotals(count[g], pnl_sum[g], notional_sum[g]) for g in count}
 
 
-# --- D9: residual correlation rho, rebuilt from the snapshot ---------------------------
+# --- residual correlation rho, rebuilt from the snapshot -------------------------------
 
 
 @dataclass(frozen=True, slots=True)
@@ -414,13 +418,13 @@ class ResidualWindows:
         rows = np.flatnonzero(valid)
         returns, _ = log_returns(block, valid)
         legs = (first, second)
-        residuals = residual_returns(
+        residual_return_rows = residual_returns(
             returns[:, :2],
             returns[:, 2:],
             np.array([reference.constants[leg] for leg in legs]),
             np.array([[reference.loadings[leg][f] for f in factors] for leg in legs]),
         )
-        levels = np.vstack([np.zeros((1, 2)), np.cumsum(residuals, axis=0)])
+        levels = np.vstack([np.zeros((1, 2)), np.cumsum(residual_return_rows, axis=0)])
         return PairLevels(levels, rows >= window - self._hedge_sessions)
 
 
@@ -434,7 +438,7 @@ def reproduced_hedge_ratio(
     levels: PairLevels, kind: str, fit_on: str, min_observations: int
 ) -> float | None:
     """The hedge ratio that the run's estimator gives on the rebuilt levels (None if the
-    fit is invalid)."""
+    estimator rejects them)."""
     fit = fit_hedge(
         levels.levels, levels.in_hedge_window, HedgeKind(kind), FitOn(fit_on), min_observations
     )
@@ -446,7 +450,7 @@ def relative_error(found: float, recorded: float) -> float:
     return abs(found - recorded) / max(abs(recorded), 1e-12)
 
 
-# --- D3: the Engle-Granger tests of the four arms ---------------------------------------
+# --- the Engle-Granger tests of the four arms -------------------------------------------
 
 TestKey = tuple[str, str, str]
 TestValues = tuple[int | None, float | None, float | None]
@@ -455,7 +459,8 @@ TestValues = tuple[int | None, float | None, float | None]
 def engle_granger_tests(records: Iterable[Mapping[str, Any]]) -> dict[TestKey, TestValues]:
     """The test of each (fit ID, first leg, second leg) of the `cointegration` records:
     observations, statistic and p-value. The field `selected` is left out: it is False
-    for a selected pair without a valid hedge fit, which differs between estimators."""
+    for a selected pair whose hedge estimation was rejected, which differs between
+    estimators."""
     result: dict[TestKey, TestValues] = {}
     for r in records:
         if r["fit_id"] is None:
@@ -473,10 +478,10 @@ def differing_tests(
     return sorted(k for k in keys if baseline.get(k) != other.get(k))
 
 
-def selected_without_hedge_fit(cointegration: Iterable[Mapping[str, Any]]) -> int:
+def selected_with_rejected_hedge(cointegration: Iterable[Mapping[str, Any]]) -> int:
     """The tested pairs whose `selected` is False. At `max_p_value` 1.0 and `max_pairs` 45
     (C(10, 2), every pair of a sector) the selection takes every pair with a test, so these
-    are the selected pairs without a valid hedge fit under the run's estimator."""
+    are the selected pairs whose hedge estimation the run's estimator rejected."""
     return sum(
         1
         for r in cointegration

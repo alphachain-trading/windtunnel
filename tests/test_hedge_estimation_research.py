@@ -37,6 +37,7 @@ from windtunnel.engine.mark_price import mark_prices
 from windtunnel.kernel import FateKind, Instrument, Lifecycle, Session
 from windtunnel.run import resolve_data_root, run_config_id
 from windtunnel.snapshot import read_snapshot
+from windtunnel.strategy_interface import DataView
 
 RESEARCH = Path(__file__).resolve().parents[1] / "research" / "02-hedge-estimation"
 BREAKEVEN = Path(__file__).resolve().parents[1] / "research" / "01-breakeven-cost"
@@ -321,7 +322,7 @@ def test_a_returns_arm_with_the_levels_lookback_would_run_other_tests(
     assert metrics.differing_tests(baseline, other) != []
 
 
-def test_a_selected_pair_without_a_hedge_fit_is_counted_not_compared(metrics: Any) -> None:
+def test_a_selected_pair_with_a_rejected_hedge_is_counted_not_compared(metrics: Any) -> None:
     rows: list[dict[str, Any]] = [
         {"fit_id": "p-1", "first_leg": "A", "second_leg": "B", "observations": 60,
          "statistic": -3.0, "p_value": 0.04, "selected": True},
@@ -332,7 +333,7 @@ def test_a_selected_pair_without_a_hedge_fit_is_counted_not_compared(metrics: An
         {"fit_id": None, "first_leg": "A", "second_leg": "B", "observations": None,
          "statistic": None, "p_value": None, "selected": False},
     ]  # fmt: skip
-    assert metrics.selected_without_hedge_fit(rows) == 1
+    assert metrics.selected_with_rejected_hedge(rows) == 1
     flipped = [dict(rows[0], selected=False), *rows[1:]]
     tests, other = metrics.engle_granger_tests(rows), metrics.engle_granger_tests(flipped)
     assert metrics.differing_tests(tests, other) == []
@@ -342,15 +343,23 @@ def test_a_selected_pair_without_a_hedge_fit_is_counted_not_compared(metrics: An
 # --- D9: rho and the reproduction of the recorded hedge ratio -----------------------------
 
 
-def rebuilt(metrics: Any, root: Path) -> Any:
-    """The `ResidualWindows` of a design run, from its stored snapshot. The hedge window
-    spans `FORMATION` sessions in every arm."""
+DESIGN_INSTRUMENTS = tuple(Instrument(i) for i in sorted((*ELIGIBLE, FACTOR)))
+
+
+def design_view(root: Path) -> DataView:
+    """The data view of a design run's whole period, from its stored snapshot."""
     resolved = resolve_data_root(root)
     (snapshot_dir,) = resolved.snapshot_store.iterdir()
     snapshot = read_snapshot(resolved.snapshot_store, snapshot_dir.name)
-    instruments = tuple(Instrument(i) for i in sorted((*ELIGIBLE, FACTOR)))
-    market = load_market_data(snapshot, instruments, SESSIONS[0], SESSIONS[199])
-    view = data_view(market, market.sessions[-1])
+    market = load_market_data(snapshot, DESIGN_INSTRUMENTS, SESSIONS[0], SESSIONS[199])
+    return data_view(market, market.sessions[-1])
+
+
+def rebuilt(metrics: Any, root: Path) -> Any:
+    """The `ResidualWindows` of a design run, from its stored snapshot. The hedge window
+    spans `FORMATION` sessions in every arm."""
+    view = design_view(root)
+    instruments = DESIGN_INSTRUMENTS
     return metrics.ResidualWindows(
         view.sessions,
         instruments,
@@ -469,7 +478,7 @@ def test_a_contrast_of_identical_arms_is_zero_on_every_resample(metrics: Any) ->
     indices = rng.integers(0, 24, size=(200, 24))
     item = metrics.contrast(baseline, baseline, metrics.sharpe, indices)
     assert item.estimate == 0 and item.lower == 0 and item.upper == 0
-    assert item.per_config == (0.0,) * 5
+    assert item.per_grid_point == (0.0,) * 5
     assert metrics.reading(item) == "no difference detected"
 
 
@@ -532,12 +541,7 @@ def test_the_market_part_of_the_intents_notionals_is_the_fills_part_of_n(
     bm = importlib.import_module("breakeven_metrics")
     for arm, found in arm_runs.items():
         tables = found.traced.tables
-        resolved = resolve_data_root(found.root)
-        (snapshot_dir,) = resolved.snapshot_store.iterdir()
-        snapshot = read_snapshot(resolved.snapshot_store, snapshot_dir.name)
-        instruments = tuple(Instrument(i) for i in sorted((*ELIGIBLE, FACTOR)))
-        market = load_market_data(snapshot, instruments, SESSIONS[0], SESSIONS[199])
-        marks = {i: m.price for i, m in mark_prices(data_view(market, market.sessions[-1])).items()}
+        marks = {i: m.price for i, m in mark_prices(design_view(found.root)).items()}
         notional, market_part = metrics.intent_notional(tables, marks)
         assert market_part == bm.fill_notional(tables), arm
         assert market_part > 0

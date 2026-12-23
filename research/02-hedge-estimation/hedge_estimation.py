@@ -3,38 +3,38 @@
 
 **Question.** Holding everything else equal, does estimating the hedge ratio by PCA instead
 of OLS, or on residual returns instead of cumulative residual returns (levels), improve the
-risk-adjusted result of the strategy after costs? The pre-registration is
-https://github.com/alphachain-trading/windtunnel/issues/416; its decisions D1 to D13 and
-the implementation decisions in its comments fix everything this notebook computes.
+risk-adjusted result of the strategy after costs? The method was fixed before the first
+run; this notebook only computes it.
 
-**Arms and grid.** Four hedge fits, `kind` {ols, pca} x `fit_on` {levels, returns}; the
-baseline is ols on levels, the estimator of research 01. Each arm runs the 36 configs of
-research 01 without the cointegration filter (`max_p_value` 1.0), at a gross notional of
-100,000 per intent and zero commission and slippage. The hedge window covers the same
-sessions in every arm, so the Engle-Granger tests and the selected pairs are the same (D3).
+**Arms and grid.** Each **arm** is one hedge estimator: `kind` ols or pca, fitted on
+levels or on returns. The **baseline** arm is ols on levels, the estimator of research 01.
+A **grid point** is one parameter combination of research 01's grid without the
+cointegration filter. Each grid point runs once per arm, at zero commission and slippage.
+The hedge window covers the same sessions in every arm, so every arm runs the same
+Engle-Granger tests and selects the same pairs.
 
-**Metric.** The annualised Sharpe ratio of monthly net PnL G_m - c * N_m (mean / sample
-standard deviation x sqrt(12)), with G and N as in research 01 and c the run's own
-commission on its fills divided by its N, plus 3 bps slippage (D6).
+**Metric.** The annualised **Sharpe ratio** of monthly net PnL G_m - c * N_m: the mean
+over the sample standard deviation, times the square root of the months per year. G and N
+are research 01's net PnL at zero cost and traded notional. c is the run's own commission
+on its fills divided by its N, plus a constant slippage.
 
-**Test.** For each arm, the mean over the configs of (Sharpe of the arm - Sharpe of the
-baseline, same config). Its interval comes from a circular block bootstrap over calendar
-months (3-month blocks, 10,000 resamples, seed 0), with the same resampled months for every
-config and arm. Three contrasts at a joint 5 % level (Bonferroni): two-sided percentile
-intervals at the percentiles printed in section 0 (D7). An interval above 0 reads as
-better than the baseline, below 0 as worse, one that contains 0 as no difference detected,
-which is no claim that the estimators are equal (D8). No single config is selected or
-highlighted.
+**Test.** A **contrast** is, for one arm, the mean over the grid points of (Sharpe ratio
+of the arm - Sharpe ratio of the baseline, same grid point). Its interval comes from a
+circular block bootstrap over calendar months, with the same resampled months for every
+grid point and arm. The contrasts share one Bonferroni-corrected family level. An interval
+above zero reads as better than the baseline, below zero as worse. An interval that
+contains zero reads as no difference detected; that is no claim that the estimators are
+equal. No single grid point is selected or highlighted.
 
 **Data.** The runs come from `hedge_sweep.py`, which stores them in the normal data root
 with the trace kinds `cointegration` and `fit`. The notebook reads the run index
-`hedge_runs.csv`, the stored runs and the snapshot; it never runs one. Sessions from
-2022-01-01 (the hold-out) take no part in any run (D11).
+`hedge_runs.csv`, the stored runs and the snapshot; it never runs one. The sessions of the
+hold-out take no part in any run.
 
 Run it as a script (`python research/02-hedge-estimation/hedge_estimation.py`) or cell by
 cell in an IDE. It reads the index beside itself; without `__file__` it looks in the
-working directory and in `research/02-hedge-estimation/` below it. Reading the 144 runs
-takes about half an hour.
+working directory and in `research/02-hedge-estimation/` below it. Reading the stored runs
+takes the longest; section 1 prints its time.
 """
 
 # %%
@@ -46,6 +46,7 @@ from __future__ import annotations
 import sys
 import time
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -70,17 +71,24 @@ from windtunnel.snapshot import read_snapshot
 # %% [markdown]
 # ## 0. Parameters
 #
-# The cell finds the folder of this notebook, which holds the run index and the helper
-# modules, and puts research 01's folder on the path through the sweep module. It sets the
-# parameters fixed by the pre-registration:
+# The cell finds the folder of this notebook and puts it and research 01's folder on the
+# path. It sets the parameters, which were fixed before the first run:
 #
-# - `BLOCK`, `RESAMPLES`, `SEED`: the circular block bootstrap of D7, one index matrix
-#   shared by every config and arm.
-# - `SLIPPAGE_BPS`: the 3 bps of D6, research 01's slippage.
-# - `HOLD_OUT_START`: the first session of the hold-out (D11). The notebook stops if a fill
-#   or a ledger session of any run reaches it.
+# - `BLOCK`: the block length of the bootstrap in months. It keeps the serial dependence
+#   of monthly PnL inside a block; research 01 uses the same length.
+# - `RESAMPLES`: the number of bootstrap resamples, enough for stable percentiles in the
+#   tails that the Bonferroni correction asks for.
+# - `SEED`: the seed of the one index matrix that every grid point and arm share, so the
+#   contrasts differ only through the runs, not through resampling noise.
+# - `SLIPPAGE_BPS`: the constant one-way slippage in c, research 01's value, so the cost
+#   model is the same.
+# - `HOLD_OUT_START`: the first session of the hold-out. The notebook stops if a fill or a
+#   ledger session of any run reaches it, which shows that the hold-out stayed untouched.
 # - `TOLERANCE`: the largest relative error allowed between a recorded hedge ratio and the
-#   one the run's estimator gives on the rebuilt levels.
+#   one the run's estimator gives on the rebuilt levels. The rebuild repeats the strategy's
+#   arithmetic on the same inputs, so only floating-point noise is allowed.
+# - `BASELINE` and `OTHER_ARMS`: the arm every contrast is taken against, and the arms
+#   compared with it.
 
 # %%
 if "__file__" in globals():
@@ -117,11 +125,16 @@ BASELINE = hs.Arm(*hs.BASELINE)
 OTHER_ARMS = [arm for arm in hs.ARMS if arm != BASELINE]
 print(f"block {BLOCK} months, {RESAMPLES} resamples, seed {SEED}")
 print(f"c_slip {SLIPPAGE_BPS} bps one way; hold-out starts {HOLD_OUT_START}")
+print(f"hedge ratio reproduction tolerance (relative): {TOLERANCE}")
 print(
     f"Bonferroni percentiles: {100 * hm.LOWER_QUANTILE:.4f} % and "
     f"{100 * hm.UPPER_QUANTILE:.4f} % ({hm.CONTRASTS} contrasts, joint {hm.FAMILY_ALPHA:.0%})"
 )
 print(f"baseline {BASELINE.label}; arms {[arm.label for arm in OTHER_ARMS]}")
+print(
+    f"grid: max_p_value {hs.MAX_P_VALUE}, gross notional {hs.GROSS_NOTIONAL} per intent, "
+    "zero commission and slippage"
+)
 
 
 def require(condition: bool, message: str) -> None:
@@ -133,28 +146,25 @@ def require(condition: bool, message: str) -> None:
 # %% [markdown]
 # ## 1. The runs and their checks
 #
-# The cell reads the run index and recomputes every run config ID from the grid. It loads
-# the snapshot up to the period end once: the total-return index of the strategy's
-# instruments, masked by their eligibility windows as the strategy masks it, and the mark
-# prices of the last session.
+# The cell reads the run index and loads the snapshot once. From the snapshot it builds the
+# total-return index of the strategy's instruments, masked as the strategy masks it, and the
+# mark prices of the last session. Then it reads the arms of each grid point together.
+# These checks stop the notebook:
 #
-# Then it reads the four arms of each config together. Per run it keeps the monthly G_m and
-# N_m, c, the opens and those rejected as unsizable, and per opened intent its leg weights,
-# rho, trade PnL and traded notional. These checks stop the notebook:
+# 1. a run config ID that differs from the grid, or a missing or repeated run;
+# 2. more than one code identity, or a run that is not reproducible;
+# 3. a first ledger session other than the period start, a ledger session or fill on or
+#    after `HOLD_OUT_START`, or runs that cover different months;
+# 4. an Engle-Granger test (observations, statistic and p-value per refit and pair) that
+#    differs between the arms of a grid point;
+# 5. a recorded hedge ratio that the run's estimator does not reproduce, within
+#    `TOLERANCE`, on levels rebuilt from the snapshot and the open record's constants and
+#    loadings;
+# 6. a market part of the intents' traded notionals that differs from the fills' part of N.
 #
-# - a run config ID that differs from the grid, a missing or repeated run;
-# - more than one code identity, or a run that is not reproducible;
-# - a first ledger session other than the period start, or a ledger session or fill on or
-#   after the hold-out start; runs that cover different months;
-# - D3: an Engle-Granger test (observations, statistic, p-value per refit and pair) that
-#   differs between the arms of a config;
-# - a recorded hedge ratio that the run's estimator does not reproduce, within
-#   `TOLERANCE`, on the levels rebuilt from the snapshot and the open record's constants
-#   and loadings;
-# - a market part of the intents' notionals that differs from the fills' part of N.
-#
-# A run with a veto is invalid; its config is dropped from all four arms and printed (D5).
-# Selected pairs without a valid hedge fit under a run's estimator are counted, not compared.
+# A run with a veto is invalid; its grid point is dropped from every arm and printed. Look
+# at the printed counts: the tested pair refits, the reproduced hedge ratios and the valid
+# grid points.
 
 # %%
 started = time.monotonic()
@@ -189,12 +199,14 @@ print(f"snapshot sessions {view.sessions[0]} to {view.sessions[-1]}, {len(column
 
 @dataclass(frozen=True)
 class Opened:
-    """The opened intents of one run with a trade, one entry per intent: rho, the hedge
-    ratio groups, trade PnL and traded notional."""
+    """The opened intents of one run or arm, one entry per intent in `rho`, `negative`,
+    `small_leg` and `traded`; `pnl` and `notional` hold the intents with a trade only, in
+    the same order. An intent opened on the last session has no fill and no trade."""
 
     rho: npt.NDArray[np.float64]
     negative: npt.NDArray[np.bool_]
     small_leg: npt.NDArray[np.bool_]
+    traded: npt.NDArray[np.bool_]
     pnl: list[Decimal]
     notional: list[Decimal]
 
@@ -211,9 +223,7 @@ class RunSummary:
     vetoes: int
     opens: int
     unsizable: int
-    opened: int
-    opened_without_trade: int
-    selected_without_hedge_fit: int
+    selected_with_rejected_hedge: int
     largest_error: float
     g: Decimal
     n: Decimal
@@ -261,6 +271,7 @@ def summarize(row: hs.IndexRow) -> tuple[RunSummary, dict[hm.TestKey, hm.TestVal
     pnl_of: defaultdict[str, Decimal] = defaultdict(Decimal)
     for trade in read_trades(run_dir):
         pnl_of[trade.intent_id] += trade.pnl
+    require(set(pnl_of) <= {r.intent_id for r in records}, f"{label}: a trade of no opened intent")
     notional_of, market_part = hm.intent_notional(tables, marks)
     require(
         market_part == bm.fill_notional(tables),
@@ -268,10 +279,6 @@ def summarize(row: hs.IndexRow) -> tuple[RunSummary, dict[hm.TestKey, hm.TestVal
     )
     largest_error = 0.0
     rho: list[float] = []
-    negative: list[bool] = []
-    small_leg: list[bool] = []
-    pnl: list[Decimal] = []
-    notional: list[Decimal] = []
     for record in records:
         require(record.strategy_reference is not None, f"{label}: an open without reference")
         assert record.strategy_reference is not None
@@ -279,21 +286,15 @@ def summarize(row: hs.IndexRow) -> tuple[RunSummary, dict[hm.TestKey, hm.TestVal
         legs = weights[record.intent_id]
         levels = windows.levels(legs.first, legs.second, reference)
         beta = hm.reproduced_hedge_ratio(levels, kind, fit_on, min_observations)
-        require(beta is not None, f"{label}, {record.intent_id}: no hedge fit on rebuilt levels")
+        require(beta is not None, f"{label}, {record.intent_id}: rebuilt levels rejected")
         assert beta is not None
         largest_error = max(largest_error, hm.relative_error(beta, reference.hedge_ratio))
-        if record.intent_id not in pnl_of:
-            continue  # opened on the last session: no fill, no trade, no notional
         rho.append(hm.residual_correlation(levels))
-        negative.append(legs.negative_hedge_ratio)
-        small_leg.append(legs.near_single_stock)
-        pnl.append(pnl_of[record.intent_id])
-        notional.append(notional_of[record.intent_id])
     require(
         largest_error <= TOLERANCE,
         f"{label}: a hedge ratio is not reproduced (relative error {largest_error:.3g})",
     )
-    require(set(pnl_of) <= {r.intent_id for r in records}, f"{label}: a trade of no opened intent")
+    traded = [r.intent_id for r in records if r.intent_id in pnl_of]
     summary = RunSummary(
         point=row.point,
         code_identity=str(code_identity),
@@ -303,9 +304,7 @@ def summarize(row: hs.IndexRow) -> tuple[RunSummary, dict[hm.TestKey, hm.TestVal
         vetoes=bm.vetoes(tables),
         opens=opens,
         unsizable=unsizable,
-        opened=len(records),
-        opened_without_trade=len(records) - len(pnl),
-        selected_without_hedge_fit=hm.selected_without_hedge_fit(cointegration),
+        selected_with_rejected_hedge=hm.selected_with_rejected_hedge(cointegration),
         largest_error=largest_error,
         g=g,
         n=n,
@@ -313,7 +312,14 @@ def summarize(row: hs.IndexRow) -> tuple[RunSummary, dict[hm.TestKey, hm.TestVal
         months=series.months,
         g_m=series.g,
         n_m=series.n,
-        intents=Opened(np.array(rho), np.array(negative), np.array(small_leg), pnl, notional),
+        intents=Opened(
+            rho=np.array(rho),
+            negative=np.array([weights[r.intent_id].negative_hedge_ratio for r in records]),
+            small_leg=np.array([weights[r.intent_id].near_single_stock for r in records]),
+            traded=np.array([r.intent_id in pnl_of for r in records]),
+            pnl=[pnl_of[i] for i in traded],
+            notional=[notional_of[i] for i in traded],
+        ),
     )
     return summary, hm.engle_granger_tests(cointegration)
 
@@ -323,8 +329,8 @@ for row in index:
     rows_of[row.point.config_label][row.point.arm] = row
 runs: dict[str, dict[hs.Arm, RunSummary]] = {}
 tested_pairs: list[int] = []
-for config_label, by_arm in rows_of.items():
-    require(set(by_arm) == set(hs.ARMS), f"{config_label}: not all four arms in the index")
+for grid_label, by_arm in rows_of.items():
+    require(set(by_arm) == set(hs.ARMS), f"{grid_label}: not every arm is in the index")
     summaries: dict[hs.Arm, RunSummary] = {}
     baseline_tests: dict[hm.TestKey, hm.TestValues] = {}
     for arm in hs.ARMS:  # baseline first
@@ -336,11 +342,11 @@ for config_label, by_arm in rows_of.items():
         differing = hm.differing_tests(baseline_tests, tests)
         require(
             not differing,
-            f"{config_label}: {len(differing)} Engle-Granger tests differ between "
+            f"{grid_label}: {len(differing)} Engle-Granger tests differ between "
             f"{BASELINE.label} and {arm.label}, e.g. {differing[:3]}",
         )
-    runs[config_label] = summaries
-    print(f"{config_label}: read, {time.monotonic() - started:.0f} s")
+    runs[grid_label] = summaries
+    print(f"{grid_label}: read, {time.monotonic() - started:.0f} s")
 
 checked = [s for by_arm in runs.values() for s in by_arm.values()]
 require(len(checked) == len(index), "not every run of the index was read")
@@ -362,30 +368,30 @@ print(
     f"({checked[0].months[0]} to {checked[0].months[-1]})"
 )
 print(
-    f"D3: the Engle-Granger tests of all four arms are identical in all {len(runs)} configs "
-    f"({min(tested_pairs)} to {max(tested_pairs)} tested pair refits per config)"
+    f"Engle-Granger tests identical in all {len(hs.ARMS)} arms of all {len(runs)} grid "
+    f"points ({min(tested_pairs)} to {max(tested_pairs)} tested pair refits per grid point)"
 )
 print(
-    f"hedge ratios reproduced for {sum(s.opened for s in checked)} opened intents, largest "
-    f"relative error {max(s.largest_error for s in checked):.3g}"
+    f"hedge ratios reproduced for {sum(len(s.intents.rho) for s in checked)} opened intents, "
+    f"largest relative error {max(s.largest_error for s in checked):.3g}"
 )
 print("market part of the intents' notionals equals the fills' part of N in every run")
 print(f"read in {time.monotonic() - started:.0f} s")
 
 invalid = sorted(label for label, by_arm in runs.items() if any(s.vetoes for s in by_arm.values()))
 valid = {label: by_arm for label, by_arm in runs.items() if label not in invalid}
-print(f"configs with a veto in any arm (dropped from all four arms): {len(invalid)} {invalid}")
-require(bool(valid), "no valid config is left")
-print(f"valid configs: {len(valid)}")
+print(f"grid points with a veto in any arm (dropped from every arm): {len(invalid)} {invalid}")
+require(bool(valid), "no valid grid point is left")
+print(f"valid grid points: {len(valid)}")
 
 # %% [markdown]
-# ## 2. The three contrasts (D6 to D8)
+# ## 2. The contrasts
 #
-# The cell builds one index matrix of the circular block bootstrap and resamples the monthly
-# net PnL of every valid run with it: the same months for every config and arm. For each
-# arm it prints the mean over the configs of the paired Sharpe difference against the
-# baseline, its Bonferroni interval and the reading of D8, and the mean Sharpe ratio of the
-# arm itself.
+# The cell builds one index matrix of the circular block bootstrap. It resamples the
+# monthly net PnL of every valid run with it, the same months for every grid point and arm.
+# For each arm it prints the contrast against the baseline, its Bonferroni interval and its
+# reading, and the mean Sharpe ratio of the arm and of the baseline. Look at whether an
+# interval lies wholly on one side of zero.
 
 # %%
 labels = list(valid)
@@ -408,7 +414,7 @@ contrast_table = pd.DataFrame(
         for arm, item in contrasts.items()
     ]
 )
-print(f"configs: {len(labels)}; months: {n_months}")
+print(f"grid points: {len(labels)}; months: {n_months}")
 print(
     contrast_table.round(
         {"mean_difference": 3, "lower": 3, "upper": 3, "mean_sharpe_arm": 3,
@@ -419,8 +425,8 @@ print(
 # %% [markdown]
 # ## 3. Chart
 #
-# The three contrasts with their Bonferroni intervals. An interval that lies wholly on one
-# side of the zero line is a detected difference.
+# The chart shows each contrast with its Bonferroni interval. An interval that lies wholly
+# on one side of the zero line is a detected difference.
 
 # %%
 fig = Figure(figsize=(7, 3.5), layout="constrained")
@@ -434,22 +440,26 @@ ax.axvline(0, color="grey", linewidth=0.8)
 ax.set_yticks(positions, [f"{arm.label}\nminus {BASELINE.label}" for arm in OTHER_ARMS])
 ax.invert_yaxis()
 ax.set_xlabel(
-    f"mean paired difference of the annualised Sharpe ratio over {len(labels)} configs\n"
+    f"mean paired difference of the annualised Sharpe ratio over {len(labels)} grid points\n"
     f"({100 * hm.LOWER_QUANTILE:.2f} % to {100 * hm.UPPER_QUANTILE:.2f} % bootstrap interval)"
 )
 ax.set_title("Hedge estimator against the baseline, after costs")
 fig  # noqa: B018  # the cell's output in Jupyter
 
 # %% [markdown]
-# ## 4. Secondary results (D9, descriptive, no test)
+# ## 4. Secondary results (descriptive, no test)
 #
-# Per arm: the mean paired difference of the breakeven cost against the baseline with its
-# interval (the same percentiles and resampled months as section 2), the median breakeven
-# cost, the number of configs in which the arm's Sharpe ratio is above the baseline's, and
-# the opens, the opens rejected as unsizable and the traded notional N, summed over the
-# valid configs. The baseline's own row has no contrast.
+# The table has one row per arm. It shows the contrast of the **breakeven cost** (G / N in
+# basis points) with its interval, from the same percentiles and resampled months as
+# section 2. It also shows the median breakeven cost and the number of grid points in which
+# the arm's Sharpe ratio is above the baseline's. The opens, those rejected as unsizable
+# and N are summed over the valid grid points; the baseline's row has no contrast.
+
 
 # %%
+def cell(totals: Mapping[Any, Any], key: Any, value: Any) -> Any:
+    """`value(totals[key])`, or NaN if the group or contrast `key` is absent."""
+    return value(totals[key]) if key in totals else np.nan
 
 
 def g_and_n(summary: RunSummary) -> npt.NDArray[np.float64]:
@@ -462,70 +472,76 @@ breakeven_contrasts = {
     arm: hm.contrast(series_of[arm], series_of[BASELINE], hm.breakeven_statistic, indices)
     for arm in OTHER_ARMS
 }
+beats = {arm: int((sharpes[arm] > sharpes[BASELINE]).sum()) for arm in OTHER_ARMS}
 secondary_rows = []
 for arm in hs.ARMS:
-    by_config = [valid[label][arm] for label in labels]
-    item = breakeven_contrasts.get(arm)
+    by_grid_point = [valid[label][arm] for label in labels]
+    opens = sum(s.opens for s in by_grid_point)
+    unsizable = sum(s.unsizable for s in by_grid_point)
     secondary_rows.append(
         {
             "arm": arm.label,
-            "BE_difference": item.estimate if item else np.nan,
-            "BE_lower": item.lower if item else np.nan,
-            "BE_upper": item.upper if item else np.nan,
-            "median_BE": median(float(bm.breakeven_bps(s.g, s.n)) for s in by_config),
-            "beats_baseline": int((sharpes[arm] > sharpes[BASELINE]).sum())
-            if arm != BASELINE
-            else np.nan,
-            "opens": sum(s.opens for s in by_config),
-            "unsizable": sum(s.unsizable for s in by_config),
-            "unsizable_pct": 100
-            * sum(s.unsizable for s in by_config)
-            / sum(s.opens for s in by_config),
-            "N_billion": float(sum((s.n for s in by_config), Decimal(0))) / 1e9,
-            "median_c_bps": median(float(s.c_bps) for s in by_config),
+            "BE_difference": cell(breakeven_contrasts, arm, lambda c: c.estimate),
+            "BE_lower": cell(breakeven_contrasts, arm, lambda c: c.lower),
+            "BE_upper": cell(breakeven_contrasts, arm, lambda c: c.upper),
+            "median_BE": median(float(bm.breakeven_bps(s.g, s.n)) for s in by_grid_point),
+            "beats_baseline": cell(beats, arm, lambda k: k),
+            "opens": opens,
+            "unsizable": unsizable,
+            "unsizable_pct": 100 * unsizable / opens,
+            "N_billion": float(sum((s.n for s in by_grid_point), Decimal(0))) / 1e9,
+            "median_c_bps": median(float(s.c_bps) for s in by_grid_point),
         }
     )
-secondary = pd.DataFrame(secondary_rows)
 print(
-    secondary.round(
+    pd.DataFrame(secondary_rows).round(
         {"BE_difference": 3, "BE_lower": 3, "BE_upper": 3, "median_BE": 3, "unsizable_pct": 2,
          "N_billion": 2, "median_c_bps": 3}
     ).to_string(index=False)
 )  # fmt: skip
-without_fit = {
-    arm.label: sum(valid[label][arm].selected_without_hedge_fit for label in labels)
+rejected = {
+    arm.label: sum(valid[label][arm].selected_with_rejected_hedge for label in labels)
     for arm in hs.ARMS
 }
-print(f"selected pair refits without a valid hedge fit, summed over configs: {without_fit}")
-without_trade = {
-    arm.label: sum(valid[label][arm].opened_without_trade for label in labels) for arm in hs.ARMS
-}
-print(f"opened intents without a trade (opened on the last session, no fill): {without_trade}")
+print(f"selected pair refits whose hedge estimation was rejected: {rejected}")
 
 # %% [markdown]
-# ## 5. Hedge ratios of the opened intents (D9, D10)
+# ## 5. Hedge ratios of the opened intents
 #
-# From the recorded leg weights of each opened intent with a trade: the share with a
-# negative hedge ratio (both legs on the same side) and the share whose smaller leg is below
-# 20 % of the gross notional (close to a single-stock position), over all valid configs.
-# Trade PnL per traded notional is shown for each group.
+# The recorded leg weights of each opened intent give two groups. A **negative hedge
+# ratio** puts both legs on the same side. A **small leg** is below `hm.SMALL_LEG_SHARE` of
+# the gross notional, close to a single-stock position. The shares count every opened
+# intent; trade PnL per traded notional counts the intents with a trade.
 #
-# An intent's traded notional is |quantity| x price over all its filled allocations, market
-# and crossed, plus its position still open at the end at the last session's mark. Its
-# market part equals the fills' part of N (checked in section 1); the crosses come on top,
-# so the group notionals exceed N, by the ratio printed below.
+# An intent's **traded notional** is |quantity| x price over all its filled allocations,
+# market and crossed, plus its position open at the end at the last session's mark. Its
+# market part equals the fills' part of N, as section 1 checks. The crosses come on top, so
+# the group notionals exceed N, by the printed ratio.
 
 
 # %%
 def pooled(arm: hs.Arm) -> Opened:
-    """The opened intents with a trade of an arm, over all valid configs."""
+    """The opened intents of an arm, over all valid grid points."""
     parts = [valid[label][arm].intents for label in labels]
     return Opened(
-        np.concatenate([p.rho for p in parts]),
-        np.concatenate([p.negative for p in parts]),
-        np.concatenate([p.small_leg for p in parts]),
-        [x for p in parts for x in p.pnl],
-        [x for p in parts for x in p.notional],
+        rho=np.concatenate([p.rho for p in parts]),
+        negative=np.concatenate([p.negative for p in parts]),
+        small_leg=np.concatenate([p.small_leg for p in parts]),
+        traded=np.concatenate([p.traded for p in parts]),
+        pnl=[x for p in parts for x in p.pnl],
+        notional=[x for p in parts for x in p.notional],
+    )
+
+
+def totals_by(intents: Opened, group: list[str]) -> dict[str, hm.GroupTotals]:
+    """The totals of the intents with a trade per group; `group` names the group of every
+    opened intent."""
+    traded_groups = [name for name, t in zip(group, intents.traded, strict=True) if t]
+    keys = [str(k) for k in range(len(traded_groups))]
+    return hm.group_totals(
+        dict(zip(keys, traded_groups, strict=True)),
+        dict(zip(keys, intents.pnl, strict=True)),
+        dict(zip(keys, intents.notional, strict=True)),
     )
 
 
@@ -533,38 +549,31 @@ intents_of = {arm: pooled(arm) for arm in hs.ARMS}
 require(not any(np.isnan(intents_of[arm].rho).any() for arm in hs.ARMS), "a rho is not a number")
 
 
-def totals_by(intents: Opened, group: list[str]) -> dict[str, hm.GroupTotals]:
-    """The totals of the groups `group` (one name per intent)."""
-    keys = [str(k) for k in range(len(group))]
-    return hm.group_totals(
-        dict(zip(keys, group, strict=True)),
-        dict(zip(keys, intents.pnl, strict=True)),
-        dict(zip(keys, intents.notional, strict=True)),
-    )
+def bps(totals: hm.GroupTotals) -> float:
+    return totals.pnl_per_notional_bps
 
 
 hedge_rows = []
 for arm in hs.ARMS:
     intents = intents_of[arm]
-    total = len(intents.pnl)
     sign = totals_by(intents, ["negative" if x else "positive" for x in intents.negative])
     size = totals_by(intents, ["small leg" if x else "balanced" for x in intents.small_leg])
     n_total = sum((valid[label][arm].n for label in labels), Decimal(0))
     hedge_rows.append(
         {
             "arm": arm.label,
-            "intents": total,
+            "opened": len(intents.rho),
+            "traded": int(intents.traded.sum()),
             "negative_pct": 100 * intents.negative.mean(),
             "small_leg_pct": 100 * intents.small_leg.mean(),
-            "bps_positive": sign["positive"].pnl_per_notional_bps if "positive" in sign else np.nan,
-            "bps_negative": sign["negative"].pnl_per_notional_bps if "negative" in sign else np.nan,
-            "bps_balanced": size["balanced"].pnl_per_notional_bps if "balanced" in size else np.nan,
-            "bps_small_leg": size["small leg"].pnl_per_notional_bps
-            if "small leg" in size
-            else np.nan,
+            "bps_positive": cell(sign, "positive", bps),
+            "bps_negative": cell(sign, "negative", bps),
+            "bps_balanced": cell(size, "balanced", bps),
+            "bps_small_leg": cell(size, "small leg", bps),
             "notional_over_N": float(sum(intents.notional, Decimal(0)) / n_total),
         }
     )
+print(f"small leg below {hm.SMALL_LEG_SHARE:.0%} of the gross notional")
 print(
     pd.DataFrame(hedge_rows)
     .round({"negative_pct": 2, "small_leg_pct": 2, "bps_positive": 3, "bps_negative": 3,
@@ -573,13 +582,13 @@ print(
 )  # fmt: skip
 
 # %% [markdown]
-# ## 6. Residual correlation of the legs (D9)
+# ## 6. Residual correlation of the legs
 #
-# rho is the correlation of the two legs' daily residual returns in the hedge window of the
-# intent's refit, the same sessions in every arm. The first table shows its distribution per
-# arm over the opened intents with a trade of all valid configs; the second shows trade PnL
-# per traded notional, in basis points, in the fixed buckets of D9 (bucket shares of the
-# intents in brackets).
+# The **residual correlation** rho is the correlation of the two legs' daily residual
+# returns in the hedge window of the intent's refit, the same sessions in every arm. The
+# first table shows its distribution per arm over every opened intent. The second shows
+# trade PnL per traded notional in basis points, in fixed buckets of rho with the edges
+# `hm.RHO_EDGES`, over the intents with a trade; each bucket's share of them is in brackets.
 
 # %%
 quantiles = (0.05, 0.25, 0.5, 0.75, 0.95)
@@ -597,17 +606,19 @@ print(
     .round(3)
     .to_string(index=False)
 )
+print(f"rho bucket edges: {hm.RHO_EDGES}")
 bucket_rows = []
 for arm in hs.ARMS:
     intents = intents_of[arm]
     buckets = [hm.bucket_of(float(x)) for x in intents.rho]
     totals = totals_by(intents, buckets)
-    shares = Counter(buckets)
+    shares = Counter(b for b, t in zip(buckets, intents.traded, strict=True) if t)
+    traded_count = int(intents.traded.sum())
     bucket_rows.append(
         {"arm": arm.label}
         | {
             name: f"{totals[name].pnl_per_notional_bps:.3f} "
-            f"({100 * shares[name] / len(buckets):.1f} %)"
+            f"({100 * shares[name] / traded_count:.1f} %)"
             if name in totals
             else "-"
             for name in hm.RHO_BUCKETS
@@ -622,19 +633,18 @@ print(f"notebook done in {time.monotonic() - started:.0f} s")
 # - The universe consists of stocks still listed when the snapshot was built, so survivors
 #   are overrepresented. Findings are comparisons between hedge estimators on this universe,
 #   not performance claims.
-# - The 36 configs share their stocks and sessions; the mean paired difference and its
-#   bootstrap interval keep that dependence, the count of configs in which an arm beats the
+# - The grid points share their stocks and sessions. The contrast and its bootstrap
+#   interval keep that dependence; the count of grid points in which an arm beats the
 #   baseline does not, and it is descriptive only.
-# - The Engle-Granger test runs on the ols-on-levels spread in every arm; at `max_p_value`
-#   1.0 it filters nothing, which is why the filtered configs of research 01 are left out
-#   (D2).
-# - No bound on the hedge ratio is applied (D10); section 5 shows how often an arm trades
-#   close to a single stock.
-# - c is the run's own commission on its fills divided by its N, plus a constant 3 bps. The
-#   commission of positions open at the end is not in it. The intents' notionals of sections
-#   5 and 6 exceed N by the crosses; the Sharpe ratio and the breakeven cost use N.
-# - Intents opened on the last session have no fill, no trade and no notional; they are
-#   left out of sections 5 and 6 and counted in section 4.
-# - The in-sample years are the only years used. The hold-out stays closed (D11).
+# - The Engle-Granger test runs on the ols-on-levels spread in every arm. Without the
+#   cointegration filter it selects every tested pair, so it favours no arm.
+# - No bound on the hedge ratio is applied; section 5 shows how often an arm trades close
+#   to a single stock.
+# - c counts the commission of fills only, plus a constant slippage. The commission of
+#   positions open at the end is not in it. The intents' notionals of sections 5 and 6
+#   exceed N by the crosses; the Sharpe ratio and the breakeven cost use N.
+# - Intents opened on the last session have no fill and no trade. They count in the shares
+#   and the rho distribution, not in PnL per traded notional.
+# - The in-sample years are the only years used. The hold-out stays closed.
 # - Yahoo data is for personal use only: do not share the snapshot or price data. The
 #   notebook shows only aggregated results.
