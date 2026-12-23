@@ -15,8 +15,8 @@ trading PnL comes from that remaining factor exposure, and how much is residual?
 - **Factor PnL**: the position value at the start of an interval times the leg's loadings
   times the factors' simple price returns over that interval. The loadings are those of
   the refit that opened the intent, as its open record holds them.
-- **Residual PnL**: the leg's price PnL minus its factor PnL.
-- **Remainder**: what cannot be attributed. It is the price PnL of a leg and session for
+- **Residual PnL**: the leg's trading PnL minus its factor PnL.
+- **Remainder**: what cannot be attributed. It is the trading PnL of a leg and session for
   which a price of the interval is missing, plus the cash that the ledger's rounding of
   each fill to cents adds.
 
@@ -147,7 +147,7 @@ def require(condition: bool, message: str) -> None:
 #
 # 1. a run config ID that differs from the grid, more than one code identity, or a run
 #    that reaches the hold-out;
-# 2. a filled intent without an open record, or an open record without loadings for a leg;
+# 2. a filled intent without loadings for a leg in an open record;
 # 3. a run or month in which the parts differ from trading PnL by more than
 #    `TOLERANCE_USD`;
 # 4. a run with nonzero commission, which trading PnL would contain but the parts not.
@@ -243,7 +243,7 @@ def read_parts(row: hs.IndexRow) -> RunParts:
         [float(gm + b - d) for gm, b, d in zip(series.g, borrow, dividends, strict=True)]
     )
     require(
-        abs(trading.sum() - float(bm.pnl_split(tables, g).trading)) < 0.01,
+        abs(trading.sum() - float(bm.pnl_split(tables, g).trading)) <= TOLERANCE_USD,
         f"{label}: monthly trading PnL does not sum to the run's",
     )
 
@@ -258,8 +258,6 @@ def read_parts(row: hs.IndexRow) -> RunParts:
         intent: GROUPS[0] if legs.negative_hedge_ratio else GROUPS[1]
         for intent, legs in weights.items()
     }
-    filled = {a.intent_id for a in tables.allocations if a.price is not None}
-    require(filled <= set(loadings), f"{label}: a filled intent without an open record")
     result = am.attribute_run(tables, prices, loadings, group_of)
 
     month_of_row = am.month_index(view.sessions, months, bm.month_of)
@@ -461,12 +459,11 @@ print(pd.DataFrame(sharpe_rows).round(3).to_string(index=False))
 # %% [markdown]
 # ## 6. Intents with a negative and a positive hedge ratio
 #
-# Items of sections 2, 4 and 5, per group of intents. A **negative hedge ratio** puts both
-# legs on the same side. Borrow and dividends are not attributed to intents, so the group
-# series are trading PnL only. The group's cost is c times its notional: its filled market
-# allocations, by month, and its positions open at the end. Crosses carry no cost, so they
-# are left out. Means are in basis points of that group notional. Look at whether the
-# factor share differs between the groups.
+# The cell repeats sections 2, 4 and 5 per group; a **negative hedge ratio** puts both legs
+# on the same side. The group series are trading PnL, since borrow and dividends belong to
+# no intent. The group's cost is c times its notional: its filled market allocations by
+# month and its own positions open at the end, without the crosses, which carry no cost.
+# Look at whether the factor share differs between the groups.
 
 # %%
 group_rows = []

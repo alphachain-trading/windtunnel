@@ -3,7 +3,7 @@
 Known-answer tests on synthetic prices: each scenario builds the stock's prices interval by
 interval so that, on the intervals its position uses, the stock's simple return is exactly
 its loadings times the factors' returns (plus a known idiosyncratic return where a test
-says so). The factor PnL then equals the price PnL, and the residual PnL is known. One test
+says so). The factor PnL then equals the trading PnL, and the residual PnL is known. One test
 runs the strategy through `run()` on the synthetic snapshot of the pair selection tests and
 checks that the parts add up to the run's trading PnL.
 """
@@ -138,7 +138,17 @@ def allocation(
 
 
 def tables_of(rows: list[AllocationRow]) -> ResultTables:
-    return ResultTables((), (), (), (), (), (), (), (), tuple(rows))
+    return ResultTables(
+        ledger_cash=(),
+        ledger_positions=(),
+        cost_lines=(),
+        dividend_lines=(),
+        orders=(),
+        fills=(),
+        audit_records=(),
+        audit_legs=(),
+        allocations=tuple(rows),
+    )
 
 
 def trading_pnl(prices: Any, rows: list[AllocationRow]) -> float:
@@ -385,3 +395,23 @@ def test_the_parts_add_up_to_the_trading_pnl_of_a_run(
     zz_rows = {SESSIONS.index(s) for s in view.sessions[120:123]}
     assert set(np.flatnonzero(result.remainder.any(axis=1)).tolist()) <= zz_rows
     assert np.abs(result.factor).sum() > 0 and np.abs(result.residual).sum() > 0
+
+
+def test_a_leg_without_loadings_is_refused(am: Any) -> None:
+    o = np.full(len(DAYS), 20.0)
+    prices = make_prices(am, {A: (o, o.copy()), B: (o.copy(), o.copy())})
+    rows = [allocation("i1", A, 1, 10, 20.0), allocation("i1", B, 1, -10, 20.0)]
+    am.attribute_run(tables_of(rows), prices, {"i1": {A: BETA, B: BETA}})  # positive control
+    with pytest.raises(ValueError, match="no loadings for its leg B"):
+        am.attribute_run(tables_of(rows), prices, {"i1": {A: BETA}})
+
+
+def test_dated_amounts_are_summed_by_month_and_refused_outside_them(am: Any) -> None:
+    def month_of(session: Session) -> str:
+        return session.strftime("%Y-%m")
+
+    lines = [(DAYS[0], Decimal("1.50")), (DAYS[1], Decimal("2.25"))]
+    found = am.lines_by_month(lines, ["2026-02", "2026-03"], month_of)
+    assert found == (Decimal(0), Decimal("3.75"))
+    with pytest.raises(ValueError):
+        am.lines_by_month(lines, ["2026-02"], month_of)

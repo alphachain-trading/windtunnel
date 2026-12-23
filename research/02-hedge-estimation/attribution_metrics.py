@@ -7,11 +7,11 @@ Each intent's trading PnL is split, per leg and session, into three parts:
 
 - **factor PnL**: the position value at the start of an interval times the leg's loadings
   times the factors' simple price returns over the same interval;
-- **residual PnL**: the leg's price PnL minus its factor PnL;
-- **remainder**: the price PnL of a leg and session whose intervals lack a price, which
+- **residual PnL**: the leg's trading PnL minus its factor PnL;
+- **remainder**: the trading PnL of a leg and session whose intervals lack a price, which
   therefore cannot be attributed.
 
-A leg's price PnL in a session uses three intervals: previous close to close for the
+A leg's trading PnL in a session uses three intervals: previous close to close for the
 quantity held through the session, previous close to the fill (the session's open) for the
 quantity removed, and the fill to the close for the quantity added. The factor return of
 each interval runs between the same two times, from the factors' open and close prices.
@@ -22,10 +22,13 @@ runs). Quantities and prices are split-adjusted throughout, as the run tables ho
 
 from __future__ import annotations
 
+import sys
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, Decimal
+from pathlib import Path
+from typing import Final
 
 import numpy as np
 import numpy.typing as npt
@@ -39,6 +42,12 @@ from windtunnel.kernel import (
     Session,
 )
 
+BREAKEVEN_DIR: Final = Path(__file__).resolve().parent.parent / "01-breakeven-cost"
+if str(BREAKEVEN_DIR) not in sys.path:
+    sys.path.insert(0, str(BREAKEVEN_DIR))
+
+import breakeven_metrics as bm  # noqa: E402  # research 01's folder is put on the path above
+
 FloatArray = npt.NDArray[np.float64]
 
 
@@ -51,10 +60,6 @@ class Prices:
     columns: Mapping[Instrument, int]
     opens: FloatArray
     closes: FloatArray
-
-    def __post_init__(self) -> None:
-        if self.opens.shape != self.closes.shape or self.opens.shape[0] != len(self.sessions):
-            raise ValueError("opens and closes need the shape sessions x instruments")
 
     def marks(self) -> FloatArray:
         """The closes carried forward over missing bars: the mark of each session."""
@@ -77,8 +82,8 @@ class LegParts:
     position: FloatArray
 
     @property
-    def price(self) -> FloatArray:
-        """The leg's price PnL per session: the sum of its three parts."""
+    def pnl(self) -> FloatArray:
+        """The leg's trading PnL per session: the sum of its three parts."""
         result: FloatArray = self.factor + self.residual + self.remainder
         return result
 
@@ -116,8 +121,6 @@ def leg_parts(
     from its first fill to its last fill, or to the last session if it still holds a
     position there; the last session's mark values that position.
     """
-    if not fills:
-        raise ValueError(f"{instrument}: a leg without a fill")
     first, last_fill = min(fills), max(fills)
     still_held = sum(quantity for quantity, _ in fills.values()) != 0
     last = len(prices.sessions) - 1 if still_held else last_fill
@@ -300,7 +303,8 @@ def intent_notional_by_month(
     """Each intent's traded notional by month: |quantity| x price of its filled market
     allocations by the month of the fill session, plus |quantity| x mark of its position
     still open after the last session, in the last month. Crossed allocations carry no
-    commission or slippage, so they are left out."""
+    commission or slippage, so they are left out. The open positions are the intent's own,
+    not netted per instrument as in N, so the intents' notionals can exceed N."""
     position_of = {m: k for k, m in enumerate(months)}
     result: defaultdict[str, FloatArray] = defaultdict(lambda: np.zeros(len(months)))
     position: defaultdict[tuple[str, Instrument], int] = defaultdict(int)
@@ -311,11 +315,11 @@ def intent_notional_by_month(
         position[(a.intent_id, a.instrument)] += a.quantity
         if a.kind is AllocationKind.MARKET:
             result[a.intent_id][position_of[month_of(a.fill_session)]] += float(
-                abs(a.quantity) * a.price
+                bm.leg_notional(a.quantity, a.price)
             )
     for (intent, instrument), quantity in position.items():
         if quantity != 0:
-            result[intent][-1] += float(abs(quantity) * marks[instrument])
+            result[intent][-1] += float(bm.leg_notional(quantity, marks[instrument]))
     return dict(result)
 
 
@@ -325,7 +329,8 @@ def exposure_ratios(
     """Per session with a gross exposure: |net market exposure| / gross exposure, and the
     sum over the sector factors of |net exposure to each| / gross exposure, so that
     sectors do not offset each other. The market exposure sums the market factors' net
-    exposures before the absolute value."""
+    exposures before the absolute value. A factor to which no intent of the run has a
+    loading has no column and counts as zero exposure."""
     column = {f: k for k, f in enumerate(attribution.factors)}
     held = attribution.gross > 0
     gross = attribution.gross[held]
