@@ -215,6 +215,8 @@ class RunParts:
     last_session: date
     n: float
     c: float
+    g_monthly: npt.NDArray[np.float64]
+    n_monthly: npt.NDArray[np.float64]
     trading: npt.NDArray[np.float64]
     net: npt.NDArray[np.float64]
     factor: npt.NDArray[np.float64]
@@ -231,14 +233,16 @@ class RunParts:
     net_sector: npt.NDArray[np.float64]
 
 
-def read_parts(row: hs.IndexRow) -> RunParts:
-    """Read one stored run and split its trading PnL."""
-    label = row.point.label
-    run_dir = stored_run_dir(root.runs_dir, row.run_id)
-    require(run_dir is not None, f"{label}: no stored run {row.run_id}")
+def read_parts(
+    label: str, run_id: str, run_config_id: str, eligible: tuple[Instrument, ...]
+) -> RunParts:
+    """Read one stored run and split its trading PnL; `eligible` are the run's eligible
+    stocks, which tell the legs of an intent apart."""
+    run_dir = stored_run_dir(root.runs_dir, run_id)
+    require(run_dir is not None, f"{label}: no stored run {run_id}")
     assert run_dir is not None
     stored = read_run_result(run_dir)
-    require(stored.run_config_id == row.run_config_id, f"{label}: stored run config ID differs")
+    require(stored.run_config_id == run_config_id, f"{label}: stored run config ID differs")
     tables = stored.tables
     require(
         all(c.kind is CostKind.BORROW or c.amount == 0 for c in tables.cost_lines),
@@ -315,7 +319,9 @@ def read_parts(row: hs.IndexRow) -> RunParts:
         group_notional[GROUPS.index(group_of[intent])] += values
     n = float(bm.traded_notional(tables))
     c = float(bm.commission_bps(tables, commission, split_factors) + SLIPPAGE_BPS) / 1e4
-    net = np.array([float(x) for x in series.g]) - c * np.array([float(x) for x in series.n])
+    g_monthly = np.array([float(x) for x in series.g])
+    n_monthly = np.array([float(x) for x in series.n])
+    net = g_monthly - c * n_monthly
     net_market, net_sector = am.exposure_ratios(result, MARKET, SECTORS)
     code_identity = stored.provenance["code_identity"]
     require(isinstance(code_identity, str), f"{label}: no code identity")
@@ -325,6 +331,8 @@ def read_parts(row: hs.IndexRow) -> RunParts:
         last_session=max(bm.last_ledger_session(tables), max(f.session for f in tables.fills)),
         n=n,
         c=c,
+        g_monthly=g_monthly,
+        n_monthly=n_monthly,
         trading=trading,
         net=net,
         factor=factor,
@@ -347,7 +355,9 @@ def read_parts(row: hs.IndexRow) -> RunParts:
 
 runs: defaultdict[str, dict[hs.Arm, RunParts]] = defaultdict(dict)
 for row in index:
-    runs[row.point.config_label][row.point.arm] = read_parts(row)
+    runs[row.point.config_label][row.point.arm] = read_parts(
+        row.point.label, row.run_id, row.run_config_id, eligible
+    )
     if len(runs[row.point.config_label]) == len(hs.ARMS):
         print(f"{row.point.config_label}: read, {time.monotonic() - started:.0f} s")
 
