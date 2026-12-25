@@ -38,6 +38,8 @@ The three parts add up to the run's **trading PnL**: net PnL plus borrow minus d
    negative hedge ratios in research 01's runs with the cointegration filter beside it.
 6. Per session, the **net market exposure** and the **net sector exposure** relative to
    the portfolio's gross exposure.
+7. Post hoc, section 10: the same split for research 01's runs with the cointegration
+   filter, with the residual breakeven of the run configs whose lower bound beat their c.
 
 **Reading rule.** Fixed before any number was seen: the factor part is large if its median
 variance share over the baseline's grid points is above `LARGE_SHARE`.
@@ -215,6 +217,9 @@ class RunParts:
     last_session: date
     n: float
     c: float
+    months: tuple[str, ...]
+    g_monthly: npt.NDArray[np.float64]
+    n_monthly: npt.NDArray[np.float64]
     trading: npt.NDArray[np.float64]
     net: npt.NDArray[np.float64]
     factor: npt.NDArray[np.float64]
@@ -231,14 +236,16 @@ class RunParts:
     net_sector: npt.NDArray[np.float64]
 
 
-def read_parts(row: hs.IndexRow) -> RunParts:
-    """Read one stored run and split its trading PnL."""
-    label = row.point.label
-    run_dir = stored_run_dir(root.runs_dir, row.run_id)
-    require(run_dir is not None, f"{label}: no stored run {row.run_id}")
+def read_parts(
+    label: str, run_id: str, run_config_id: str, eligible: tuple[Instrument, ...]
+) -> RunParts:
+    """Read one stored run and split its trading PnL; `eligible` are the run's eligible
+    stocks, which tell the legs of an intent apart."""
+    run_dir = stored_run_dir(root.runs_dir, run_id)
+    require(run_dir is not None, f"{label}: no stored run {run_id}")
     assert run_dir is not None
     stored = read_run_result(run_dir)
-    require(stored.run_config_id == row.run_config_id, f"{label}: stored run config ID differs")
+    require(stored.run_config_id == run_config_id, f"{label}: stored run config ID differs")
     tables = stored.tables
     require(
         all(c.kind is CostKind.BORROW or c.amount == 0 for c in tables.cost_lines),
@@ -315,7 +322,9 @@ def read_parts(row: hs.IndexRow) -> RunParts:
         group_notional[GROUPS.index(group_of[intent])] += values
     n = float(bm.traded_notional(tables))
     c = float(bm.commission_bps(tables, commission, split_factors) + SLIPPAGE_BPS) / 1e4
-    net = np.array([float(x) for x in series.g]) - c * np.array([float(x) for x in series.n])
+    g_monthly = np.array([float(x) for x in series.g])
+    n_monthly = np.array([float(x) for x in series.n])
+    net = g_monthly - c * n_monthly
     net_market, net_sector = am.exposure_ratios(result, MARKET, SECTORS)
     code_identity = stored.provenance["code_identity"]
     require(isinstance(code_identity, str), f"{label}: no code identity")
@@ -325,6 +334,9 @@ def read_parts(row: hs.IndexRow) -> RunParts:
         last_session=max(bm.last_ledger_session(tables), max(f.session for f in tables.fills)),
         n=n,
         c=c,
+        months=months,
+        g_monthly=g_monthly,
+        n_monthly=n_monthly,
         trading=trading,
         net=net,
         factor=factor,
@@ -347,7 +359,9 @@ def read_parts(row: hs.IndexRow) -> RunParts:
 
 runs: defaultdict[str, dict[hs.Arm, RunParts]] = defaultdict(dict)
 for row in index:
-    runs[row.point.config_label][row.point.arm] = read_parts(row)
+    runs[row.point.config_label][row.point.arm] = read_parts(
+        row.point.label, row.run_id, row.run_config_id, eligible
+    )
     if len(runs[row.point.config_label]) == len(hs.ARMS):
         print(f"{row.point.config_label}: read, {time.monotonic() - started:.0f} s")
 
@@ -712,3 +726,219 @@ print(pd.DataFrame(exposure_rows).round(4).to_string(index=False))
 #   life; the factor model's later refits do not change them.
 # - The universe is survivorship-biased: the findings compare arms on the same universe and
 #   are no performance claims.
+
+# %% [markdown]
+# ## 10. Research 01's survivors (post hoc)
+#
+# **Post hoc.** All of research 01's **survivors**, the run configs whose lower bound of BE is
+# above their own cost c, use the cointegration filter, which sections 1 to 9 do not split.
+# This section splits research 01's grid runs with a `max_p_value` of `FILTER_P_VALUE` in the
+# same way. The survivors were selected on the same data that this section splits, so their
+# figures are no out-of-sample evidence.
+#
+# **Reading rule**, posted before any split was computed
+# (https://github.com/alphachain-trading/windtunnel/issues/418#issuecomment-8030576996): a
+# survivor holds if the lower bound of its **residual breakeven**, (G - factor PnL) / N, is
+# above its own c. Borrow and dividends stay in. It assumes a perfect factor hedge at no
+# cost, so it is optimistic.
+
+# %% [markdown]
+# The cell reads the runs with `read_parts` and its checks, with each run's eligible stocks
+# from its stored run config. It stops on a veto, a second code identity, a session in the
+# hold-out or runs that cover different months, and unless its BE, lower bound and c match
+# research 01's. It sets:
+#
+# - `R01_BLOCK`, `R01_RESAMPLES`, `R01_SEED`: research 01's bootstrap, copied from
+#   `research/01-breakeven-cost/breakeven_cost.py` because importing that notebook would run
+#   it. The quantiles come from its module `breakeven_metrics`.
+# - `R01_RUNS`: the number of research 01 grid runs with the filter.
+# - `R01_SURVIVORS`: BE, lower bound and c of research 01's survivors, in basis points, as
+#   its notebook prints them at the tag `research-01`; `R01_DECIMALS` is their precision.
+# - `SURVIVOR_CHART_FILE`: where the chart is saved, outside the repository.
+
+# %%
+R01_BLOCK = 3
+R01_RESAMPLES = 10_000
+R01_SEED = 0
+R01_RUNS = 36
+R01_SURVIVORS = {
+    "f252-ols-ewm-z1.5-p0.05": (21.37, 7.73, 4.92),
+    "f504-ols-rolling-z1-p0.05": (17.11, 6.02, 4.88),
+    "f504-ols-ewm-z1-p0.05": (16.39, 5.02, 4.86),
+}
+R01_DECIMALS = 2
+SURVIVOR_CHART_FILE = (
+    Path.home() / "claude-reports" / "windtunnel" / "research-01-survivors-residual-breakeven.png"
+)
+print(
+    f"research 01 bootstrap: block {R01_BLOCK} months, {R01_RESAMPLES} resamples, "
+    f"seed {R01_SEED}, quantiles {bm.LOWER_QUANTILE} and {bm.UPPER_QUANTILE}"
+)
+
+filtered: dict[str, RunParts] = {}
+for filter_row in filter_rows:
+    run_dir = stored_run_dir(root.runs_dir, filter_row.run_id)
+    require(run_dir is not None, f"{filter_row.label}: no stored run {filter_row.run_id}")
+    assert run_dir is not None
+    run_config: Any = read_run_result(run_dir).run_config
+    require(
+        set(run_config["instruments"]) <= set(instruments),
+        f"{filter_row.label}: an instrument outside the snapshot view",
+    )
+    require(
+        view.sessions[0] <= date.fromisoformat(run_config["period_start"])
+        and date.fromisoformat(run_config["period_end"]) <= view.sessions[-1],
+        f"{filter_row.label}: a period outside the snapshot view",
+    )
+    require(
+        Decimal(run_config["initial_capital"]["amount"]) == base.initial_capital.amount,
+        f"{filter_row.label}: another initial capital",
+    )
+    selection = run_config["strategies"][0]["strategy"]["params"]["pair_selection"]
+    require(selection["max_p_value"] == FILTER_P_VALUE, f"{filter_row.label}: another max_p_value")
+    filtered[filter_row.label] = read_parts(
+        filter_row.label,
+        filter_row.run_id,
+        filter_row.run_config_id,
+        tuple(Instrument(i) for i in selection["eligible"]),
+    )
+filtered_parts = list(filtered.values())
+require(len(filtered) == R01_RUNS, f"{len(filtered)} research 01 runs, not {R01_RUNS}")
+require(all(p.vetoes == 0 for p in filtered_parts), "a research 01 run has a veto")
+require(
+    len({p.code_identity for p in filtered_parts}) == 1,
+    "the research 01 runs have more than one code identity",
+)
+require(
+    all(p.last_session < HOLD_OUT_START for p in filtered_parts),
+    "a research 01 run reaches the hold-out",
+)
+require(len({p.months for p in filtered_parts}) == 1, "the research 01 runs cover different months")
+require(
+    all(abs(p.n_monthly.sum() - p.n) <= TOLERANCE_USD for p in filtered_parts),
+    "a research 01 run's monthly N does not sum to its N",
+)
+r01_months = filtered_parts[0].months
+r01_indices = bm.circular_block_indices(
+    np.random.default_rng(R01_SEED), len(r01_months), R01_BLOCK, R01_RESAMPLES
+)
+print(
+    f"research 01 runs read: {len(filtered)}, {len(r01_months)} months each "
+    f"({r01_months[0]} to {r01_months[-1]}), no veto"
+)
+print(f"parts equal trading PnL in every run and month within {TOLERANCE_USD} USD")
+
+
+def resampled_breakeven(
+    g_monthly: npt.NDArray[np.float64],
+    n_monthly: npt.NDArray[np.float64],
+    indices: npt.NDArray[np.int64],
+) -> npt.NDArray[np.float64]:
+    """BE in basis points of every resample: the ratio of the resampled sums, as research
+    01's `bootstrap_breakeven` computes it, on float series."""
+    g_sums = g_monthly[indices].sum(axis=1)
+    n_sums = n_monthly[indices].sum(axis=1)
+    ratio: npt.NDArray[np.float64] = g_sums / n_sums * 1e4
+    return ratio
+
+
+run_records = []
+for label, p in filtered.items():
+    total_samples = resampled_breakeven(p.g_monthly, p.n_monthly, r01_indices)
+    residual_samples = resampled_breakeven(p.g_monthly - p.factor, p.n_monthly, r01_indices)
+    run_records.append(
+        {
+            "label": label,
+            "opened_intents": sum(p.intents),
+            "BE": p.g_monthly.sum() / p.n * 1e4,
+            "BE_low": bm.lower_bound(total_samples),
+            "BE_high": bm.upper_percentile(total_samples),
+            "factor_bps": p.factor.sum() / p.n * 1e4,
+            "residual_BE": (p.g_monthly - p.factor).sum() / p.n * 1e4,
+            "residual_low": bm.lower_bound(residual_samples),
+            "residual_high": bm.upper_percentile(residual_samples),
+            "c": p.c * 1e4,
+            "factor_share": am.variance_share(p.factor, p.trading),
+            "sharpe_net": float(hm.sharpe(p.net)),
+            "sharpe_residual_net": float(hm.sharpe(p.net - p.factor)),
+        }
+    )
+filtered_table = pd.DataFrame(run_records).set_index("label")
+survivors = filtered_table[filtered_table["BE_low"] > filtered_table["c"]].sort_values(
+    "BE_low", ascending=False
+)
+require(
+    set(survivors.index) == set(R01_SURVIVORS),
+    f"survivors {sorted(survivors.index)}, research 01 found {sorted(R01_SURVIVORS)}",
+)
+for survivor_label, printed in R01_SURVIVORS.items():
+    reproduced = survivors.loc[survivor_label, ["BE", "BE_low", "c"]].round(R01_DECIMALS)
+    require(
+        tuple(reproduced) == printed,
+        f"{survivor_label}: BE, lower bound and c {tuple(reproduced)}, research 01 {printed}",
+    )
+print(f"survivors, BE, lower bounds and c match research 01 to {R01_DECIMALS} decimals")
+
+# %% [markdown]
+# The table shows the survivors, the runs whose lower bound of BE is above c, as research 01
+# found them. Values are in basis points of N, except the opened intents, the factor share
+# of the variance of monthly trading PnL, and the annualised Sharpe ratios of monthly net
+# PnL after costs: total, and with the factor part removed (the residual net of section 5).
+# The line below gives the medians over all `R01_RUNS` runs. Look at the residual lower bound
+# against c.
+
+# %%
+print(survivors.round(3).to_string())
+print(
+    f"median over the {len(filtered_table)} runs: "
+    + ", ".join(f"{name} {value:.3f}" for name, value in filtered_table.median().items())
+)
+residual_above = filtered_table[filtered_table["residual_low"] > filtered_table["c"]]
+print(
+    f"runs with residual lower bound above their c: {len(residual_above)} of "
+    f"{len(filtered_table)} {list(residual_above.index)}"
+)
+for survivor_label, residual_low, c_bps in zip(
+    survivors.index, survivors["residual_low"], survivors["c"], strict=True
+):
+    rule_verdict = "holds" if residual_low > c_bps else "does not hold"
+    print(
+        f"reading rule, {survivor_label}: residual lower bound {residual_low:.3f} against "
+        f"c {c_bps:.3f}: {rule_verdict}"
+    )
+
+# %% [markdown]
+# The chart shows, per survivor, BE and the residual breakeven with their lower to upper
+# percentile interval, and c as a marker. A survivor holds by the reading rule if the lower
+# end of its residual interval lies above its marker. The chart is also saved to
+# `SURVIVOR_CHART_FILE`.
+
+# %%
+TOTAL_COLOR, RESIDUAL_COLOR, COST_COLOR = "#257de0", "#f47230", "#191919"
+fig = Figure(figsize=(7, 4.5), layout="constrained")
+ax = fig.add_subplot()
+positions = np.arange(len(survivors))
+for offset, column, low, high, color, name in (
+    (-0.12, "BE", "BE_low", "BE_high", TOTAL_COLOR, "breakeven"),
+    (0.12, "residual_BE", "residual_low", "residual_high", RESIDUAL_COLOR, "residual breakeven"),
+):
+    ax.errorbar(
+        positions + offset,
+        survivors[column],
+        yerr=[survivors[column] - survivors[low], survivors[high] - survivors[column]],
+        fmt="o",
+        color=color,
+        capsize=4,
+        label=f"{name} ({bm.LOWER_QUANTILE:.0%} to {bm.UPPER_QUANTILE:.0%})",
+    )
+ax.scatter(positions, survivors["c"], marker="_", s=400, color=COST_COLOR, label="c", zorder=3)
+ax.axhline(0, color="#999999", linewidth=0.8)
+ax.set_xticks(positions, list(survivors.index))
+ax.set_ylabel("basis points of N")
+ax.set_title("Research 01 survivors: breakeven before and after the factor part (post hoc)")
+ax.legend(frameon=False, fontsize=9)
+ax.spines[["top", "right"]].set_visible(False)
+SURVIVOR_CHART_FILE.parent.mkdir(parents=True, exist_ok=True)
+fig.savefig(SURVIVOR_CHART_FILE, dpi=200)
+print(f"chart saved: {SURVIVOR_CHART_FILE}")
+fig  # noqa: B018  # the cell's output in Jupyter
