@@ -51,6 +51,9 @@ parameter sweeps and optimisation.
 @CONTRIBUTING.md
 Autopilot runs: `docs/agents/autopilot.md`; review checklist: `docs/agents/review-checklist.md`.
 
+## Board
+The project board 'Trading' is the single overview across repos. New issues go to Later. Move items to Now or Next only when I say so. Now holds at most two items; if it is full, ask which one leaves.
+
 ## Claude-specific rules
 - Before working on an issue: read `gh issue view <n>` and, separately, `gh issue view <n> --comments`. GitHub state wins over docs.
 - Findings outside the task: follow [CONTRIBUTING.md](/CONTRIBUTING.md), Conventions.
