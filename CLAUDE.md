@@ -52,7 +52,7 @@ parameter sweeps and optimisation.
 Autopilot runs: `docs/agents/autopilot.md`; review checklist: `docs/agents/review-checklist.md`.
 
 ## Board
-The project board 'Trading' is the single overview across repos. New issues go to Later. Move items to Now or Next only when I say so. Now holds at most two items; if it is full, ask which one leaves.
+The project board 'Trading' is the single overview across repos. New issues go to Later. Move items to Now or Next only when I say so. Now holds at most two items; if it is full, ask which one leaves. Items in Later are drafts; convert one to an issue when I move it to Next or Now and its repo exists.
 
 ## Claude-specific rules
 - Before working on an issue: read `gh issue view <n>` and, separately, `gh issue view <n> --comments`. GitHub state wins over docs.
